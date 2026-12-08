@@ -4303,7 +4303,14 @@ ${String(text).slice(0, 30000)}`;
         + '」，可用景别限定为：' + sbStyle.shots.join('、') + '。' : '';
       const bgVal = (S.getProjectSettings(projectId) || {}).story_background || '遵循原文';
       prompt += `\n\n【创作设定 · 必须遵守】\n- 画面风格：${sbStyle.style.name}。${sbStyle.hint || ''}\n- 风格画面前缀（供后续生图使用，写入分镜的 image_prompt 倾向）：${sbStyle.prefix}\n- 故事背景：${bgVal}（原文明确写出的时代/地域优先于此设置）。\n${layoutHint}\n- 特别注意：以上风格只影响画面描写（description/performance/composition），dialogue 字段的对白必须逐字照抄原文，一字不改，不受风格影响。`;
-      const out = await aiClient.generateText(db, log, 'storyboard_generate', prompt, '你是专业分镜师，只输出 JSON。', { max_tokens: 16384, min_max_tokens: 16384, temperature: 0.3 });
+      // 分镜 prompt 长达 3 万字 + 资产表，gpt-6.1-sol 首 token 常 30~70s，
+      // 全局 60s 静默窗口会误杀；这里放宽到 180s，并对超时/网络抖动自动重试一次。
+      const SB_SILENCE_MS = 180000;
+      let out = await aiClient.generateText(db, log, 'storyboard_generate', prompt, '你是专业分镜师，只输出 JSON。', { max_tokens: 16384, min_max_tokens: 16384, temperature: 0.3, silence_timeout_ms: SB_SILENCE_MS }).catch(async (e) => {
+        if (!/timeout|超时|fetch failed|ECONN|socket|hang up/i.test(e.message || '')) throw e;
+        log.warnw?.('分镜模型调用超时，自动重试一次', { episode: ep, error: e.message });
+        return aiClient.generateText(db, log, 'storyboard_generate', prompt, '你是专业分镜师，只输出 JSON。', { max_tokens: 16384, min_max_tokens: 16384, temperature: 0.3, silence_timeout_ms: SB_SILENCE_MS });
+      });
       // 旧实现用 lastIndexOf(']') 截 JSON：模型被 max_tokens 截断时，最后一个 ] 往往是
       // "characters":[] 里的内层数组，切出来是半截 JSON，JSON.parse 直接失败 → 误报
       // 「模型未返回有效分镜」。这里改用项目已有的容错解析器（支持截断抢救/裸换行/
@@ -4326,7 +4333,7 @@ ${String(text).slice(0, 30000)}`;
       if (!arr.length && String(out || '').trim()) {
         log.warnw?.('分镜首次输出无法解析，重试一次', { episode: ep, preview: String(out).slice(0, 160) });
         const retryPrompt = prompt + '\n\n【重试要求】上一次输出无法解析为合法 JSON。这次只输出紧凑 JSON 数组：不要缩进和换行、不要 Markdown、不要任何解释；字符串内部的双引号必须转义为 \\"；必须覆盖全部镜头，不得省略。';
-        const out2 = await aiClient.generateText(db, log, 'storyboard_generate', retryPrompt, '只输出合法 JSON 数组，不要任何文字。', { max_tokens: 16384, min_max_tokens: 16384, temperature: 0.1 });
+        const out2 = await aiClient.generateText(db, log, 'storyboard_generate', retryPrompt, '只输出合法 JSON 数组，不要任何文字。', { max_tokens: 16384, min_max_tokens: 16384, temperature: 0.1, silence_timeout_ms: SB_SILENCE_MS });
         arr = parseStoryboardOutput(out2);
       }
       if (!Array.isArray(arr) || !arr.length) throw new Error('模型未返回有效分镜');

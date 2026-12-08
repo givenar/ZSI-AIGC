@@ -396,7 +396,7 @@ async function retryTextAfterMaxTokensError({ log, tag, model, error, body, send
 }
 
 async function generateText(db, log, serviceType, userPrompt, systemPrompt, options = {}) {
-  const { model: preferredModel, temperature = 0.7, json_mode = false, min_max_tokens = null, streamCallback = null, scene_key = null } = options;
+  const { model: preferredModel, temperature = 0.7, json_mode = false, min_max_tokens = null, streamCallback = null, scene_key = null, silence_timeout_ms = null } = options;
 
   // F2: 若传入 scene_key，优先从 ai_model_map 查找对应的模型路由配置
   let config = null;
@@ -495,7 +495,7 @@ async function generateText(db, log, serviceType, userPrompt, systemPrompt, opti
     if (streamCallback && accumulated) streamCallback(accumulated);
   };
   const send = (b) =>
-    postJSONStream(url, { Authorization: 'Bearer ' + (config.api_key || '') }, b, 60000, onProgress);
+    postJSONStream(url, { Authorization: 'Bearer ' + (config.api_key || '') }, b, Number(silence_timeout_ms) > 0 ? Number(silence_timeout_ms) : 60000, onProgress);
   let res;
   try {
     res = await send(body);
