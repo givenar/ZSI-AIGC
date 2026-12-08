@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "skills": {
+    "cloudbase": {
+      "source": "https://cnb.cool/tencent/cloud/cloudbase/cloudbase-skills.git",
+      "sourceUrl": "https://cnb.cool/tencent/cloud/cloudbase/cloudbase-skills.git",
+      "commit": "6740f97e89f18def257cbbaf32fc3c98d62b85f2",
+      "sourceType": "git",
+      "skillPath": "skills/cloudbase/SKILL.md",
+      "computedHash": "b930fe56affb2feb114974867c53a9db0da4ea147ff96e0dc93a9d228b248b69"
+    }
+  }
+}

@@ -1,0 +1,145 @@
+:root {
+  --bg: #0c0e12;
+  --panel: rgba(19, 22, 28, 0.9);
+  --panel2: rgba(12, 14, 18, 0.78);
+  --card: #181c24;
+  --line: rgba(255, 255, 255, 0.1);
+  --line2: rgba(255, 255, 255, 0.18);
+  --text: #f2f3f5;
+  --muted: #929aa8;
+  --purple: #ff6b3d;
+  --purple2: #ff906d;
+}
+
+body {
+  background:
+    radial-gradient(circle at 20% -10%, rgba(255, 107, 61, 0.24), transparent 34%),
+    radial-gradient(circle at 90% 10%, rgba(116, 167, 255, 0.14), transparent 30%),
+    var(--bg);
+}
+
+.top-nav {
+  background: rgba(12, 14, 18, 0.94);
+}
+
+.nav-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #ffd2c3;
+}
+
+.nav-brand .brand-logo {
+  display: block;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  object-fit: contain;
+}
+
+.brand-mark {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--purple);
+  color: #1b0e09;
+  font: 900 15px/1 Georgia, "Songti SC", serif;
+  box-shadow: 0 8px 22px rgba(255, 107, 61, 0.25);
+}
+
+.brand-wordmark {
+  letter-spacing: 0.03em;
+}
+
+.nav-step.active {
+  background: rgba(255, 107, 61, 0.16);
+  color: #ffd2c3;
+}
+
+.nav-step.active .step-dot {
+  background: var(--purple);
+}
+
+.primary-btn {
+  box-shadow: 0 12px 30px rgba(255, 107, 61, 0.22);
+}
+
+.tag.purple,
+.zone-icon {
+  background: rgba(255, 107, 61, 0.15);
+  color: #ffbda7;
+}
+
+.pipeline-step:hover,
+.ag-card:hover,
+.proj-card:hover,
+.task-row:hover {
+  border-color: rgba(255, 107, 61, 0.48);
+}
+
+.pipeline-step:hover,
+.proj-card.active,
+.proj-card.proj-active {
+  background: rgba(255, 107, 61, 0.08);
+}
+
+.scene-row.active {
+  border-color: rgba(255, 107, 61, 0.75);
+  background: rgba(255, 107, 61, 0.12);
+  box-shadow: 0 12px 26px rgba(123, 42, 16, 0.18);
+}
+
+.drop-area.dragging,
+.reference-strip.drop-ready {
+  border-color: var(--purple2);
+  background: rgba(255, 107, 61, 0.12);
+}
+
+.drop-area.dragging {
+  color: #ffd2c3;
+}
+
+.selected-mini,
+.img-card.selected {
+  border-color: rgba(255, 107, 61, 0.78);
+  box-shadow: 0 0 0 2px rgba(255, 107, 61, 0.2);
+}
+
+.duration-slider::-webkit-slider-thumb {
+  box-shadow: 0 8px 22px rgba(255, 107, 61, 0.34);
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline-color: rgba(255, 144, 109, 0.48);
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: rgba(255, 107, 61, 0.78);
+  box-shadow: 0 0 0 3px rgba(255, 107, 61, 0.12);
+}
+
+.cfg-preview-val[style*="#c4b5fd"],
+[style*="color:#c4b5fd"],
+[style*="color: #c4b5fd"],
+[style*="color:#a78bfa"],
+[style*="color: #a78bfa"] {
+  color: #ffb199 !important;
+}
+
+[style*="border-color:#a78bfa"],
+[style*="border-color: #a78bfa"] {
+  border-color: #ff906d !important;
+}
+
+.progress-bar,
+#progressBar,
+.row-bar {
+  background: linear-gradient(90deg, var(--purple), var(--purple2)) !important;
+}

@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NorthAIGC - 从小说到成片的 AI 视频创作工作台</title>
+<meta name="description" content="NorthAIGC 是一个本地自托管的 AI 视频创作工作台，走完小说、剧本、人物场景资产、分镜、提示词到视频成片的完整链路。数据存本地，模型由你掌控。">
+<meta name="keywords" content="AI视频创作,AI漫剧,小说转视频,剧本生成,分镜生成,AI短剧,本地AIGC,视频工作台">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://northaigc.cn/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NorthAIGC">
+<meta property="og:title" content="NorthAIGC - 从小说到成片的 AI 视频创作工作台">
+<meta property="og:description" content="本地自托管的一站式 AIGC 漫剧生产线：小说、剧本、资产、分镜、提示词到成片，数据全部存本地。">
+<meta property="og:url" content="https://northaigc.cn/">
+<meta property="og:image" content="https://northaigc.cn/assets/home-hero.png">
+<meta property="og:locale" content="zh_CN">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="NorthAIGC - 从小说到成片的 AI 视频创作工作台">
+<meta name="twitter:description" content="本地自托管的一站式 AIGC 漫剧生产线，数据全部存本地，模型由你掌控。">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"NorthAIGC","applicationCategory":"MultimediaApplication","operatingSystem":"Web","description":"从小说到成片的 AI 视频创作工作台，走完小说、剧本、资产、分镜、提示词到视频成片的完整链路。","url":"https://northaigc.cn/","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"}}
+</script>
+<link rel="icon" type="image/svg+xml" href="/assets/northaigc-logo.svg">
+<style>
+:root{
+  --bg:#0B0B10;--bg-elev:#14141C;--border:rgba(255,255,255,.08);
+  --text:#F4F4F8;--text-2:#A8A8B8;--muted:#6E6E80;
+  --primary:#8B7CFF;--primary-hover:#7A6AF5;--accent:#5AD1E6;
+  --grad:linear-gradient(135deg,#8B7CFF,#5AD1E6);
+  --shadow:0 12px 40px rgba(0,0,0,.4);--radius:16px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;min-height:100vh;color:var(--text);background:var(--bg);
+  font:15px/1.7 Inter,"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1120px;margin:0 auto;padding:0 22px}
+
+/* 顶栏 */
+.top{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);
+  background:rgba(11,11,16,.72);border-bottom:1px solid var(--border)}
+.top .wrap{height:66px;display:flex;align-items:center;gap:22px}
+.brand{display:flex;align-items:center;gap:10px;font-size:19px;font-weight:800;letter-spacing:.3px}
+.brand img{width:30px;height:30px}
+.brand em{font-style:normal;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.nav{display:flex;gap:26px;margin-left:auto;font-size:14px;color:var(--text-2)}
+.nav a:hover{color:var(--text)}
+.btn-login{border:1px solid var(--border);border-radius:999px;padding:9px 20px;font-size:14px;font-weight:700;
+  color:var(--text);background:var(--bg-elev);cursor:pointer;white-space:nowrap;transition:.16s}
+.btn-login:hover{border-color:var(--primary);color:var(--primary)}
+@media(max-width:767px){.nav{display:none}}
+
+/* Hero */
+.hero{position:relative;overflow:hidden;padding:88px 0 40px;text-align:center}
+.hero:before{content:"";position:absolute;top:-180px;left:50%;width:760px;height:520px;transform:translateX(-50%);
+  background:radial-gradient(circle,rgba(139,124,255,.18),transparent 68%);pointer-events:none}
+.eyebrow{display:inline-block;font-size:12px;letter-spacing:3px;font-weight:700;color:var(--accent);
+  border:1px solid var(--border);border-radius:999px;padding:6px 16px;margin-bottom:22px}
+.hero h1{font-size:clamp(34px,5.6vw,60px);line-height:1.16;margin:0 0 20px;font-weight:850;letter-spacing:-1px}
+.hero h1 em{font-style:normal;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero .sub{max-width:720px;margin:0 auto 30px;font-size:17px;color:var(--text-2)}
+.cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+.btn{border:0;border-radius:12px;padding:14px 28px;font-size:15px;font-weight:800;cursor:pointer;transition:.16s}
+.btn.primary{background:var(--grad);color:#fff;box-shadow:0 10px 30px rgba(139,124,255,.28)}
+.btn.primary:hover{transform:translateY(-2px);box-shadow:0 16px 40px rgba(139,124,255,.4)}
+.btn.ghost{background:var(--bg-elev);color:var(--text);border:1px solid var(--border)}
+.btn.ghost:hover{border-color:var(--primary)}
+.hero-art{margin:44px auto 0;max-width:900px;border-radius:var(--radius);overflow:hidden;border:1px solid var(--border);box-shadow:var(--shadow)}
+.hero-art img{width:100%;display:block}
+
+/* 通用区块 */
+.section{padding:72px 0}
+.section h2{font-size:clamp(26px,3.6vw,38px);margin:0 0 12px;font-weight:820;letter-spacing:-.5px}
+.section h2 small{display:block;font-size:14px;font-weight:600;color:var(--accent);letter-spacing:1px;margin-top:8px}
+.lead{color:var(--text-2);max-width:640px;margin:0 0 34px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+@media(max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.grid{grid-template-columns:1fr}}
+.card{background:var(--bg-elev);border:1px solid var(--border);border-radius:var(--radius);padding:24px;transition:.18s}
+.card:hover{border-color:var(--primary);transform:translateY(-3px)}
+.card .ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:rgba(139,124,255,.12);margin-bottom:16px}
+.card .ic svg{width:22px;height:22px;stroke:var(--primary);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.card h3{margin:0 0 8px;font-size:17px}
+.card p{margin:0;color:var(--text-2);font-size:13.5px}
+
+/* 流程 */
+.pipe{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px}
+.step{flex:1 1 120px;min-width:112px;text-align:center;background:var(--bg-elev);border:1px solid var(--border);
+  border-radius:12px;padding:18px 8px;font-weight:700;font-size:14px}
+.step .n{display:block}
+.step .dot{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--grad);
+  color:#fff;font-size:11px;margin-right:6px}
+.arw{color:var(--muted);font-size:18px}
+
+/* 特点 */
+.features{background:var(--bg-elev);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.fgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+@media(max-width:767px){.fgrid{grid-template-columns:1fr}}
+.feat h3{margin:0 0 8px;font-size:18px}
+.feat p{margin:0;color:var(--text-2);font-size:14px}
+.feat .tag{color:var(--accent);font-size:12px;font-weight:700;letter-spacing:1px}
+
+/* 底部 CTA */
+.banner{text-align:center;padding:80px 0}
+.banner h2{font-size:clamp(28px,4vw,42px);margin:0 0 16px}
+.banner p{color:var(--text-2);margin:0 auto 28px;max-width:560px}
+
+/* 页脚 */
+.foot{border-top:1px solid var(--border);padding:28px 0;color:var(--muted);font-size:13px}
+.foot .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.foot a:hover{color:var(--text)}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/assets/northaigc-logo.svg" alt="">North<em>AIGC</em></a>
+    <nav class="nav">
+      <a href="#features">核心能力</a>
+      <a href="#pipeline">创作链路</a>
+      <a href="#why">为什么选它</a>
+    </nav>
+    <button class="btn-login" type="button" onclick="location.href='/login?next=%2Fhome'">登录 / 注册</button>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap">
+    <span class="eyebrow">NORTHAIGC STUDIO</span>
+    <h1>从小说到成片，<br><em>一个工作台完成</em></h1>
+    <p class="sub">带入故事、角色与参考素材，走完剧本、资产、分镜、提示词到视频生成的完整链路。数据全部存本地，模型由你掌控。</p>
+    <div class="cta">
+      <button class="btn primary" type="button" onclick="location.href='/login?next=%2Fhome'">免费开始创作 →</button>
+      <a class="btn ghost" href="#pipeline">了解创作链路</a>
+    </div>
+    <div class="hero-art"><img src="/assets/home-hero.png" alt="NorthAIGC 创作工作台界面预览"></div>
+  </div>
+</section>
+
+<section class="section" id="features">
+  <div class="wrap">
+    <h2>核心能力<small>一站式 AIGC 漫剧生产线</small></h2>
+    <p class="lead">每个模块产物互通、可随时回看，一条链路把想法变成成片。</p>
+    <div class="grid">
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/></svg></div><h3>小说导入</h3><p>粘贴小说原文，按章节导入，正式进入剧本创作链路。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 5h16M4 10h16M4 15h10"/></svg></div><h3>剧本创作</h3><p>从想法到大纲到剧本，对话式追问，台词逐字保留。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 2l8 4.5v9L12 20l-8-4.5v-9L12 2z"/><path d="M4 6.5l8 4.5 8-4.5M12 11v9"/></svg></div><h3>资产生成</h3><p>人物、场景、道具与站位图统一生成，风格一致。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v16"/></svg></div><h3>分镜制作</h3><p>导演级镜头拆解，逐镜时长精确到 0.5 秒。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3l2.5 6.5H21l-5 4 2 6.5-6-4-6 4 2-6.5-5-4h6.5z"/></svg></div><h3>提示词编排</h3><p>后台可配置模板，提示词按需生成、随时调整。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3V9z"/></svg></div><h3>视频成片</h3><p>画布编排镜头，选择模型与比例，直接生成并预览。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></div><h3>本地存储</h3><p>项目与素材全部存本地数据库，隐私可控。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><h3>多模型支持</h3><p>对接多家视频与图像模型，按需求自由切换。</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="pipeline">
+  <div class="wrap">
+    <h2>创作链路<small>七步走完一条生产线</small></h2>
+    <p class="lead">模块之间产物互通，随时可以回到任意一步继续修改。</p>
+    <div class="pipe">
+      <div class="step"><span class="n"><span class="dot">01</span>小说</span></div><span class="arw">→</span>
+      <div class="step"><span class="n"><span class="dot">02</span>剧本</span></div><span class="arw">→</span>
+      <div class="step"><span class="n"><span class="dot">03</span>资产</span></div><span class="arw">→</span>
+      <div class="step"><span class="n"><span class="dot">04</span>分镜</span></div><span class="arw">→</span>
+      <div class="step"><span class="n"><span class="dot">05</span>提示词</span></div><span class="arw">→</span>
+      <div class="step"><span class="n"><span class="dot">06</span>质检</span></div><span class="arw">→</span>
+      <div class="step"><span class="n"><span class="dot">07</span>成片</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="section features" id="why">
+  <div class="wrap">
+    <h2>为什么选 NorthAIGC<small>把主动权交还给你</small></h2>
+    <div class="fgrid">
+      <div class="feat"><span class="tag">LOCAL FIRST</span><h3>数据存本地</h3><p>项目、剧本、素材都保存在你自己的服务器，不经过第三方，隐私可控。</p></div>
+      <div class="feat"><span class="tag">MODEL FREE</span><h3>模型由你掌控</h3><p>自由配置厂商与密钥，按需切换图像、视频、文本模型，不被单一供应商锁定。</p></div>
+      <div class="feat"><span class="tag">FULL PIPELINE</span><h3>全链路打通</h3><p>从一句话想法到成片，每一步产物自动衔接，不再在多个工具之间来回搬数据。</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="banner">
+  <div class="wrap">
+    <h2>把想法，变成一部片子</h2>
+    <p>注册即送创作积分，立即体验从小说到成片的完整链路。</p>
+    <button class="btn primary" type="button" onclick="location.href='/login?next=%2Fhome'">免费开始创作 →</button>
+  </div>
+</section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <span>NorthAIGC · 本地自托管 AI 视频创作工作台 · 所有数据仅保存在本机</span>
+    <span><a href="#features">核心能力</a> · <a href="#pipeline">创作链路</a> · <a href="/login?next=%2Fhome">登录工作台</a></span>
+  </div>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,18 @@
+/* NorthAIGC · 全站共享样式（统一顶栏导航 + 页脚） */
+:root{
+  --na-bg:#f5f7fc;--na-panel:#ffffff;--na-panel2:#f1f4fb;--na-line:#dfe4f0;
+  --na-text:#1b2240;--na-muted:#68729a;--na-accent:#5b5bd6;--na-accent2:#8b5cf6;
+}
+.na-top{display:flex;align-items:center;gap:14px;padding:11px 16px;border-bottom:1px solid var(--na-line);background:#ffffff;position:sticky;top:0;z-index:30}
+.na-brand{display:flex;align-items:center;gap:9px;font-weight:800;font-size:17px;letter-spacing:.4px;color:var(--na-text);text-decoration:none;white-space:nowrap}
+.na-brand img{width:28px;height:28px;object-fit:contain}
+.na-brand em{font-style:normal;color:var(--na-accent)}
+.na-nav{display:flex;gap:5px;flex-wrap:wrap}
+.na-nav a{padding:6px 13px;border:1px solid transparent;border-radius:8px;color:var(--na-muted);text-decoration:none;font-size:13px;transition:.15s}
+.na-nav a:hover{color:var(--na-text);border-color:var(--na-line);background:var(--na-panel)}
+.na-nav a.on{color:var(--na-accent);border-color:var(--na-accent);background:rgba(91,91,214,.1);font-weight:700}
+.na-badge{margin-left:auto;border:1px solid var(--na-accent);color:var(--na-accent);border-radius:99px;padding:4px 12px;font-size:11px;white-space:nowrap;letter-spacing:.5px}
+.na-foot{max-width:1320px;margin:0 auto;padding:22px 26px 36px;color:var(--na-muted);font-size:12px;border-top:1px solid var(--na-line);margin-top:40px;display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between}
+.na-foot a{color:var(--na-muted);text-decoration:none}
+.na-foot a:hover{color:var(--na-accent)}
+@media(max-width:820px){.na-top{flex-wrap:wrap;gap:8px;padding:10px 16px}.na-badge{margin-left:0}.na-nav{order:3;width:100%;overflow:auto}}

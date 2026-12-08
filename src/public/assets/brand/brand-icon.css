@@ -1,0 +1,26 @@
+/* The supplied square icon replaces the old wide logo, without changing layout. */
+img[src*="/assets/brand/mengman-ai-app-icon-v2-1024.png"] {
+  display: block;
+  width: 38px !important;
+  height: 38px !important;
+  max-height: none !important;
+  flex: 0 0 38px !important;
+  object-fit: contain !important;
+  object-position: center !important;
+  border: 0;
+  border-radius: 10px !important;
+  background: #080808;
+  box-shadow: none;
+}
+.nav-brand .brand-wordmark { display: inline; }
+.brand.has-wide-logo { display: inline-flex; }
+.brand.has-wide-logo > span { display: block; }
+.dreamman-brand-lockup { align-items: center; gap: 9px; }
+.dreamman-brand-lockup.is-compact img[src*="mengman-ai-app-icon"] {
+  width: 30px !important; height: 30px !important; flex-basis: 30px !important;
+}
+@media (max-width: 760px) {
+  img[src*="/assets/brand/mengman-ai-app-icon-v2-1024.png"] {
+    width: 32px !important; height: 32px !important; flex-basis: 32px !important;
+  }
+}

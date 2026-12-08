@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<script src="/workflow/theme-boot.js?v=20261205-noflash"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="workflow-project-id" content="__PROJECT_ID__">
+<title>NorthAIGC · 创作工作台</title>
+<link rel="icon" type="image/svg+xml" href="/assets/northaigc-logo.svg">
+<link rel="stylesheet" href="/assets/site.css?v=20261207-navfix">
+<style>
+:root{color-scheme:light;--bg:#f5f7fc;--panel:#ffffff;--panel2:#f1f4fb;--line:#dfe4f0;--text:#1b2240;--muted:#68729a;--accent:#5b5bd6;--ok:#0f9d58;--bad:#e11d48}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 5%,rgba(91,91,214,.07),transparent 30%),var(--bg);color:var(--text);font:14px/1.6 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+button,input,textarea,select{font:inherit}button{cursor:pointer}
+.top{display:flex;align-items:center;gap:14px;padding:14px 26px;border-bottom:1px solid var(--line);background:#ffffff;position:sticky;top:0;z-index:10}
+.logo{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--accent);color:#ede9fe;font-weight:900}
+.top h1{font-size:17px;margin:0;letter-spacing:.3px}.top small{color:var(--muted)}
+.badge{margin-left:auto;border:1px solid var(--accent);color:var(--accent);border-radius:99px;padding:3px 11px;font-size:12px}
+.wrap{display:grid;grid-template-columns:210px minmax(0,1fr);gap:24px;max-width:1440px;margin:26px auto;padding:0 22px}
+.nav{position:sticky;top:88px;align-self:start;display:flex;flex-direction:column;gap:6px}
+.nav a{display:flex;gap:10px;align-items:center;color:var(--muted);text-decoration:none;padding:9px 12px;border-radius:9px;border:1px solid transparent}
+.nav a:hover{background:var(--panel);color:var(--text);border-color:var(--line)}
+.nav b{display:grid;place-items:center;width:24px;height:24px;border-radius:7px;background:var(--panel2);color:var(--accent);font-size:12px}
+main{display:flex;flex-direction:column;gap:20px;min-width:0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.card h2{margin:0 0 4px;font-size:16px;color:var(--accent)}
+.card p.hint{margin:0 0 14px;color:var(--muted);font-size:12px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}
+label{color:var(--muted);font-size:12px}
+textarea,input[type=text],input[type=number],select{width:100%;background:#fbfcff;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:10px 12px;outline:none}
+textarea{min-height:150px;resize:vertical;font:13px/1.65 ui-monospace,Consolas,monospace}
+textarea.small{min-height:110px}textarea.tall{min-height:300px}
+textarea:focus,input:focus{border-color:var(--accent)}
+button{background:var(--accent);color:#ffffff;border:0;border-radius:8px;padding:8px 15px;font-weight:700}
+button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+button.ghost:hover{border-color:var(--accent);color:var(--accent)}
+button:disabled{opacity:.5;cursor:not-allowed}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.stat b{display:block;font-size:20px;color:var(--accent)}.stat span{color:var(--muted);font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+td input,td textarea{padding:5px 7px;min-height:0;font-size:12px}
+.tag{display:inline-block;padding:1px 7px;border-radius:5px;background:var(--panel2);border:1px solid var(--line);font-size:11px;color:var(--accent)}
+.block{border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0;background:#ffffff}
+.block .hd{display:flex;gap:10px;align-items:center;margin-bottom:8px;color:var(--muted);font-size:12px}
+.prompt{white-space:pre-wrap;font:12px/1.6 ui-monospace,Consolas,monospace;background:#eef2fa;border:1px solid var(--line);border-radius:9px;padding:12px;max-height:260px;overflow:auto}
+.msg{padding:9px 12px;border-radius:8px;font-size:12px;margin-top:10px;display:none}
+.msg.show{display:block}.msg.ok{background:rgba(111,207,151,.12);color:var(--ok);border:1px solid rgba(111,207,151,.3)}
+.msg.bad{background:rgba(255,138,127,.1);color:var(--bad);border:1px solid rgba(255,138,127,.3)}
+.qc-row{display:flex;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line);font-size:12px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok)}.dot.bad{background:var(--bad)}
+@media(max-width:900px){.wrap{grid-template-columns:1fr}.nav{position:static;flex-direction:row;overflow:auto}.grid2,.grid3{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="na-top">
+  <a class="na-brand" href="/?projectId=__PROJECT_ID__"><img src="/assets/northaigc-logo.svg" alt=""><span>North<em>AIGC</em></span></a>
+  <nav class="na-nav">
+    <a href="/?projectId=__PROJECT_ID__">首页</a>
+    <a href="/novel?projectId=__PROJECT_ID__">小说</a>
+    <a href="/script?projectId=__PROJECT_ID__">剧本</a>
+    <a href="/asset-gen?projectId=__PROJECT_ID__">资产</a>
+    <a href="/storyboard?projectId=__PROJECT_ID__">分镜</a>
+    <a href="/canvas?projectId=__PROJECT_ID__">视频画布</a>
+  </nav>
+  <span class="na-badge" id="projectBadge">当前项目：__PROJECT_ID__</span>
+  <span class="na-badge" id="engineBadge" style="min-width:120px;text-align:center">检测生成引擎…</span>
+  <span class="su-slot" aria-hidden="true" style="width:36px;height:36px;flex:0 0 36px;border-radius:50%;margin-left:auto;background:rgba(139,92,246,.22)"></span>
+</header>
+<div id="draftBar" style="max-width:1440px;margin:12px auto 0;padding:0 22px;display:none">
+  <div style="background:rgba(111,207,151,.08);border:1px solid rgba(111,207,151,.3);border-radius:9px;padding:8px 14px;font-size:12px;color:var(--ok);display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <span id="draftInfo">已自动恢复上次编辑内容</span>
+    <button class="ghost" id="btnClearDraft" style="margin-left:auto;padding:4px 12px;font-size:11px">清空草稿</button>
+  </div>
+</div>
+<div class="wrap">
+<nav class="nav">
+  <a href="#s0" id="navOutline" style="display:none"><b>0</b>故事大纲</a>
+  <a href="#s1"><b>1</b>小说导入</a>
+  <a href="#s2"><b>2</b>剧本文本</a>
+  <a href="#s3"><b>3</b>资产与站位</a>
+  <a href="#s4"><b>4</b>分镜块</a>
+  <a href="#s5"><b>5</b>提示词</a>
+  <a href="#s6"><b>6</b>质检与整改</a>
+  <a href="#s7"><b>7</b>保存工作区</a>
+</nav>
+<main>
+<section class="card" id="s0" style="display:none">
+  <h2>0 · 故事大纲（由首页创意生成）</h2>
+  <p class="hint" id="outlineQuestion">这个大纲方向对吗？可以直接修改，确认后生成剧本，或同步到小说转剧本板块继续创作。</p>
+  <textarea class="tall" id="novelOutline" placeholder="故事大纲可直接编辑，修改后会自动保存"></textarea>
+  <div class="row">
+    <button id="btnOutlineToScript" type="button">按大纲生成剧本 →</button>
+    <button class="ghost" id="btnOutlineToNovel" type="button">同步到小说转剧本 →</button>
+    <button class="ghost" id="btnOutlineCopy" type="button">复制大纲</button>
+    <a href="/" style="display:inline-block;padding:8px 15px;border:1px solid var(--line);border-radius:8px;color:var(--text);text-decoration:none;font-size:13px">返回首页修改想法</a>
+  </div>
+  <div class="msg" id="outlineMsg"></div>
+</section>
+<section class="card" id="s1">
+  <h2>1 · 小说导入</h2>
+  <p class="hint">按 <code>## 第N章</code> 或 <code>第N章</code> 切章，一章对应一集。真实调用文本模型改写，不使用模拟数据；模型配置在 AI 配置页。</p>
+  <textarea id="novel" placeholder="粘贴小说原文，用空行分段、## 第N章 分章…"></textarea>
+  <div class="row"><button id="btnNovel">解析章节并生成剧本</button><button class="ghost" id="btnClearNovel">清空</button><span id="novelStat" style="color:var(--muted);font-size:12px"></span></div>
+</section>
+
+<section class="card" id="s2">
+  <h2>2 · 剧本（A 型契约）</h2>
+  <p class="hint">集头 <code>第N集《标题》</code> / 场景头 <code>【场景N：地点 内/外 日/夜】</code> / 动作行 <code>▲</code> / 台词 <code>角色（音色，情绪，说话方式）："…"</code>。可直接手改。</p>
+  <textarea class="tall" id="script" placeholder="第1集《断水》\n【场景1：云顶宾馆楼顶 外 日】\n▲陆铮蹲在六楼楼顶，手里攥着扳手。"></textarea>
+  <div class="row"><button class="ghost" id="btnParseScript">解析剧本</button><button id="btnAssets">从剧本提取资产</button><span id="scriptStat" style="color:var(--muted);font-size:12px"></span></div>
+  <div class="grid3" id="scriptStats"></div>
+</section>
+
+<section class="card" id="s3">
+  <h2>3 · 资产表（人物 / 场景 / 道具 / 站位）</h2>
+  <p class="hint">分镜只能引用这里已有的名字。生图提示词 = 风格 + 描述 + 该类型默认模板。要生成真正的资产图 / 站位图，请到「资产生成」板块（人物 / 场景 / 道具 / 三视图 / 站位图批量生成）。</p>
+  <div class="row"><a class="btn" href="/asset-gen?projectId=__PROJECT_ID__" target="_blank" style="background:#8b5cf6;color:#1b2240;font-weight:600;text-decoration:none;padding:6px 14px;border-radius:6px;font-size:12px">打开资产生成板块（人物/场景/道具/站位图）→</a></div>
+  <div class="row"><label>风格提示词</label><input type="text" id="style" value="日系TV动画风格" style="max-width:320px"><label>集号</label><input type="number" id="episode" value="1" min="1" style="width:80px"></div>
+  <table><thead><tr><th>类型</th><th>名称</th><th>编号</th><th>描述（image_prompt）</th><th>提示词</th></tr></thead><tbody id="assetRows"></tbody></table>
+  <div class="msg" id="assetMsg"></div>
+</section>
+
+<section class="card" id="s4">
+  <h2>4 · 站位与分镜块</h2>
+  <p class="hint">一块 = 一次视频生成，4~15 秒，块内 1~7 镜共用一张站位图。可编辑下方文本后重新解析校验。</p>
+  <div class="row"><button id="btnBoard">生成分镜块</button><button class="ghost" id="btnParseBoard">解析校验</button><label><input type="checkbox" id="guard" checked style="width:auto"> 站位白名单守卫</label></div>
+  <textarea class="tall" id="boardText" placeholder="【分镜块1】…"></textarea>
+  <div class="msg" id="boardMsg"></div>
+  <div id="boardView"></div>
+</section>
+
+<section class="card" id="s5">
+  <h2>5 · 结构化提示词</h2>
+  <p class="hint">提示词由字段渲染，不靠模型自由生成。改分镜字段后点击重新渲染。</p>
+  <div class="row"><button class="ghost" id="btnRender">重新渲染提示词</button></div>
+  <div id="prompts"></div>
+</section>
+
+<section class="card" id="s6">
+  <h2>6 · 质检与时长整改</h2>
+  <p class="hint">质检公式：可用字数 =（块秒数 − 非台词镜数）× 每秒字数，默认 4 字/秒、容差 ±20%。整改四步：系数 → 同站位合并 → 借镜头 → 超长拆块。</p>
+  <div class="row"><button class="ghost" id="btnQC">运行质检</button><button class="ghost" id="btnAdjust">时长整改</button></div>
+  <div class="grid3">
+    <div><label>非台词系数</label><input type="number" id="nonCoef" value="0.8" step="0.1" min="0" max="1"></div>
+    <div><label>台词系数</label><input type="number" id="dCoef" value="1" step="0.1" min="0" max="2"></div>
+    <div><label>最短 / 最长秒数</label><div class="row"><input type="number" id="minBlock" value="4" style="width:70px"><input type="number" id="maxBlock" value="15" style="width:70px"></div></div>
+  </div>
+  <div id="qcView"></div>
+</section>
+
+<section class="card" id="s7">
+  <h2>7 · 保存工作区</h2>
+  <p class="hint">保存到当前项目：小说、剧本、资产、分镜写入与其他页面相同的 SQLite 数据；填写 drama_id 时额外保留旧版工作区记录。</p>
+  <div class="row"><input type="text" id="dramaId" placeholder="drama_id（数字）" style="max-width:220px"><button class="ghost" id="btnLoad">读取</button><button id="btnSave">保存</button></div>
+  <div class="msg" id="saveMsg"></div>
+</section>
+</main>
+</div>
+
+<script>
+const BASE='/api/v1/dreamman';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const state={assets:[],blocks:[],prompts:[]};
+// 与小说/剧本/资产/分镜/画布五页共用同一个 projectId
+// 首次访问时服务端会异步创建项目并写回 URL/meta，所以这里每次读取都重新取值。
+function currentProjectId(){
+  const q=new URLSearchParams(location.search);
+  const meta=document.querySelector('meta[name="workflow-project-id"]');
+  const id=q.get('projectId')||q.get('project_id')||(meta&&meta.content)||'';
+  // 注意：服务端会把模板里的 __PROJECT_ID__ 全局替换成真实 id，
+  // 所以占位符必须拼出来，不能写成字面量，否则这里会把真实项目误判为占位符。
+  var placeholder='__'+'PROJECT_ID'+'__';
+  return (!id||id===placeholder||id==='__AUTO__')?'':id;
+}
+function refreshProjectBadge(){
+  const b=document.getElementById('projectBadge');
+  const id=currentProjectId();
+  if(id)DRAFT_KEY='northaigc_dreamman_draft_v1:'+id;
+  if(b&&id)b.textContent='当前项目：'+id;
+}
+setTimeout(refreshProjectBadge,0);
+
+/* ===== 自建项目 API：所有数据落到与五页相同的 SQLite 项目 ===== */
+async function api(path,init){
+  refreshProjectBadge();
+  const pid=currentProjectId();
+  const u=new URL(path,location.origin);
+  if(pid&&!u.searchParams.has('projectId'))u.searchParams.set('projectId',pid);
+  const opt=Object.assign({},init||{});
+  if(pid&&typeof opt.body==='string'){
+    try{const b=JSON.parse(opt.body);if(b&&typeof b==='object'&&!b.projectId&&!b.project_id){b.projectId=pid;opt.body=JSON.stringify(b)}}catch(e){}
+  }
+  const r=await fetch(u.pathname+u.search,opt);
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok||j.ok===false)throw new Error(j.error||j.detail||('HTTP '+r.status));
+  return j;
+}
+async function apiGet(path){return api(path)}
+async function apiPost(path,body){const pid=currentProjectId();return api(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.assign({},body||{},{projectId:pid}))})}
+
+/* ===== 自动暂存：按项目隔离，切换页面/刷新后恢复，避免编辑内容丢失 ===== */
+let DRAFT_KEY='northaigc_dreamman_draft_v1:'+(currentProjectId()||'no-project');
+const DRAFT_FIELDS=['novel','script','style','episode','boardText','guard','nonCoef','dCoef','minBlock','maxBlock','dramaId'];
+let draftTimer=null;
+function collectDraft(){
+  const d={};
+  DRAFT_FIELDS.forEach(id=>{const el=$(id);if(el)d[id]=el.type==='checkbox'?el.checked:el.value});
+  d.assets=state.assets;d.blocks=state.blocks;d.prompts=state.prompts;
+  d.scriptStats=$('scriptStats')?$('scriptStats').innerHTML:'';
+  d.qcView=$('qcView')?$('qcView').innerHTML:'';
+  d.savedAt=Date.now();
+  return d;
+}
+// 小说创作状态：revision 冲突检测 + 防抖写库（≤1s），数据不依赖浏览器本地存储
+let novelRevision=0, creativeSyncTimer=null, restoringCreative=false;
+function showConflictBanner(){
+  if(document.getElementById('naConflictBanner'))return;
+  const d=document.createElement('div');d.id='naConflictBanner';
+  d.style.cssText='position:fixed;top:78px;right:20px;z-index:9999;max-width:320px;background:#7f1d1d;color:#fff;padding:12px 18px;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.3);font-size:13px;line-height:1.6';
+  d.textContent='该项目在另一窗口被修改，请刷新页面后继续，以免覆盖他人内容。';
+  document.body.appendChild(d);
+}
+async function syncNovelCreative(){
+  const pid=currentProjectId();
+  if(!pid||!novelRevision)return;
+  const outline=$('novelOutline')?$('novelOutline').value:'';
+  const idea=$('novel')?$('novel').value:'';
+  try{
+    const r=await fetch('/api/novel/creative/projects/'+encodeURIComponent(pid)+'/state',{
+      method:'PUT',credentials:'same-origin',headers:{'content-type':'application/json'},
+      body:JSON.stringify({patch:{outline:outline,idea:idea},expected_revision:novelRevision})
+    });
+    const j=await r.json().catch(()=>({}));
+    if(r.status===409||j.conflict){showConflictBanner();return;}
+    if(j.ok&&j.creative)novelRevision=Number(j.creative.revision||novelRevision);
+  }catch(e){}
+}
+function scheduleCreativeSync(){clearTimeout(creativeSyncTimer);creativeSyncTimer=setTimeout(syncNovelCreative,800)}
+function saveDraft(){
+  try{localStorage.setItem(DRAFT_KEY,JSON.stringify(collectDraft()))}catch(e){}
+  if(!restoringCreative)scheduleCreativeSync();
+}
+function scheduleSave(){clearTimeout(draftTimer);draftTimer=setTimeout(saveDraft,250)}
+function restoreDraft(){
+  let d;try{d=JSON.parse(localStorage.getItem(DRAFT_KEY)||'null')}catch(e){return false}
+  if(!d||!d.savedAt)return false;
+  DRAFT_FIELDS.forEach(id=>{const el=$(id);if(el&&d[id]!==undefined){if(el.type==='checkbox')el.checked=!!d[id];else el.value=d[id]}});
+  state.assets=Array.isArray(d.assets)?d.assets:[];
+  state.blocks=Array.isArray(d.blocks)?d.blocks:[];
+  state.prompts=Array.isArray(d.prompts)?d.prompts:[];
+  if(d.scriptStats&&$('scriptStats'))$('scriptStats').innerHTML=d.scriptStats;
+  if(d.qcView&&$('qcView'))$('qcView').innerHTML=d.qcView;
+  renderAssets();renderBlocks();renderPrompts(state.prompts);
+  const bar=$('draftBar');bar.style.display='block';
+  const t=new Date(d.savedAt);
+  $('draftInfo').textContent='已自动恢复上次编辑内容（'+t.toLocaleString('zh-CN')+'）';
+  return true;
+}
+function clearDraft(){try{localStorage.removeItem(DRAFT_KEY)}catch(e){}}
+
+async function post(path,payload){const r=await fetch(BASE+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload||{})});const j=await r.json().catch(()=>({}));if(!j.success)throw new Error(j.error?.message||j.detail||'请求失败');saveDraft();return j.data}
+async function get(path){const r=await fetch(BASE+path);const j=await r.json().catch(()=>({}));if(!j.success)throw new Error(j.error?.message||'请求失败');return j.data}
+function msg(id,text,ok=true){const el=$(id);el.textContent=text;el.className='msg show '+(ok?'ok':'bad')}
+function boardPayload(){return {text:$('boardText').value,style:$('style').value,episode:Number($('episode').value)||1,with_station_guard:$('guard').checked}}
+function renderAssets(){
+  $('assetRows').innerHTML=state.assets.map((a,i)=>`<tr><td><span class="tag">${esc(a.type)}</span></td><td><input data-i="${i}" data-k="name" value="${esc(a.name)}"></td><td>${esc(a.code||'')}</td><td><textarea class="small" data-i="${i}" data-k="image_prompt">${esc(a.image_prompt||'')}</textarea></td><td><button class="ghost" data-prompt="${i}">预览</button></td></tr>`).join('')||'<tr><td colspan="5" style="color:var(--muted)">尚未提取资产</td></tr>';
+  document.querySelectorAll('[data-prompt]').forEach(b=>b.onclick=async()=>{const a=state.assets[Number(b.dataset.prompt)];try{const d=await post('/assets/image-prompt',{type:a.type,style:$('style').value,image_prompt:a.image_prompt});msg('assetMsg',`【${a.name}】\n${d.prompt}`)}catch(e){msg('assetMsg',e.message,false)}});
+  document.querySelectorAll('#assetRows [data-i]').forEach(el=>el.onchange=()=>{state.assets[Number(el.dataset.i)][el.dataset.k]=el.value});
+}
+function blocksToText(blocks){return (blocks||[]).map((b,i)=>[`【分镜块${i+1}】`,`场景：${b.scene||''}`,`站位：${b.station||''}`,`人物：${(b.characters||[]).join('、')||'无'}`,`道具：${(b.props||[]).join('、')||'无'}`,`时长：${b.duration}s`,'─────────────────────────────',...(b.shots||[]).map(s=>`镜头${s.number}｜${s.shot_type}｜${s.movement}｜${s.duration}s｜${s.action}\n台词：${s.dialogue||'（无）'}`)].join('\n')).join('\n\n')}
+function renderBlocks(){
+  $('boardView').innerHTML=state.blocks.map(b=>`<div class="block"><div class="hd"><b>分镜块 ${b.index}</b><span>场景：${esc(b.scene)}</span><span>时长：${b.duration}s</span><span>镜号：${(b.shots||[]).length}</span></div><div style="color:var(--muted);font-size:12px">站位：${esc(b.station)}</div></div>`).join('');
+}
+function renderPrompts(items){state.prompts=items;$('prompts').innerHTML=items.map((p,i)=>`<div class="block"><div class="hd"><b>提示词 ${i+1}</b><button class="ghost" data-copy="${i}">复制</button></div><div class="prompt">${esc(p)}</div></div>`).join('')||'<p style="color:var(--muted)">尚未生成提示词</p>';
+  document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>{navigator.clipboard.writeText(state.prompts[Number(b.dataset.copy)]);b.textContent='已复制';setTimeout(()=>b.textContent='复制',1200)});
+}
+
+function srcTag(){return '<span style="color:var(--ok)">● 模型生成</span>'}
+
+/* ===== 与五页共享的持久化 ===== */
+async function saveSharedNovel(){
+  if(!currentProjectId()||!$('novel').value.trim())return;
+  await apiPost('/api/novel',{title:'创作工作台小说',text:$('novel').value});
+}
+async function saveSharedScript(){
+  if(!currentProjectId()||!$('script').value.trim())return;
+  const r=await apiPost('/api/script',{content:$('script').value});
+  if(r&&r.ok===false)throw new Error(r.error||'剧本保存失败');
+}
+async function saveSharedAssets(){
+  if(!currentProjectId()||!state.assets.length)return;
+  const ep=String(Number($('episode').value)||1);
+  const items=state.assets.map(a=>({
+    id:a.id||undefined,
+    type:a.type||'人物',
+    name:a.name||'未命名',
+    description:a.description||a.image_prompt||'',
+    image_prompt:a.image_prompt||a.description||'',
+    episodes:Array.isArray(a.episodes)&&a.episodes.length?a.episodes:[ep],
+    status:'idle',
+  }));
+  await apiPost('/api/extracted-assets/import-table',{assets:items});
+  // 回填服务端 id，避免同一会话再次保存时重复插入
+  try{
+    const saved=await apiGet('/api/extracted-assets');
+    state.assets.forEach(a=>{const hit=saved.find(x=>x.name===a.name&&x.type===a.type);if(hit)a.id=hit.id});
+  }catch(e){}
+}
+async function saveSharedStoryboard(){
+  if(!currentProjectId()||!state.blocks.length)return;
+  const ep=String(Number($('episode').value)||1);
+  const doc=await apiGet('/api/storyboard');
+  const expected=Number(doc?.episode_rev?.[ep]||0);
+  const scenes=state.blocks.map((b,i)=>({
+    id:b.id||('block_'+i+'_'+Date.now()),
+    scene:b.scene||'',
+    station:b.station||'',
+    characters:Array.isArray(b.characters)?b.characters:[],
+    props:Array.isArray(b.props)?b.props:[],
+    duration:Number(b.duration)||5,
+    description:b.scene||'',
+    shots:(b.shots||[]).map((s,j)=>Object.assign({},s,{id:s.id||('shot_'+i+'_'+j)})),
+  }));
+  await apiPost('/api/storyboard',{episode:ep,scenes,inherited_prompt:$('style').value,expected_rev:expected});
+}
+async function loadSharedProject(){
+  if(!currentProjectId())return false;
+  const results=await Promise.all([
+    apiGet('/api/novel'), apiGet('/api/script'), apiGet('/api/extracted-assets'), apiGet('/api/storyboard'),
+  ]);
+  const novel=results[0], script=results[1], assets=results[2], storyboard=results[3];
+  let loaded=false;
+  if(novel?.text){$('novel').value=novel.text;loaded=true}
+  if(script?.content){$('script').value=script.content;loaded=true}
+  if(Array.isArray(assets)&&assets.length){
+    state.assets=assets.map(a=>({id:a.id,type:a.type,name:a.name,code:a.code||a.id,description:a.description||'',image_prompt:a.image_prompt||a.description||'',episodes:a.episodes||[]}));
+    renderAssets();loaded=true;
+  }
+  const ep=String(Number($('episode').value)||1);
+  const scenes=storyboard?.episodes?.[ep]||[];
+  if(scenes.length){
+    state.blocks=scenes.map((s,i)=>({index:s.index||i+1,scene:s.scene||s.description||'',station:s.station||'',characters:s.characters||[],props:s.props||[],duration:Number(s.duration)||5,shots:s.shots||[]}));
+    $('boardText').value=blocksToText(state.blocks);renderBlocks();loaded=true;
+  }
+  return loaded;
+}
+let sharedSaveTimer=null;
+function scheduleSharedSave(){
+  clearTimeout(sharedSaveTimer);
+  sharedSaveTimer=setTimeout(()=>{Promise.all([saveSharedNovel(),saveSharedScript()]).catch(()=>{})},1200);
+}
+
+$('btnNovel').onclick=async()=>{$('novelStat').innerHTML='处理中…（调用模型）';try{const d=await post('/script/from-novel',{text:$('novel').value,max_episodes:10});$('script').value=d.text;await saveSharedNovel();await saveSharedScript();$('novelStat').innerHTML=`识别 ${d.chapterCount} 章 / 生成 ${d.episodes.length} 集 · ${srcTag()} · 已同步到小说页/剧本页`}catch(e){$('novelStat').textContent='生成失败：'+e.message}};
+$('btnClearNovel').onclick=()=>{$('novel').value='';$('novelStat').textContent=''};
+$('btnParseScript').onclick=async()=>{try{const d=await post('/script/parse',{text:$('script').value});$('scriptStats').innerHTML=`<div class="stat"><b>${d.stats.episodes}</b><span>集</span></div><div class="stat"><b>${d.stats.scenes}</b><span>场景</span></div><div class="stat"><b>${d.stats.dialogues}</b><span>台词</span></div><div class="stat"><b>${d.stats.visibleChars}</b><span>可见字</span></div>`;$('scriptStat').textContent='解析完成';await saveSharedScript().catch(e=>{$('scriptStat').textContent='已解析，但同步剧本页失败：'+e.message})}catch(e){$('scriptStat').textContent=e.message}};
+$('btnAssets').onclick=async()=>{try{msg('assetMsg','提取中…（调用模型）');const d=await post('/assets/suggest',{text:$('script').value});state.assets=[...d.characters,...d.scenes,...d.props];renderAssets();await saveSharedAssets();msg('assetMsg',`提取完成：人物 ${d.characters.length} / 场景 ${d.scenes.length} / 道具 ${d.props.length} · 已同步到资产生成板块`,true)}catch(e){msg('assetMsg','提取失败：'+e.message,false)}};
+$('btnBoard').onclick=async()=>{try{msg('boardMsg','生成中…（调用模型，可能需要几十秒）');const d=await post('/storyboard/generate',{text:$('script').value,assets:state.assets,style:$('style').value,episode:Number($('episode').value)||1,with_station_guard:$('guard').checked});state.blocks=d.blocks;$('boardText').value=d.text||blocksToText(d.blocks);renderBlocks();renderPrompts(d.prompts);await saveSharedStoryboard();msg('boardMsg',`生成 ${d.blocks.length} 块 / ${d.blocks.reduce((s,b)=>s+(b.shots||[]).length,0)} 镜 · ${srcTag()} · 已同步到分镜页`,true)}catch(e){msg('boardMsg','生成失败：'+e.message,false)}};
+$('btnParseBoard').onclick=async()=>{try{const d=await post('/storyboard/parse',{text:$('boardText').value});if(!d.ok)return msg('boardMsg',d.errors.join('\n'),false);state.blocks=d.blocks;renderBlocks();await saveSharedStoryboard();msg('boardMsg',`解析通过：${d.blocks.length} 块 / ${d.blocks.reduce((s,b)=>s+b.shots.length,0)} 镜 · 已同步到分镜页`)}catch(e){msg('boardMsg',e.message,false)}};
+$('btnRender').onclick=async()=>{try{const d=await post('/storyboard/render',boardPayload());renderPrompts(d.prompts);msg('boardMsg',`已渲染 ${d.prompts.length} 条提示词`)}catch(e){msg('boardMsg',e.message,false)}};
+$('btnQC').onclick=async()=>{try{const d=await post('/storyboard/qc',Object.assign(boardPayload(),{chars_per_second:4,tolerance:0.2,max_per_second:6}));$('qcView').innerHTML=d.blocks.map(x=>`<div class="qc-row"><span class="dot ${x.ok?'':'bad'}"></span><b>块${x.index}</b><span>${x.totalSec}s / 预期 ${x.expectedChars} 字 / 实际 ${x.dialogueChars} 字 / 偏差 ${x.diffPct}%</span><span style="color:${x.ok?'var(--ok)':'var(--bad)'}">${x.issues.join('；')||'正常'}</span></div>`).join('')}catch(e){$('qcView').textContent=e.message}};
+$('btnAdjust').onclick=async()=>{try{const d=await post('/storyboard/adjust',Object.assign(boardPayload(),{non_dialogue_coef:Number($('nonCoef').value),dialogue_coef:Number($('dCoef').value),min_block:Number($('minBlock').value),max_block:Number($('maxBlock').value)}));state.blocks=d.blocks;$('boardText').value=blocksToText(d.blocks);renderBlocks();await saveSharedStoryboard();msg('boardMsg',`整改完成：${d.changes.length} 处改动 → ${d.changes.slice(0,4).join('；')} · 已同步到分镜页`)}catch(e){msg('boardMsg',e.message,false)}};
+$('btnSave').onclick=async()=>{try{
+  await saveSharedNovel();await saveSharedScript();await saveSharedAssets();await saveSharedStoryboard();
+  let legacy='';
+  if($('dramaId').value){try{const d=await post('/workspace',{drama_id:Number($('dramaId').value),episode_number:Number($('episode').value)||1,style:$('style').value,script_text:$('script').value,blocks:state.blocks});legacy=` · 旧版工作区 #${d.id}`}catch(e){}}
+  msg('saveMsg',`已保存到当前项目（小说 / 剧本 / 资产 / 分镜）${legacy}`,true);
+}catch(e){msg('saveMsg',e.message,false)}};
+$('btnLoad').onclick=async()=>{try{
+  const shared=await loadSharedProject();
+  if(shared){const pid=currentProjectId();msg('saveMsg',`已从当前项目加载小说 / 剧本 / 资产 / 分镜${pid?'（'+pid+'）':''}`,true);return}
+  if($('dramaId').value){
+    const d=await get('/workspace/'+$('dramaId').value);
+    if(!d)return msg('saveMsg','未找到该 drama_id 的工作区',false);
+    $('script').value=d.script_text||'';$('style').value=d.style||'';$('episode').value=d.episode_number||1;
+    state.blocks=d.blocks||[];$('boardText').value=blocksToText(d.blocks);renderBlocks();
+    renderPrompts((d.blocks||[]).map((b,i)=>`【提示词 ${i+1}】\n`+(b.shots||[]).map(s=>s.action).join('\n')));
+    msg('saveMsg',`已读取旧版工作区 ${d.blocks.length} 个分镜块`,true);return;
+  }
+  msg('saveMsg','当前项目暂无已保存的小说/剧本/资产/分镜',false);
+}catch(e){msg('saveMsg',e.message,false)}};
+
+// 检测生成引擎状态
+get('/spec').then(function(s){
+  const b=$('engineBadge');
+  if(s.llm_available){b.textContent='模型已就绪';b.style.color='var(--ok)';b.style.borderColor='var(--ok)';}
+  else{b.textContent='未配置模型 Key';b.style.color='var(--bad)';b.style.borderColor='var(--bad)';}
+}).catch(function(){});
+
+// 启动顺序：先恢复草稿 → 再处理首页带入 / 指定项目加载（后两者优先级更高）
+(function init(){
+  const restored=restoreDraft();
+
+  // 输入即暂存（防抖），覆盖所有手改内容
+  DRAFT_FIELDS.forEach(id=>{const el=$(id);if(el)el.addEventListener(el.type==='checkbox'?'change':'input',scheduleSave)});
+
+  // 小说/剧本手改后延迟同步到当前项目，与其他页面保持同一份数据
+  $('novel').addEventListener('input',scheduleSharedSave);
+  $('script').addEventListener('input',scheduleSharedSave);
+  // 故事大纲可直接修改：走 creative state 的 revision 冲突检测持久化
+  $('novelOutline')?.addEventListener('input',scheduleSave);
+  $('episode').addEventListener('change',()=>{loadSharedProject().catch(()=>{})});
+
+  // 资产表手改后也要暂存（change 事件在 renderAssets 内绑定到 state）
+  document.addEventListener('change',function(e){if(e.target.closest('#assetRows'))scheduleSave()},true);
+
+  $('btnClearNovel').addEventListener('click',()=>setTimeout(saveDraft,0));
+  $('btnClearDraft').addEventListener('click',function(){
+    if(!confirm('确定清空当前草稿？此操作只清除浏览器中的自动暂存，不影响已保存到当前项目的内容。'))return;
+    clearDraft();location.reload();
+  });
+
+  // 从首页跳转过来时：优先展示故事大纲，并带入原始创意（优先级高于项目已有小说）
+  function applyIdea(){
+    try{
+      const outline=sessionStorage.getItem('na_novel_outline');
+      const idea=sessionStorage.getItem('na_novel_idea')||sessionStorage.getItem('dreamman_idea');
+      if(outline){
+        $('s0').style.display='block';
+        $('navOutline').style.display='flex';
+        $('novelOutline').value=outline;
+        $('outlineQuestion').textContent='这是根据你的想法「'+(idea||'')+'」生成的故事大纲。方向对吗？确认后可以直接生成剧本，或回首页换个想法重来。';
+        if(idea)$('novel').value=idea;
+        $('novelStat').textContent='已从首页带入创意与故事大纲';
+        sessionStorage.removeItem('na_novel_outline');
+        sessionStorage.removeItem('na_novel_idea');
+        sessionStorage.removeItem('dreamman_idea');
+        saveDraft();
+        return;
+      }
+      if(idea){$('novel').value=idea;sessionStorage.removeItem('dreamman_idea');$('novelStat').textContent='已从首页带入创意，可直接点击「解析章节并生成剧本」';saveDraft();}
+    }catch(e){}
+  }
+
+  $('btnOutlineToScript').onclick=async()=>{
+    const outline=$('novelOutline').value.trim();
+    if(!outline)return;
+    const btn=$('btnOutlineToScript');btn.disabled=true;btn.textContent='生成剧本中…';
+    msg('outlineMsg','正在按大纲生成剧本，请稍候…',true);
+    try{
+      const d=await post('/script/from-novel',{text:outline,max_episodes:5,title:'故事大纲'});
+      $('script').value=d.text;
+      await saveSharedScript();
+      // 过去这里只保存剧本，小说库始终为空，小说转剧本页拿不到任何内容。
+      // 小说区为空时把当前大纲写进去，保证两条链路都能继续。
+      if(!$('novel').value.trim()){
+        $('novel').value=outline;
+        await saveSharedNovel().catch(()=>{});
+      }
+      msg('outlineMsg','已生成 '+((d.episodes||[]).length)+' 集剧本并同步到剧本区；大纲也已同步到小说转剧本板块。',true);
+      const target=$('s2');if(target&&target.scrollIntoView)target.scrollIntoView({behavior:'smooth',block:'start'});
+    }catch(e){msg('outlineMsg','生成失败：'+(e.message||'请稍后重试'),false);}
+    finally{btn.disabled=false;btn.textContent='按大纲生成剧本 →';}
+  };
+
+  $('btnOutlineToNovel').onclick=async()=>{
+    const outline=$('novelOutline').value.trim();
+    if(!outline){msg('outlineMsg','请先填写故事大纲',false);return;}
+    const existing=$('novel').value.trim();
+    if(existing&&existing!==outline&&!confirm('小说导入区已有内容，同步后会用当前大纲覆盖。确定继续吗？'))return;
+    $('novel').value=outline;
+    try{
+      await saveSharedNovel();
+      msg('outlineMsg','已同步到小说转剧本板块，可到小说页继续编辑并转剧本。',true);
+    }catch(e){msg('outlineMsg','同步失败：'+(e.message||'请稍后重试'),false);}
+  };
+
+  $('btnOutlineCopy').onclick=async()=>{
+    const text=$('novelOutline').value;
+    if(!text)return;
+    try{
+      if(navigator.clipboard&&navigator.clipboard.writeText)await navigator.clipboard.writeText(text);
+      else{$('novelOutline').select();document.execCommand('copy');}
+      msg('outlineMsg','大纲已复制。',true);
+    }catch(e){msg('outlineMsg','复制失败：'+(e.message||'请手动选择复制'),false);}
+  };
+
+  // 从数据库恢复小说创作记录（大纲/想法/消息），换设备登录也能继续
+  async function restoreNovelCreative(){
+    const pid=currentProjectId();
+    if(!pid)return false;
+    restoringCreative=true;
+    try{
+      const r=await fetch('/api/novel/creative/projects/'+encodeURIComponent(pid)+'/state',{cache:'no-store',credentials:'same-origin'});
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok||j.ok===false||!j.creative)return false;
+      const c=j.creative;
+      novelRevision=Number(c.revision||0);
+      const outline=String(c.outline||'');
+      const idea=String(c.idea||'');
+      if(outline){
+        $('s0').style.display='block';
+        $('navOutline').style.display='flex';
+        $('novelOutline').value=outline;
+        $('outlineQuestion').textContent='这是根据你的想法「'+(idea||'')+'」生成的故事大纲。方向对吗？确认后可以直接生成剧本，或回首页换个想法重来。';
+        if(idea&&!$('novel').value)$('novel').value=idea;
+        $('novelStat').textContent='已从项目恢复创作记录与故事大纲';
+        const bar=$('draftBar');bar.style.display='block';
+        $('draftInfo').textContent='已从项目恢复创作记录（最后编辑：'+new Date(c.updated_at).toLocaleString('zh-CN')+'）';
+        saveDraft();
+        return true;
+      }
+      if(idea&&!$('novel').value){$('novel').value=idea;$('novelStat').textContent='已从项目恢复创作想法';saveDraft();}
+      return false;
+    }catch(e){return false;}
+    finally{restoringCreative=false;}
+  }
+
+  const did=new URLSearchParams(location.search).get('dramaId');
+  // 项目数据优先于浏览器草稿；避免工作台看到的是另一套内容。
+  loadSharedProject().then(function(loaded){
+    if(loaded){
+      $('draftBar').style.display='block';
+      $('draftInfo').textContent='已从当前项目（'+(currentProjectId()||'本地')+'）加载小说 / 剧本 / 资产 / 分镜';
+      saveDraft();
+    }else if(did){$('dramaId').value=did;$('btnLoad').click();setTimeout(saveDraft,800);}
+    else if(!restored){saveDraft();}
+    restoreNovelCreative().then(function(ok){if(!ok)applyIdea();});
+  }).catch(function(){
+    restoreNovelCreative().then(function(ok){if(!ok)applyIdea();});
+    if(did){$('dramaId').value=did;$('btnLoad').click();}
+    else if(!restored){saveDraft();}
+  });
+})();
+
+// 离开页面前把最后一次编辑落盘（覆盖防抖窗口内未保存的内容）
+window.addEventListener('beforeunload',saveDraft);
+window.addEventListener('pagehide',saveDraft);
+</script>
+<script>
+// 生成后的分镜块文本来自后端 blocksToText，这里单独处理 JSON 结构
+</script>
+<script src="/site-user.js?v=20261207-navfix" defer></script>
+<script src="/site-feedback.js?v=20261203" defer></script>
+<script src="/workflow/theme-toggle.js?v=20261204-theme1" defer></script>
+<script src="/site-config.js?v=20261204" defer></script>
+</body>
+</html>

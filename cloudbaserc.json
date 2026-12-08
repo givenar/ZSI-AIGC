@@ -1,0 +1,7 @@
+{
+  "envId": "old-woodpecker-d8g621cus47459bea",
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
+  "cloudrun": {
+    "name": "northaigc-api"
+  }
+}

@@ -1,0 +1,11 @@
+node_modules
+data
+logs
+test
+tools
+cloudfunctions
+.agents
+.git
+.gitignore
+*.log
+.env

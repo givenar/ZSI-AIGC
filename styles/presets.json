@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "default_key": "3d_anime",
+  "styles": [
+    {
+      "key": "3d_anime",
+      "name": "3D动漫",
+      "desc": "国产3D动画质感，圆润立体，光影柔和，色彩饱满",
+      "preview": "/assets/style-preview-3d-anime.png",
+      "examples": [
+        "/assets/style-example-3d-anime-1.png",
+        "/assets/style-example-3d-anime-2.png"
+      ],
+      "tags": ["玄幻", "仙侠", "少儿", "热血"],
+      "image_prompt_prefix": "3D anime style, high-quality CG animation render, smooth rounded character shapes, soft global illumination, subsurface scattering, vibrant saturated colors, clean cel-shaded textures, cinematic composition, masterpiece, best quality, highly detailed",
+      "image_prompt_suffix": "consistent character design, stable facial features across shots, unified color palette",
+      "asset_style_zh": "3D国风动漫风格：中国3D动画电影角色设定，风格化CG建模，清晰简练的五官轮廓，动画材质与柔和棚光，圆润立体，饱和明快配色。纯白无景背景。",
+      "negative_prompt": "photorealistic human skin, real photo, live-action film still, plastic doll texture, uncanny valley, realistic pores, low quality, blurry, deformed hands, extra fingers, watermark, text, signature",
+      "storyboard_style_hint": "镜头强调体积感与柔和光影，构图干净明快；人物站位清晰，善用中景推进剧情、近景表现情绪、特写强调道具与眼神光。",
+      "script_visual_hint": "画面描写偏重立体造型、配色与柔和光影，用明快、有动画感的措辞描述场景与人物外貌；对白语言完全不受影响。",
+      "character_consistency_rule": "以该角色的定妆图为参考，保持发型、发色、瞳色、服装主色与标志性配饰一致；跨镜头五官比例稳定，避免换脸。",
+      "recommended_models": ["minimax-h3", "seedance", "kling"]
+    },
+    {
+      "key": "photoreal",
+      "name": "仿真人",
+      "desc": "写实真人摄影质感，真实皮肤、布料与光影，影视剧画面",
+      "preview": "/assets/style-preview-photoreal.png",
+      "examples": [
+        "/assets/style-example-photoreal-1.png",
+        "/assets/style-example-photoreal-2.png"
+      ],
+      "tags": ["都市", "家庭", "悬疑", "古装正剧"],
+      "image_prompt_prefix": "photorealistic cinematic still, live-action film look, realistic human skin with natural texture and pores, true-to-life fabric and hair, natural lighting, shallow depth of field, 35mm film grain, color graded, masterpiece, best quality, highly detailed",
+      "image_prompt_suffix": "consistent facial identity across shots, natural body proportions, coherent costume continuity",
+      "asset_style_zh": "仿真人写实摄影风格：真人电影级角色定妆照，真实皮肤纹理与毛孔、自然发丝与布料质感，真实光影与浅景深，35mm胶片质感，自然体态比例。严禁卡通、动漫、二次元、3D渲染、塑料人偶感。纯白无景背景。",
+      "negative_prompt": "cartoon, anime, 3D render, plastic texture, doll-like skin, illustration, painting, cel shading, oversaturated colors, low quality, blurry, deformed hands, extra fingers, watermark, text, signature",
+      "storyboard_style_hint": "镜头遵循真实影视摄影语言：自然光效、合理景深与透视；多用中近景与过肩镜头推进对话，特写捕捉真实微表情。",
+      "script_visual_hint": "画面描写偏重写实细节：真实五官、布料材质、自然光影与环境质感，用影视画面的措辞；对白语言完全不受影响。",
+      "character_consistency_rule": "以该角色的定妆图为参考，严格保持同一张脸的五官、肤色与发型；服装与妆容在不同镜头间连续一致，避免换脸与年龄跳变。",
+      "recommended_models": ["minimax-h3", "kling", "sora"]
+    },
+    {
+      "key": "2d_anime",
+      "name": "2D动漫",
+      "desc": "赛璐璐 / 日系动画风，平涂色块与清晰线稿",
+      "preview": "/assets/style-preview-2d-anime.png",
+      "examples": [
+        "/assets/style-example-2d-anime-1.png",
+        "/assets/style-example-2d-anime-2.png"
+      ],
+      "tags": ["日系", "青春", "奇幻", "轻小说"],
+      "image_prompt_prefix": "2D anime style, Japanese cel-shaded animation, flat color blocks, clean line art, crisp outlines, expressive eyes, vibrant palette, anime background art, masterpiece, best quality, highly detailed",
+      "image_prompt_suffix": "consistent character design, stable line weight and color palette across shots",
+      "asset_style_zh": "2D日系动漫风格：赛璐璐平涂，清晰线稿与干净轮廓，平涂色块，明快配色，日系动画角色设定质感。严禁写实照片、3D渲染。纯白无景背景。",
+      "negative_prompt": "photorealistic, real photo, live-action, 3D render, plastic texture, realistic skin pores, low quality, blurry, deformed hands, extra fingers, watermark, text, signature",
+      "storyboard_style_hint": "镜头采用日式动画分镜语言：清晰的平面构图与强烈的前后景层次；中景交代关系、近景与特写表现情绪，善用速度线等动画化表达。",
+      "script_visual_hint": "画面描写偏重平面色块、线条与日系动画的表现手法，措辞明快有二次元感；对白语言完全不受影响。",
+      "character_consistency_rule": "以该角色的定妆图为参考，保持发型、发色、瞳色与服装配色一致；线稿风格与色块填充方式跨镜头统一。",
+      "recommended_models": ["seedance", "kling", "minimax-h3"]
+    }
+  ]
+}

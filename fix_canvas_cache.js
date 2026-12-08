@@ -1,0 +1,11 @@
+'use strict';
+const fs = require('fs');
+const p = '/opt/northaigc/app/src/routes/naApi.js';
+let s = fs.readFileSync(p, 'utf8');
+const o = "        const cached = await imageClient.getProxyCacheValidated(db, cacheKey, log, 'canvas_preupload');";
+const n = "        const cached = imageClient.getProxyCache(db, cacheKey);";
+const c = s.split(o).length - 1;
+if (c !== 1) throw new Error('marker count ' + c);
+s = s.replace(o, n);
+fs.writeFileSync(p, s);
+console.log('FIXED_CACHE');

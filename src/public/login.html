@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · NorthAIGC</title>
+<link rel="icon" type="image/svg+xml" href="/assets/northaigc-logo.svg">
+<style>
+:root{--bg:#f5f7fc;--panel:#fff;--line:#dfe4f0;--text:#1b2240;--muted:#68729a;--accent:#5b5bd6;--accent2:#8b5cf6}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:
+  radial-gradient(circle at 12% 8%,rgba(91,91,214,.12),transparent 34%),
+  radial-gradient(circle at 88% 92%,rgba(139,92,246,.12),transparent 36%),
+  var(--bg);
+  color:var(--text);font:14px/1.6 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+.shell{min-height:100%;display:grid;grid-template-columns:1.05fr .95fr;gap:0;max-width:1180px;margin:0 auto;padding:32px 24px;align-items:center}
+.intro{padding:24px 48px 24px 12px}
+.brand{display:flex;align-items:center;gap:12px;margin-bottom:38px}
+.brand img{width:42px;height:42px}
+.brand b{font-size:19px;letter-spacing:.4px}
+.brand em{font-style:normal;color:var(--accent)}
+.intro h1{font-size:40px;line-height:1.2;margin:0 0 16px;letter-spacing:.5px}
+.intro h1 span{background:linear-gradient(135deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.intro p{color:var(--muted);font-size:14.5px;max-width:440px;margin:0 0 30px}
+.feats{display:flex;flex-direction:column;gap:14px;max-width:430px}
+.feat{display:flex;gap:12px;align-items:flex-start}
+.dot{width:34px;height:34px;flex:0 0 34px;border-radius:10px;display:grid;place-items:center;background:#eef0ff;color:var(--accent);font-weight:800;font-size:13px}
+.feat b{display:block;font-size:13.5px;margin-bottom:2px}
+.feat span{color:var(--muted);font-size:12.5px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:30px 30px 26px;box-shadow:0 24px 60px rgba(35,45,90,.12);width:100%;max-width:430px;justify-self:end}
+.tabs{display:flex;background:#f1f3fa;border-radius:11px;padding:4px;margin-bottom:22px}
+.tabs button{flex:1;border:0;background:transparent;color:var(--muted);padding:9px;border-radius:8px;font-size:13px;font-weight:700;cursor:pointer;transition:.16s}
+.tabs button.on{background:#fff;color:var(--text);box-shadow:0 2px 8px rgba(40,50,100,.1)}
+.field{margin-bottom:14px}
+.field label{display:block;font-size:12.5px;font-weight:700;margin-bottom:6px;color:#3a4366}
+.field input{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px 13px;font:inherit;outline:none;background:#fbfcff;color:var(--text);transition:.16s}
+.field input:focus{border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px rgba(91,91,214,.1)}
+.pw-wrap{position:relative}
+.pw-wrap input{padding-right:56px}
+.pw-toggle{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;color:var(--accent);font:inherit;font-size:12px;font-weight:700;cursor:pointer;padding:6px 8px}
+.pw-hint{font-size:11.5px;color:var(--muted);margin-top:5px;min-height:15px}
+.pw-hint.ok{color:#2f9e5f}
+.pw-hint.bad{color:#d0443f}
+.submit{width:100%;border:0;border-radius:11px;padding:12px;font:inherit;font-weight:800;color:#fff;cursor:pointer;background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:0 10px 24px rgba(91,91,214,.28);margin-top:6px}
+.submit:disabled{opacity:.6;cursor:default}
+.msg{display:none;margin-bottom:14px;border-radius:9px;padding:9px 12px;font-size:12.5px;line-height:1.6}
+.msg.err{display:block;background:#fff1f2;border:1px solid #ffd7db;color:#b4233a}
+.note{margin-top:16px;text-align:center;color:var(--muted);font-size:11.5px;line-height:1.7}
+.hide{display:none!important}
+.foot{text-align:center;color:#9aa3b8;font-size:11.5px;margin-top:22px}
+@media(max-width:900px){.shell{grid-template-columns:1fr;padding:20px 16px}.intro{padding:10px 4px 22px}.intro h1{font-size:30px}.intro p{margin-bottom:20px}.feats{display:none}.panel{justify-self:center;max-width:460px}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="intro">
+    <div class="brand">
+      <img src="/assets/northaigc-logo.svg" alt="">
+      <b>North<em>AIGC</em></b>
+    </div>
+    <h1>从小说到成片，<br><span>一个工作台完成</span></h1>
+    <p>登录后进入项目中心、小说、剧本、资产、分镜与视频画布，所有项目与积分跟随你的账号。</p>
+    <div class="feats">
+      <div class="feat"><div class="dot">01</div><div><b>7 步创作链路</b><span>小说、剧本、资产、分镜、提示词、质检、成片</span></div></div>
+      <div class="feat"><div class="dot">02</div><div><b>项目云端存档</b><span>每次登录都能继续上次的创作</span></div></div>
+      <div class="feat"><div class="dot">03</div><div><b>积分与兑换</b><span>支持充值套餐与 CDK 兑换码</span></div></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="tabs">
+      <button type="button" data-tab="login" class="on">登录</button>
+      <button type="button" data-tab="register">注册</button>
+    </div>
+
+    <div class="msg" id="msg"></div>
+
+    <form id="loginForm">
+      <div class="field"><label>用户名</label><input id="loginUser" autocomplete="username" placeholder="请输入用户名" required></div>
+      <div class="field"><label>密码</label><div class="pw-wrap"><input id="loginPass" type="password" autocomplete="current-password" placeholder="请输入密码" required><button type="button" class="pw-toggle" data-for="loginPass">显示</button></div></div>
+      <button class="submit" id="loginBtn" type="submit">登录</button>
+    </form>
+
+    <form id="registerForm" class="hide">
+      <div class="field"><label>用户名</label><input id="regUser" autocomplete="username" placeholder="4-20 位字母、数字、下划线" required></div>
+      <div class="field"><label>昵称（可选）</label><input id="regName" autocomplete="nickname" placeholder="显示名称"></div>
+      <div class="field"><label>密码</label><div class="pw-wrap"><input id="regPass" type="password" autocomplete="new-password" placeholder="至少 8 位，含字母和数字" required><button type="button" class="pw-toggle" data-for="regPass">显示</button></div><div class="pw-hint" id="pwHint">至少 8 位，需同时包含字母和数字</div></div>
+      <div class="field"><label>确认密码</label><div class="pw-wrap"><input id="regPass2" type="password" autocomplete="new-password" placeholder="再次输入密码" required><button type="button" class="pw-toggle" data-for="regPass2">显示</button></div></div>
+      <button class="submit" id="regBtn" type="submit">注册并登录</button>
+      <div class="note">注册即赠送 1000 积分</div>
+    </form>
+
+    <div class="foot">登录即表示同意本站使用规范 · 数据仅用于你的创作</div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var next = (function(){
+    try{
+      var v = new URLSearchParams(location.search).get('next') || '/home';
+      return (v.charAt(0) === '/' && v.charAt(1) !== '/') ? v : '/';
+    }catch(e){ return '/'; }
+  })();
+
+  fetch('/api/auth/me', { credentials: 'same-origin' })
+    .then(function(r){ return r.json(); })
+    .then(function(d){ if (d && d.user) location.replace(next); })
+    .catch(function(){});
+
+  var msg = document.getElementById('msg');
+  function showErr(text){ msg.className = 'msg err'; msg.textContent = text; }
+  function clearMsg(){ msg.className = 'msg'; msg.textContent = ''; }
+
+  function api(path, body){
+    return fetch(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    }).then(function(r){
+      return r.json().then(function(j){
+        if (!r.ok || j.ok === false) throw new Error(j.error || ('请求失败（HTTP ' + r.status + '）'));
+        return j;
+      });
+    });
+  }
+
+  var tabLogin = document.querySelector('[data-tab="login"]');
+  var tabReg = document.querySelector('[data-tab="register"]');
+  var loginForm = document.getElementById('loginForm');
+  var regForm = document.getElementById('registerForm');
+  function switchTab(mode){
+    var isLogin = mode === 'login';
+    tabLogin.classList.toggle('on', isLogin);
+    tabReg.classList.toggle('on', !isLogin);
+    loginForm.classList.toggle('hide', !isLogin);
+    regForm.classList.toggle('hide', isLogin);
+    clearMsg();
+  }
+  tabLogin.onclick = function(){ switchTab('login'); };
+  tabReg.onclick = function(){ switchTab('register'); };
+
+  // 密码显示/隐藏切换
+  Array.prototype.forEach.call(document.querySelectorAll('.pw-toggle'), function(btn){
+    btn.addEventListener('click', function(){
+      var input = document.getElementById(btn.getAttribute('data-for'));
+      if (!input) return;
+      var show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.textContent = show ? '隐藏' : '显示';
+    });
+  });
+
+  // 密码强度实时提示
+  var pwHint = document.getElementById('pwHint');
+  var pwInput = document.getElementById('regPass');
+  function updatePwHint(){
+    var v = pwInput.value;
+    var okLen = v.length >= 8, okMix = /[A-Za-z]/.test(v) && /\d/.test(v);
+    if (!v) { pwHint.textContent = '至少 8 位，需同时包含字母和数字'; pwHint.className = 'pw-hint'; return; }
+    if (okLen && okMix) { pwHint.textContent = '密码强度符合要求'; pwHint.className = 'pw-hint ok'; }
+    else { pwHint.textContent = (okLen ? '还需包含字母和数字' : '至少 8 位') + '，需同时包含字母和数字'; pwHint.className = 'pw-hint bad'; }
+  }
+  pwInput.addEventListener('input', updatePwHint);
+
+  loginForm.addEventListener('submit', function(e){
+    e.preventDefault();
+    clearMsg();
+    var btn = document.getElementById('loginBtn');
+    var username = document.getElementById('loginUser').value.trim();
+    var password = document.getElementById('loginPass').value;
+    if (!username || !password) return showErr('请输入用户名和密码。');
+    btn.disabled = true; btn.textContent = '登录中…';
+    api('/api/auth/login', { username: username, password: password })
+      .then(function(){ location.replace(next); })
+      .catch(function(err){ showErr(err.message); btn.disabled = false; btn.textContent = '登录'; });
+  });
+
+  regForm.addEventListener('submit', function(e){
+    e.preventDefault();
+    clearMsg();
+    var btn = document.getElementById('regBtn');
+    var username = document.getElementById('regUser').value.trim();
+    var name = document.getElementById('regName').value.trim();
+    var pass = document.getElementById('regPass').value;
+    var pass2 = document.getElementById('regPass2').value;
+    if (!/^[A-Za-z0-9_]{4,20}$/.test(username)) return showErr('用户名需为 4-20 位字母、数字或下划线。');
+    if (pass.length < 8) return showErr('密码至少 8 位。');
+    if (!/[A-Za-z]/.test(pass) || !/\d/.test(pass)) return showErr('密码需同时包含字母和数字。');
+    if (pass.toLowerCase() === username.toLowerCase()) return showErr('密码不能与用户名相同。');
+    if (pass !== pass2) return showErr('两次输入的密码不一致。');
+    btn.disabled = true; btn.textContent = '注册中…';
+    api('/api/auth/register', { username: username, password: pass, display_name: name || username })
+      .then(function(){ location.replace(next); })
+      .catch(function(err){ showErr(err.message); btn.disabled = false; btn.textContent = '注册并登录'; });
+  });
+})();
+</script>
+</body>
+</html>

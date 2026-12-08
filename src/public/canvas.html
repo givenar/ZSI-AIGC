@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<script src="/workflow/theme-boot.js?v=20261205-noflash"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NorthAIGC · 视频画布</title>
+<link rel="icon" type="image/svg+xml" href="/assets/northaigc-logo.svg">
+<link rel="stylesheet" href="/assets/site.css?v=20261207-navfix">
+<style>
+:root{color-scheme:dark;--bg:#0d0f0e;--panel:#171a17;--panel2:#1e221e;--line:#33382f;--text:#eef1ea;--muted:#9ca597;--accent:#e8a34a;--ok:#6fcf97;--bad:#ff8a7f;--blue:#6aa9e8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:13px/1.6 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;overflow:hidden;display:flex;flex-direction:column;height:100vh}
+button,input,textarea,select{font:inherit}button{cursor:pointer}
+.top{height:52px;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--line);background:#121512}
+.brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:16px;white-space:nowrap}
+.brand img{width:26px;height:26px;object-fit:contain}
+.top .sep{width:1px;height:22px;background:var(--line)}
+.model-sel{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:5px 9px;font-size:12px}
+.badge{margin-left:auto;border:1px solid var(--accent);color:var(--accent);border-radius:99px;padding:3px 10px;font-size:11px;white-space:nowrap}
+.app{display:grid;grid-template-columns:230px minmax(0,1fr) 300px;flex:1;min-height:0}
+.col{overflow:auto;border-right:1px solid var(--line);padding:14px}
+.col:last-child{border-right:0;border-left:1px solid var(--line)}
+.col h3{margin:0 0 10px;font-size:13px;color:var(--accent);display:flex;justify-content:space-between;align-items:center}
+.col h3 small{color:var(--muted);font-weight:400;font-size:11px}
+.mode{display:flex;flex-direction:column;gap:5px;margin-bottom:16px}
+.mode button{background:var(--panel);color:var(--muted);border:1px solid var(--line);border-radius:8px;padding:9px 11px;text-align:left;font-size:12px}
+.mode button:hover{color:var(--text);border-color:#5a5f52}
+.mode button.on{background:rgba(232,163,74,.12);border-color:var(--accent);color:var(--accent);font-weight:700}
+.task{border:1px solid var(--line);border-radius:9px;padding:9px 10px;margin-bottom:8px;background:var(--panel);cursor:pointer}
+.task:hover{border-color:var(--accent)}
+.task .t{font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.task .m{color:var(--muted);font-size:10px;margin-top:3px;display:flex;gap:8px}
+.st{font-size:10px;padding:1px 6px;border-radius:4px;background:var(--panel2);color:var(--muted)}
+.st.processing,.st.pending{color:var(--accent)}
+.st.completed{color:var(--ok)}
+.st.failed{color:var(--bad)}
+.canvas-area{position:relative;padding:18px;overflow:auto;background-image:radial-gradient(#2a2e28 1px,transparent 1px);background-size:20px 20px}
+.canvas-head{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.canvas-head h2{margin:0;font-size:16px}
+.canvas-head .hint{color:var(--muted);font-size:11px}
+.nodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.node{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;position:relative;min-height:180px}
+.node:hover{border-color:var(--accent)}
+.node .hd{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--line);font-size:11px;color:var(--muted)}
+.node .hd b{color:var(--text)}
+.node .media{width:100%;aspect-ratio:16/9;background:#0f120f;display:grid;place-items:center;color:var(--muted);font-size:11px;position:relative}
+.node .media img,.node .media video{width:100%;height:100%;object-fit:contain;display:block}
+.node .bd{padding:8px 10px;font-size:11px;color:var(--muted);max-height:52px;overflow:hidden}
+.node .badge-type{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.6);color:var(--accent);border-radius:4px;padding:1px 6px;font-size:10px}
+.empty-canvas{grid-column:1/-1;display:grid;place-items:center;min-height:300px;color:var(--muted);border:1px dashed var(--line);border-radius:12px;text-align:center;line-height:2}
+label{display:block;color:var(--muted);font-size:11px;margin:12px 0 5px}
+textarea,input[type=text],input[type=number],select{width:100%;background:#101310;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;outline:none;font-size:12px}
+textarea{min-height:100px;resize:vertical;line-height:1.6}
+textarea:focus,input:focus,select:focus{border-color:var(--accent)}
+.row{display:flex;gap:8px;align-items:center}
+.row>*{flex:1}
+.btn{width:100%;background:var(--accent);color:#201606;border:0;border-radius:8px;padding:10px;font-weight:700;margin-top:14px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+.btn.sm{padding:6px 10px;margin:0;width:auto;font-size:11px}
+.msg{margin-top:10px;padding:8px 10px;border-radius:7px;font-size:11px;display:none;word-break:break-all}
+.msg.show{display:block}.msg.ok{background:rgba(111,207,151,.1);color:var(--ok);border:1px solid rgba(111,207,151,.3)}
+.msg.bad{background:rgba(255,138,127,.1);color:var(--bad);border:1px solid rgba(255,138,127,.3)}
+.ref{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.ref img{width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid var(--line);cursor:pointer}
+.ref img.sel{border-color:var(--accent);box-shadow:0 0 0 2px rgba(232,163,74,.3)}
+.progress{height:3px;background:var(--panel2);border-radius:2px;margin-top:8px;overflow:hidden}
+.progress i{display:block;height:100%;background:var(--accent);transition:width .3s}
+.na-top .model-sel{max-width:200px;flex:0 1 200px}
+@media(max-width:1100px){.app{grid-template-columns:180px minmax(0,1fr) 250px}}
+</style>
+</head>
+<body>
+<header class="na-top">
+  <a class="na-brand" href="/"><img src="/assets/northaigc-logo.svg" alt=""><span>North<em>AIGC</em></span></a>
+  <nav class="na-nav">
+    <a href="/">首页</a>
+    <a href="/canvas" class="on">视频画布</a>
+  </nav>
+  <select class="model-sel" id="modelSel" style="width:200px;flex:0 0 200px"><option value="">加载模型中…</option></select>
+  <span class="na-badge">真实模型</span>
+  <span class="su-slot" aria-hidden="true" style="width:36px;height:36px;flex:0 0 36px;border-radius:50%;margin-left:auto;background:rgba(139,92,246,.22)"></span>
+</header>
+<div class="app">
+  <!-- 左栏：创作类型 + 任务队列 -->
+  <aside class="col">
+    <h3>创作类型</h3>
+    <div class="mode" id="modeList">
+      <button data-mode="t2i" class="on">🎨 文生图</button>
+      <button data-mode="i2i">🖼️ 图生图</button>
+      <button data-mode="t2v">🎬 文生视频</button>
+      <button data-mode="i2v">🎞️ 图生视频</button>
+      <button data-mode="kf">🔗 首尾帧</button>
+    </div>
+    <h3>生成队列 <small id="taskCount"></small></h3>
+    <div id="taskList"><div style="color:var(--muted);font-size:11px">任务列表加载中…</div></div>
+  </aside>
+
+  <!-- 中栏：节点画布 -->
+  <main class="canvas-area">
+    <div class="canvas-head">
+      <h2>视频画布</h2>
+      <span class="hint">每个节点 = 一次真实生成；点击左侧任务可定位节点</span>
+      <button class="btn ghost sm" id="btnRefresh" style="margin-left:auto">刷新</button>
+    </div>
+    <div class="nodes" id="nodes"><div class="empty-canvas">画布是空的<br><span style="font-size:11px">在右侧填写提示词，点击生成，创建第一个节点</span></div></div>
+  </main>
+
+  <!-- 右栏：参数面板 -->
+  <aside class="col">
+    <h3>生成参数</h3>
+    <label>提示词（正向）</label>
+    <textarea id="prompt" placeholder="描述你想生成的画面或视频内容…"></textarea>
+    <label>反向提示词</label>
+    <input type="text" id="negative" placeholder="不想出现的内容（可选）">
+    <div class="row">
+      <div><label>画幅</label><select id="ratio"><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option></select></div>
+      <div><label>时长（视频）</label><select id="duration"><option>4</option><option>8</option><option>12</option></select></div>
+    </div>
+    <label>参考图（点击选中，图生图/图生视频/首尾帧用）</label>
+    <div class="ref" id="refList"><span style="color:var(--muted);font-size:11px">加载中…</span></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn ghost sm" id="btnClearRef">清除选择</button>
+    </div>
+    <button class="btn" id="btnGen">开始生成</button>
+    <div class="msg" id="genMsg"></div>
+  </aside>
+</div>
+
+<script>
+(function(){
+  var BASE='/api/v1';
+  var state={mode:'t2i',model:'',images:[],videos:[],refs:[],selRefs:[],tasks:{},timer:null};
+  function $(id){return document.getElementById(id)}
+  function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+  function api(path){return fetch(BASE+path).then(function(r){return r.json()}).then(function(j){if(!j.success)throw new Error(j.error&&j.error.message||'请求失败');return j.data})}
+  function post(path,body){return fetch(BASE+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})}).then(function(r){return r.json()}).then(function(j){if(!j.success)throw new Error(j.error&&j.error.message||'请求失败');return j.data})}
+  function msg(text,ok){var m=$('genMsg');m.className='msg show '+(ok?'ok':'bad');m.textContent=text}
+  function busy(on){$('btnGen').disabled=on;$('btnGen').textContent=on?'生成中…':'开始生成'}
+
+  // 加载模型列表：从 AI 配置接口读取 image / video 两类
+  function loadModels(){
+    return api('/ai-configs').then(function(list){
+      var imgs=(list||[]).filter(function(x){return (x.service_type==='image'||x.service_type==='storyboard_image')&&x.is_active});
+      var vids=(list||[]).filter(function(x){return x.service_type==='video'&&x.is_active});
+      var opts=[];
+      imgs.forEach(function(c){(Array.isArray(c.model)?c.model:JSON.parse(c.model||'[]')).forEach(function(m){opts.push('<option value="img|'+esc(m)+'">[图] '+esc(m)+' · '+esc(c.name)+'</option>')})});
+      vids.forEach(function(c){(Array.isArray(c.model)?c.model:JSON.parse(c.model||'[]')).forEach(function(m){opts.push('<option value="vid|'+esc(m)+'">[视频] '+esc(m)+' · '+esc(c.name)+'</option>')})});
+      $('modelSel').innerHTML=opts.join('')||'<option value="">未配置模型</option>';
+      var first=$('modelSel').value;state.model=first;
+    }).catch(function(e){$('modelSel').innerHTML='<option value="">模型加载失败</option>'});
+  }
+  function isVideoMode(){return ['t2v','i2v','kf'].indexOf(state.mode)>=0}
+  function syncModel(){
+    var want=isVideoMode()?'vid|':'img|';
+    var sel=$('modelSel');
+    var opt=[].find.call(sel.options,function(o){return o.value.indexOf(want)===0});
+    if(opt){sel.value=opt.value;state.model=opt.value}
+  }
+  function modelName(){return (state.model||'').split('|')[1]||''}
+
+  // 加载参考图（已有生成的图片）
+  function loadRefs(){
+    return api('/images?page=1&page_size=40').then(function(d){
+      var items=(d&&d.items)||[];
+      state.images=items;
+      var ready=items.filter(function(x){return x.status==='completed'&&(x.image_url||x.local_path)});
+      state.refs=ready.slice(0,24);
+      $('refList').innerHTML=state.refs.length
+        ? state.refs.map(function(x){var u=x.image_url||('/static/'+String(x.local_path||'').replace(/^[/\\]+/,''));return '<img data-id="'+x.id+'" src="'+esc(u)+'" title="'+esc((x.prompt||'').slice(0,40))+'">'})
+        : '<span style="color:var(--muted);font-size:11px">暂无已生成图片</span>';
+      [].forEach.call($('refList').querySelectorAll('img'),function(el){el.onclick=function(){
+        var id=Number(el.dataset.id),i=state.selRefs.indexOf(id);
+        if(i>=0){state.selRefs.splice(i,1);el.classList.remove('sel')}
+        else{if(state.selRefs.length>=9){msg('最多选择 9 张参考图',false);return}state.selRefs.push(id);el.classList.add('sel')}
+      }});
+    }).catch(function(){});
+  }
+
+  // 加载画布节点（图片 + 视频，按创建时间倒序）
+  function loadNodes(){
+    return Promise.all([
+      api('/images?page=1&page_size=40').catch(function(){return {items:[]}}),
+      api('/videos?page=1&page_size=40').catch(function(){return {items:[]}})
+    ]).then(function(r){
+      var imgs=(r[0].items||[]),vids=(r[1].items||[]);
+      state.images=imgs;state.videos=vids;
+      var nodes=[];
+      imgs.forEach(function(x){nodes.push({kind:'image',id:x.id,status:x.status,time:x.created_at,prompt:x.prompt,url:x.image_url||(x.local_path?'/static/'+String(x.local_path).replace(/^[/\\]+/,''):''),model:x.model})});
+      vids.forEach(function(x){nodes.push({kind:'video',id:x.id,status:x.status,time:x.created_at,prompt:x.prompt,url:x.video_url||(x.local_path?'/static/'+String(x.local_path).replace(/^[/\\]+/,''):''),model:x.model})});
+      nodes.sort(function(a,b){return String(b.time).localeCompare(String(a.time))});
+      if(!nodes.length){$('nodes').innerHTML='<div class="empty-canvas">画布是空的<br><span style="font-size:11px">在右侧填写提示词，点击生成，创建第一个节点</span></div>';return}
+      $('nodes').innerHTML=nodes.map(function(n){
+        var media=n.url
+          ? (n.kind==='video'?'<video src="'+esc(n.url)+'" controls playsinline></video>':'<img src="'+esc(n.url)+'" alt="生成图片">')
+          : '<div>'+(n.status==='pending'||n.status==='processing'?'生成中…':'暂无结果')+'</div>';
+        return '<div class="node" id="node-'+n.kind+'-'+n.id+'"><div class="hd"><b>'+(n.kind==='video'?'视频':'图片')+' #'+n.id+'</b><span class="st '+esc(n.status)+'">'+esc(n.status)+'</span><span style="margin-left:auto">'+esc(n.model||'')+'</span></div><div class="media">'+media+'<span class="badge-type">'+(n.kind==='video'?'VIDEO':'IMAGE')+'</span></div><div class="bd">'+esc((n.prompt||'').slice(0,90))+'</div></div>';
+      }).join('');
+      renderTasks(nodes);
+    });
+  }
+
+  // 左侧任务队列
+  function renderTasks(nodes){$('taskCount').textContent=nodes.length+' 个';$('taskList').innerHTML=nodes.slice(0,20).map(function(n){
+    return '<div class="task" data-kind="'+n.kind+'" data-id="'+n.id+'"><div class="t">'+(n.kind==='video'?'🎬':'🎨')+' #'+n.id+' '+esc((n.prompt||'').slice(0,20))+'</div><div class="m"><span class="st '+esc(n.status)+'">'+esc(n.status)+'</span><span>'+esc(String(n.time||'').slice(5,16))+'</span></div></div>'
+  }).join('')||'<div style="color:var(--muted);font-size:11px">暂无任务</div>';
+  [].forEach.call($('taskList').querySelectorAll('.task'),function(el){el.onclick=function(){var n=document.getElementById('node-'+el.dataset.kind+'-'+el.dataset.id);if(n)n.scrollIntoView({behavior:'smooth',block:'center'})}});
+  }
+
+  // 生成
+  function generate(){
+    var prompt=$('prompt').value.trim();
+    if(!prompt){msg('请先填写提示词',false);return}
+    var name=modelName(),isVid=isVideoMode();
+    if(!name){msg('没有可用的'+(isVid?'视频':'图片')+'模型，请在 AI 配置页添加',false);return}
+    var body={prompt:prompt,aspect_ratio:$('ratio').value};
+    if($('negative').value.trim())body.negative_prompt=$('negative').value.trim();
+    body.model=name;
+    var ep=isVid?$('duration').value:'';
+    var refs=state.selRefs.map(function(id){var x=state.images.find(function(i){return i.id===id});return x&&(x.image_url||(x.local_path?'/static/'+String(x.local_path).replace(/^[/\\]+/,''):''))}).filter(Boolean);
+    busy(true);msg('提交生成任务中…',true);
+    var path,isImage;
+    if(isVid){
+      path='/videos';body.duration=Number(ep);
+      if(state.mode==='i2v'||state.mode==='kf'){if(!refs.length){busy(false);msg('图生视频/首尾帧需要先选择参考图',false);return}body.image_url=refs[0];body.first_frame_url=refs[0]}
+      if(state.mode==='kf'){if(refs.length<2){busy(false);msg('首尾帧需要选择至少 2 张参考图',false);return}body.last_frame_url=refs[1]}
+      if(refs.length)body.reference_image_urls=refs;
+    }else{
+      path='/images';
+      if(state.mode==='i2i'){if(!refs.length){busy(false);msg('图生图需要先选择参考图',false);return}body.reference_images=refs;body.image_url=refs[0]}
+    }
+    post(path,body).then(function(d){
+      msg('任务已提交（'+(isVid?'视频':'图片')+' #'+(d.id||'?')+'），正在生成…',true);
+      busy(false);$('prompt').value='';loadNodes();loadRefs();
+    }).catch(function(e){busy(false);msg('生成失败：'+e.message,false)});
+  }
+
+  // 模式切换
+  [].forEach.call($('modeList').querySelectorAll('button'),function(b){b.onclick=function(){
+    [].forEach.call($('modeList').querySelectorAll('button'),function(x){x.classList.remove('on')});
+    b.classList.add('on');state.mode=b.dataset.mode;syncModel();
+  }});
+  $('btnGen').onclick=generate;
+  $('btnRefresh').onclick=function(){loadNodes();loadRefs()};
+  $('btnClearRef').onclick=function(){state.selRefs=[];[].forEach.call($('refList').querySelectorAll('img'),function(el){el.classList.remove('sel')})};
+  $('modelSel').onchange=function(){state.model=$('modelSel').value};
+  loadModels().then(function(){syncModel()});
+  loadNodes();loadRefs();
+  // 自动刷新任务状态（每 8 秒）
+  state.timer=setInterval(function(){loadNodes()},8000);
+})();
+</script>
+<script src="/site-user.js?v=20261207-navfix" defer></script>
+<script src="/site-feedback.js?v=20261203" defer></script>
+<script src="/workflow/theme-toggle.js?v=20261204-theme1" defer></script>
+<script src="/site-config.js?v=20261204" defer></script>
+</body>
+</html>

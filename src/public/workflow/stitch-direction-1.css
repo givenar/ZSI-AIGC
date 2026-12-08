@@ -1,0 +1,662 @@
+/*
+ * Google Stitch direction 1 — warm editorial production studio.
+ * This is deliberately a presentation-only layer. Existing element ids,
+ * controls, event listeners and workflow state remain owned by the legacy UI.
+ */
+
+:root {
+  color-scheme: dark;
+  --bg: #121310;
+  --panel: #191a17;
+  --panel2: #151611;
+  --card: #20211d;
+  --line: #3a3931;
+  --line2: #5a5548;
+  --text: #f4efe5;
+  --muted: #a49e92;
+  --purple: #f47a18;
+  --purple2: #ff9b52;
+  --green: #43b77a;
+  --amber: #e5a83d;
+  --red: #dc635d;
+  --blue: #72aee6;
+  --stitch-surface-lowest: #0f100d;
+  --stitch-surface-low: #191a17;
+  --stitch-surface: #20211d;
+  --stitch-surface-high: #292923;
+  --stitch-surface-highest: #36352d;
+  --stitch-accent-soft: #3b2819;
+}
+
+html {
+  background: var(--stitch-surface-lowest);
+  scrollbar-color: var(--line2) transparent;
+}
+
+body {
+  background:
+    radial-gradient(circle at 86% -18%, rgba(244, 122, 24, .12), transparent 32rem),
+    linear-gradient(180deg, #151610 0, var(--bg) 32rem) !important;
+  color: var(--text);
+  font-family: "Geist", "Segoe UI Variable", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  letter-spacing: .005em;
+}
+
+::selection { background: rgba(244, 122, 24, .34); color: var(--text); }
+
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #49473e; border: 2px solid transparent; background-clip: padding-box; border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: #625e52; border: 2px solid transparent; background-clip: padding-box; }
+
+/* App shell */
+.top-nav {
+  height: 60px;
+  padding: 0 clamp(16px, 2vw, 30px);
+  gap: 14px;
+  background: rgba(15, 16, 13, .94) !important;
+  border-color: #323229;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .02);
+  backdrop-filter: blur(16px) saturate(120%);
+}
+
+.nav-brand {
+  color: var(--text) !important;
+  font-size: 15px;
+  letter-spacing: -.01em;
+}
+
+.nav-brand .brand-logo {
+  width: 28px;
+  height: 28px;
+  flex-basis: 28px;
+  border-radius: 7px;
+}
+
+.nav-version {
+  margin-left: 2px;
+  color: #777267;
+  font-size: 10px;
+}
+
+.nav-home {
+  padding: 7px 11px;
+  border: 1px solid #393830;
+  border-radius: 8px;
+  color: #c2bbae;
+  background: #1b1c18;
+}
+
+.nav-home:hover,
+.nav-home:focus-visible {
+  border-color: #60584a;
+  color: var(--text);
+  background: #25251f;
+}
+
+.nav-project {
+  padding: 7px 11px;
+  color: #c2bbae;
+  background: #1b1c18;
+  border-color: #393830;
+  border-radius: 8px;
+}
+
+.nav-project:hover,
+.nav-project.active {
+  background: #25251f;
+  border-color: #60584a;
+  color: var(--text);
+}
+
+.nav-steps {
+  margin-left: auto;
+  gap: 2px;
+}
+
+.nav-step {
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: #8f897e;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.nav-step:hover {
+  background: #20211d;
+  border-color: #36362f;
+  color: var(--text);
+}
+
+.nav-step.active {
+  color: #ffd5b8 !important;
+  background: #30241a !important;
+  border-color: #6b3d1b;
+}
+
+.nav-step.done { color: #87cba4; }
+
+.nav-step .step-dot {
+  width: 22px;
+  height: 22px;
+  color: #928c80;
+  background: #2c2d27;
+  border: 1px solid #424139;
+}
+
+.nav-step.active .step-dot {
+  color: #1c1109;
+  background: #ff9b52;
+  border-color: #ff9b52;
+}
+
+.nav-step.done .step-dot {
+  color: #0e1c14;
+  background: #65c995;
+  border-color: #65c995;
+}
+
+.step-arrow { color: #4e4b42; padding: 0; }
+
+/* Shared components */
+.panel,
+.card {
+  background: rgba(27, 28, 24, .96);
+  border-color: var(--line);
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.panel { border-radius: 10px; }
+
+.header,
+.card-title {
+  border-color: var(--line);
+  background: rgba(31, 32, 28, .78);
+}
+
+.header { min-height: 58px; }
+.card-title { min-height: 50px; padding: 11px 15px; }
+.card-body { padding: 15px; }
+
+.hint { color: var(--muted); }
+
+.tag {
+  border: 1px solid #3d3d35;
+  background: #272822;
+  color: #ded8ce;
+  border-radius: 7px;
+}
+
+.tag.amber { color: #f0bd60; background: #322718; border-color: #614721; }
+.tag.green { color: #84d6a7; background: #183024; border-color: #28533b; }
+.tag.purple { color: #ffbf94; background: #362319; border-color: #67401f; }
+.tag.red { color: #ef9994; background: #371f1d; border-color: #6b3430; }
+
+.small-btn,
+.ghost-btn,
+.primary-btn,
+.tab {
+  border-radius: 8px;
+  box-shadow: none !important;
+  transform: none !important;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease, opacity .14s ease;
+}
+
+.small-btn,
+.ghost-btn {
+  background: #292a24;
+  border: 1px solid #444239;
+  color: #e4ddd2;
+}
+
+.small-btn:hover,
+.ghost-btn:hover {
+  background: #34342d;
+  border-color: #625e52;
+  color: #fffaf1;
+}
+
+.primary-btn {
+  color: #1f1208;
+  background: #ff9b52;
+  border: 1px solid #ffad70;
+}
+
+.primary-btn:hover { background: #ffae72; border-color: #ffc095; }
+.primary-btn:disabled { background: #3b3932; border-color: #4a4840; color: #7d786e; opacity: 1; }
+.green-btn { color: #0f1d15; background: #65c995; border-color: #78d6a5; }
+.amber-btn { color: #211609; background: #e9b85b; border-color: #efc777; }
+
+input,
+textarea,
+select,
+.full-textarea {
+  color: var(--text);
+  background: #131410;
+  border-color: #403f37;
+  caret-color: #ff9b52;
+}
+
+input::placeholder,
+textarea::placeholder { color: #67635b; }
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: #a65a25 !important;
+  box-shadow: 0 0 0 3px rgba(244, 122, 24, .12) !important;
+}
+
+.full-textarea {
+  padding: 18px 20px !important;
+  font-size: 15px;
+  line-height: 1.9;
+}
+
+.toast {
+  background: #2c2c26;
+  border: 1px solid #5a5548;
+  color: var(--text);
+}
+
+.modal-overlay { backdrop-filter: blur(6px); }
+.txt-modal,
+.modal-overlay > div {
+  border-color: var(--line) !important;
+  background: #1c1d19 !important;
+  box-shadow: 0 28px 90px rgba(0, 0, 0, .56) !important;
+}
+
+/* Compact page title used by the real novel/script pages. */
+.workspace-intro {
+  grid-column: 1 / -1;
+  min-height: 72px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 2px 2px 4px;
+}
+
+.workspace-eyebrow {
+  display: block;
+  margin-bottom: 4px;
+  color: #f08a3c;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .16em;
+}
+
+.workspace-intro h1 {
+  margin: 0;
+  color: var(--text);
+  font-size: clamp(25px, 2vw, 32px);
+  line-height: 1.15;
+  letter-spacing: -.04em;
+}
+
+.workspace-intro p {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.workspace-save-state {
+  padding: 7px 10px;
+  color: #8bcda6;
+  background: #182c21;
+  border: 1px solid #2c503b;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Novel + script: existing tab bars become a proper left document rail. */
+.novel-page,
+.script-page {
+  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: calc(100vh - 60px);
+  gap: 14px;
+  padding: 16px clamp(16px, 2vw, 28px) 20px;
+}
+
+.novel-editor,
+.script-editor { grid-column: 1; grid-row: 2; }
+.novel-sidebar,
+.script-sidebar { grid-column: 2; grid-row: 2; }
+
+.novel-editor > .card,
+.script-editor > .card {
+  display: grid !important;
+  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0 !important;
+}
+
+.novel-editor > .card > .card-title,
+.script-editor > .card > .card-title {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+
+#chapterTabBar,
+#epTabBar {
+  grid-column: 1;
+  grid-row: 2;
+  align-content: flex-start;
+  flex-direction: column;
+  flex-wrap: nowrap !important;
+  gap: 5px !important;
+  overflow: auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 12px !important;
+  background: #161712;
+  border-right: 1px solid var(--line);
+  border-bottom: 0 !important;
+}
+
+/* Long productions need two independent scroll surfaces: the episode picker
+   on the left and the per-episode generation progress on the right.  Keep a
+   visible, comfortably draggable thumb so neither list grows below the
+   viewport or steals the page's main scroll position. */
+#chapterTabBar::-webkit-scrollbar,
+#epTabBar::-webkit-scrollbar,
+#batchProgressList::-webkit-scrollbar {
+  width: 12px;
+}
+
+#chapterTabBar::-webkit-scrollbar-track,
+#epTabBar::-webkit-scrollbar-track,
+#batchProgressList::-webkit-scrollbar-track {
+  background: #11120f;
+  border-left: 1px solid #302f28;
+  border-radius: 999px;
+}
+
+#chapterTabBar::-webkit-scrollbar-thumb,
+#epTabBar::-webkit-scrollbar-thumb,
+#batchProgressList::-webkit-scrollbar-thumb {
+  min-height: 44px;
+  background: #706957;
+  border: 2px solid #11120f;
+  border-radius: 999px;
+}
+
+#chapterTabBar::-webkit-scrollbar-thumb:hover,
+#epTabBar::-webkit-scrollbar-thumb:hover,
+#batchProgressList::-webkit-scrollbar-thumb:hover {
+  background: #9a8f73;
+}
+
+#batchProgressList.episode-progress-list {
+  max-height: min(42vh, 420px);
+  min-height: 0;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: auto;
+  scrollbar-color: #706957 #11120f;
+  padding: 2px 8px 2px 0;
+}
+
+#batchProgressList.episode-progress-list > *,
+#chapterTabBar > *,
+#epTabBar > * {
+  flex-shrink: 0;
+}
+
+#chapterTabBar > *,
+#epTabBar > * {
+  width: 100%;
+  min-height: 38px;
+  justify-content: flex-start;
+  text-align: left;
+  border-radius: 7px !important;
+}
+
+#chapterTabBar > *.active,
+#epTabBar > *.active {
+  background: #382419 !important;
+  border-color: #7a4420 !important;
+  color: #ffd0ae !important;
+}
+
+#novelText,
+#scriptContent,
+.script-editor > .card > div:last-child {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.script-editor > .card > div:last-child { min-width: 0; min-height: 0; }
+
+.novel-sidebar .card,
+.script-sidebar .card { background: #1d1e1a; }
+.novel-sidebar .primary-btn,
+.script-sidebar .primary-btn { min-height: 44px; }
+
+#progressWrap > div:first-child {
+  background: #11120f !important;
+  border-color: #3a3931 !important;
+}
+
+/* Asset workspace */
+.asset-gen-page {
+  max-width: 1780px;
+  margin: 0 auto;
+  padding: 26px clamp(18px, 2.5vw, 42px) 40px;
+  gap: 16px;
+}
+
+.ag-header {
+  align-items: flex-start;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 18px;
+  padding: 0 0 18px;
+  border-bottom: 1px solid #323129;
+}
+
+.ag-header h1 {
+  color: var(--text);
+  font-size: clamp(26px, 2.2vw, 34px) !important;
+  letter-spacing: -.045em;
+}
+
+.ag-header > div:last-child {
+  width: 100%;
+}
+
+/* Dense text-only action rails preserve every production control without
+   allowing the toolbar to split into a second row. Narrow viewports scroll
+   the rail horizontally instead of hiding or covering actions. */
+.workflow-action-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap !important;
+  white-space: nowrap;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #6c6253 transparent;
+  padding: 2px 2px 7px;
+}
+
+.workflow-action-strip > .ghost-btn,
+.workflow-action-strip > .primary-btn {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1;
+  box-shadow: none;
+}
+
+.asset-action-strip > .hint:empty { display: none; }
+
+.storyboard-editor-header {
+  align-items: flex-start;
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+.storyboard-action-strip { width: 100%; }
+
+#assetImageModelBar {
+  align-items: center !important;
+  padding: 13px 14px !important;
+  background: #1a1b17 !important;
+  border-color: var(--line) !important;
+  border-radius: 10px !important;
+}
+
+#assetImageModelBar select { background: #12130f !important; }
+
+#batchProgressPanel {
+  background: #2d2518 !important;
+  border-color: #67502a !important;
+  border-radius: 10px !important;
+}
+
+.asset-gen-page > div:has(> #tab-all) {
+  min-height: 44px;
+  padding: 7px 8px;
+  background: #191a16;
+  border: 1px solid #33332c;
+  border-radius: 9px;
+}
+
+.tab {
+  min-height: 30px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #9f998e;
+}
+
+.tab:hover { background: #24251f; border-color: #3b3a33; color: var(--text); }
+.tab.active { background: #3a271a; border-color: #77441f; color: #ffc79e; }
+
+.ag-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ag-card {
+  background: #1a1b17;
+  border-color: #3a3931;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.ag-card:hover { border-color: #766149; transform: none; }
+.ag-card.selected,
+.ag-card.active { border-color: #c36d2b; box-shadow: 0 0 0 1px rgba(244, 122, 24, .2); }
+.ag-card-head,
+.ag-card .ag-foot { background: #20211d; border-color: #393832; }
+.ag-preview { background: #10110e; }
+
+/* Storyboard keeps the real, feature-complete three-pane workspace. */
+.storyboard-page {
+  height: calc(100vh - 60px);
+  grid-template-columns: minmax(280px, 340px) minmax(480px, 1fr) minmax(280px, 320px);
+  gap: 12px;
+  padding: 14px clamp(12px, 1.5vw, 22px) 18px;
+}
+
+.storyboard-page > .panel,
+.storyboard-right > .panel { background: #191a17; }
+.storyboard-right { gap: 12px; }
+.left-list { padding: 10px; }
+.left-actions { background: #171813; border-color: var(--line); }
+
+.scene-row {
+  background: #1f201b;
+  border-color: #38372f;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.scene-row:hover { border-color: #615a4b; }
+.scene-row.active {
+  background: #35251a;
+  border-color: #b86427;
+  box-shadow: inset 3px 0 0 #f47a18;
+}
+
+.scene-prompt-card { background: #151611; }
+#scenePrompt { background: #12130f; }
+#sceneAssetsPanel,
+#sbChatHistory { background: #151611; }
+#sbInputArea {
+  background: #1c1d19;
+  /* The global large-text switch is fixed to the lower-right corner. Keep a
+     dedicated landing strip so it never covers chat actions. */
+  padding-bottom: 56px !important;
+}
+
+/* Inline colours from the legacy template retain semantics but harmonise. */
+[style*="color:#a78bfa"], [style*="color: #a78bfa"],
+[style*="color:#c4b5fd"], [style*="color: #c4b5fd"] { color: #ffb884 !important; }
+[style*="border-color:#a78bfa"], [style*="border-color: #a78bfa"] { border-color: #a45c29 !important; }
+[style*="color:#60a5fa"], [style*="color: #60a5fa"] { color: #91bde9 !important; }
+[style*="border-color:#60a5fa"], [style*="border-color: #60a5fa"] { border-color: #486f91 !important; }
+
+@media (max-width: 1320px) {
+  .top-nav { gap: 9px; padding-inline: 14px; }
+  .nav-step { padding-inline: 7px; }
+  .ag-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .storyboard-page { grid-template-columns: minmax(260px, 300px) minmax(420px, 1fr) minmax(250px, 285px); }
+}
+
+@media (max-width: 1100px) {
+  .top-nav { height: auto; min-height: 60px; padding-block: 8px; }
+  .nav-steps { width: 100%; order: 3; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; }
+  .novel-page,
+  .script-page { height: auto; min-height: calc(100vh - 60px); grid-template-columns: 1fr; grid-template-rows: auto minmax(620px, 72vh) auto; }
+  .novel-editor,
+  .script-editor { grid-column: 1; grid-row: 2; }
+  .novel-sidebar,
+  .script-sidebar { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); overflow: visible; }
+  .storyboard-page { height: auto; min-height: calc(100vh - 60px); grid-template-columns: 1fr; }
+  .storyboard-right { flex-direction: row; flex-wrap: wrap; }
+  .storyboard-right > .panel { min-width: min(100%, 360px); min-height: 360px; }
+  .ag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px) {
+  .top-nav { align-items: center; padding: 8px 10px; overflow: visible; }
+  .nav-home,.nav-project { min-height: 42px; display: inline-flex; align-items: center; }
+  .nav-steps { flex: 1 0 100%; scroll-snap-type: x proximity; scrollbar-width: thin; }
+  .nav-step { min-height: 42px; scroll-snap-align: start; }
+  .step-arrow { flex: 0 0 auto; }
+  .workspace-intro { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .novel-page,
+  .script-page { padding: 12px; grid-template-rows: auto auto auto; }
+  .novel-editor > .card,
+  .script-editor > .card { display: flex !important; }
+  #chapterTabBar,
+  #epTabBar {
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line) !important;
+  }
+  #chapterTabBar > *,
+  #epTabBar > * { width: auto; min-width: max-content; }
+  .ag-grid { grid-template-columns: 1fr; }
+  .ag-header { align-items: flex-start; }
+  button,.btn,input,select { min-height: 44px; }
+}
+
+/* 顶栏右侧统一内边距，头像在各页保持同一位置 */
+.top-nav { padding-right: 16px; }

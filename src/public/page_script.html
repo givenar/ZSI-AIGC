@@ -1,0 +1,2089 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+
+<head>
+<script src="/workflow/theme-boot.js?v=20261205-noflash"></script>
+
+<script id="dreamman-theme-before-paint">(function(){var t;try{t=new URLSearchParams(location.search).get('appearance')||localStorage.getItem('na-theme-mode')||localStorage.getItem('dreamman-ink-theme')||'dark';}catch(e){}t=t==='light'?'light':'dark';document.documentElement.dataset.appTheme=t;document.documentElement.dataset.inkTheme=t;document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;})();</script>
+
+  <meta charset="UTF-8">
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <title>NorthAIGC · 剧本</title>
+
+  <link rel="stylesheet" href="/workflow/source.css?v=20260830-workflow2">
+
+  
+
+<style id="previs-entry-disabled">a[href^="/previs-batch.html"],a[href^="/previs-batch.html"] + .step-arrow { display: none !important; }</style>
+
+<link rel="stylesheet" href="/workflow/forest-studio.css?v=20260916-black-gold">
+
+  <meta name="workflow-account-id" content="account_2ffe3102a15d41d384ea313d8c0d69b0">
+  <meta name="workflow-project-id" content="__PROJECT_ID__">
+  <meta name="workflow-source-mode" content="false">
+  <link rel="icon" href="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20260903-icon1" type="image/png">
+  <link rel="stylesheet" href="/workflow/brand.css?v=20260902-logo-preview1">
+  <link rel="stylesheet" href="/workflow/stitch-direction-1.css?v=20261207-navfix">
+  <link rel="stylesheet" href="/assets/brand/brand-icon.css?v=20260903-icon1">
+  <script src="/auth-shell.js?v=20261202-credit1" defer></script>
+  <script src="/workflow/bridge.js?v=20261206-autoproject"></script>
+<style id="mm-no-autoedit">#canvasAutoEdit,#canvasAutoEditProjects,.canvas-tool[aria-label*="自动剪辑"],a[href^="/auto-edit-projects"]{display:none!important}</style></head>
+
+<body class="mm-forest" data-forest-page="script" data-workflow-page="script">
+
+  <nav class="top-nav">
+
+    <a href="/?projectId=__PROJECT_ID__" class="nav-brand"><img class="brand-logo" src="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20260903-icon1" alt="NorthAIGC · STORY TO SCREEN"><span class="brand-wordmark">NorthAIGC</span><span class="nav-version" title="当前版本">v1.0.0</span></a>
+
+    <a href="/" class="nav-home" title="回到NorthAIGC 主页">回到主页</a>
+
+    <a href="/projects-local.html?view=novel&amp;from=workflow" class="nav-project " title="项目管理">
+
+      📁 未命名视频项目
+
+    </a>
+
+    <a href="/projects" class="nav-project" title="查看所有项目">项目中心</a>
+
+    <a href="/projects-local.html?delete=__PROJECT_ID__&amp;view=video" class="nav-project" id="workflowDeleteProjectButton" title="删除当前项目（需确认）">删除项目</a>
+
+    <a class="nav-project" id="workflowNewProjectLink"
+
+      href="/projects-local.html?view=novel&amp;new=1&amp;from=workflow"
+
+      title="新建小说项目，设置画幅比例和画面风格">
+
+      ＋ 新建项目
+
+    </a>
+
+    <div class="nav-steps" aria-label="制作流程">
+      <a href="/novel?projectId=__PROJECT_ID__" class="nav-step "><span class="step-dot">1</span><span class="step-label">小说</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/script?projectId=__PROJECT_ID__" class="nav-step active"><span class="step-dot">2</span><span class="step-label">剧本</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/asset-gen?projectId=__PROJECT_ID__" class="nav-step "><span class="step-dot">3</span><span class="step-label">资产</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/storyboard?projectId=__PROJECT_ID__" class="nav-step "><span class="step-dot">4</span><span class="step-label">分镜</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/previs-batch.html?project_id=__PROJECT_ID__" class="nav-step"><span class="step-label">白模运镜</span><small>测试版</small></a>
+      <span class="step-arrow">›</span>
+      <a href="/video-local.html?project_id=__PROJECT_ID__" class="nav-step"><span class="step-dot">5</span><span class="step-label">视频画布</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/auto-edit-projects.html?project_id=__PROJECT_ID__" class="nav-step"><span class="step-dot">6</span><span class="step-label">自动剪辑</span></a>
+    </div>
+    <span class="su-slot" aria-hidden="true" style="width:36px;height:36px;flex:0 0 36px;border-radius:50%;margin-left:auto;background:rgba(139,92,246,.22)"></span>
+  </nav>
+
+
+
+  
+<div class="script-page">
+
+  <header class="workspace-intro">
+    <div>
+      <span class="workspace-eyebrow">SCRIPT WORKSPACE</span>
+      <h1>剧本工作台</h1>
+      <p>按集查看、编辑与生成正式分镜，原有导入和批量处理功能全部保留。</p>
+    </div>
+    <span class="workspace-save-state" id="workspaceSaveState">内容自动保存</span>
+  </header>
+
+  <!-- 左：剧本编辑（按集分页） -->
+  <div class="script-editor">
+    <div class="card" style="flex:1;display:flex;flex-direction:column;gap:0">
+
+      <!-- 头部：标题 + 操作 -->
+      <div class="card-title" style="flex-shrink:0">
+        <div>
+          <div style="font-weight:900">剧本内容</div>
+          <div class="hint">剧本编辑</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <span id="charCountLabel" class="hint" style="font-size:12px"></span>
+          <button class="ghost-btn" id="importScriptBtn" style="padding:8px 12px;font-size:13px" title="粘贴剧本并选择要导入的集数">导入</button>
+          <button class="ghost-btn" id="organizeBtn" style="padding:8px 12px;font-size:13px" title="将混在一起的多集内容按「第X集」标记自动拆分到各集">整理分集</button>
+          <button class="ghost-btn" id="editLockBtn" style="padding:8px 12px;font-size:13px">编辑</button>
+        </div>
+      </div>
+
+      <!-- 集数切换标签栏 -->
+      <div id="epTabBar" style="display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px 0;flex-shrink:0;border-bottom:1px solid var(--line)"></div>
+
+      <!-- 内容容器：正常 / 对比 两种状态互斥 -->
+      <div style="display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden">
+        <textarea id="scriptContent" class="full-textarea" readonly
+          placeholder="点击上方「导入」粘贴完整剧本，或点击「编辑」直接修改……"
+          style="flex:1;border-radius:0;border:none;resize:none;padding:14px 16px;min-height:0"></textarea>
+
+      </div>
+
+    </div>
+  </div>
+
+  <!-- 右：操作面板 -->
+  <div class="script-sidebar">
+
+    <!-- 剧本交给资产页：同一项目共享数据，按钮只负责先保存再进入下一步。 -->
+    <div class="card" id="asset-handoff">
+      <div class="card-title">下一步：资产与图片</div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:10px">
+        <div class="hint" style="line-height:1.7">
+          保存当前剧本并带入本项目的资产页。先生成、确认人物／场景／道具资产，再继续生成分镜。
+        </div>
+        <button class="primary-btn" id="sendScriptToAssetsBtn" style="width:100%">
+          导入到资产和分镜 →
+        </button>
+        <button class="ghost-btn" id="sendScriptToEpisodeAssetsBtn" style="width:100%">按集生成资产</button>
+        <div id="assetHandoffStatus" class="hint" style="text-align:center;min-height:16px"></div>
+      </div>
+    </div>
+
+    <!-- 转分镜 -->
+    <div class="card" id="storyboard-generation">
+      <div class="card-title">转分镜</div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:10px">
+        <div style="padding:10px 12px;border-radius:9px;line-height:1.65;font-size:13px;
+                    border:1px solid rgba(248,113,113,.5);
+                    background:rgba(248,113,113,.08);
+                    color:#fecaca">
+          
+          ⚠ 转分镜必须同时使用剧本和资产表。请先前往
+          <a href="/asset-gen?projectId=__PROJECT_ID__" style="color:#fda4af;font-weight:800">资产生成</a>
+          完成并确认资产表与资产提示词；无需先生成资产图片。
+          
+        </div>
+        <button class="primary-btn" id="processBtn" style="width:100%">
+          本集转分镜 →
+        </button>
+        <button class="ghost-btn" id="batchProcessBtn" style="width:100%">
+          批量转分镜 →
+        </button>
+        <button class="ghost-btn" id="fixDraftBtn" style="width:100%;display:none;border-color:rgba(251,191,36,.5);color:#fbbf24">
+          修正未识别分镜
+        </button>
+        <div id="progressWrap" style="display:none;flex-direction:column;gap:6px">
+          <div style="height:8px;background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:999px;overflow:hidden">
+            <div id="progressBar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--purple),var(--purple2));transition:width .25s ease"></div>
+          </div>
+          <div id="progressMeta" class="hint" style="display:flex;justify-content:space-between;font-size:12px">
+            <span>剧本 0 字</span><span>分镜 0 字</span>
+          </div>
+        </div>
+        <div id="processStatus" class="hint" style="text-align:center;min-height:16px"></div>
+        <!-- 批量转分镜现在是并发跑的，每一集各自一行进度，互不影响 -->
+        <div id="batchProgressList" class="episode-progress-list" role="region" tabindex="0"
+          aria-label="分集生成进度" style="display:none;flex-direction:column;gap:10px"></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- 批量转分镜选集弹窗 -->
+<div id="batchEpModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9000;align-items:center;justify-content:center">
+  <div style="background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 32px;width:360px;max-height:80vh;display:flex;flex-direction:column;gap:16px;overflow:hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <div style="font-weight:700;font-size:17px">选择要处理的集数</div>
+      <button id="batchEpModalClose" class="ghost-btn" style="padding:3px 10px">✕</button>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button id="batchEpSelectAll" class="ghost-btn" style="flex:1;padding:5px 0;font-size:12px">全选</button>
+      <button id="batchEpSelectNone" class="ghost-btn" style="flex:1;padding:5px 0;font-size:12px">全不选</button>
+    </div>
+    <div id="batchEpList" style="overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:6px"></div>
+    <label style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--muted)">
+      同时处理集数（并发数）
+      <input aria-label="同时处理集数" id="batchConcurrency" type="number" min="1" max="20" step="1" value="20"
+        style="width:60px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font-size:12px;text-align:center"><label><input id="nativeBatchQc" type="checkbox">批量质检</label><label><input id="nativeBatchState" type="checkbox">状态锁定</label>
+    </label>
+    <button id="batchEpConfirmBtn" class="primary-btn" style="padding:10px">开始处理</button>
+  </div>
+</div>
+
+<!-- 导入完整剧本弹窗 -->
+<div id="scriptImportModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9100;align-items:center;justify-content:center;padding:24px">
+  <div style="background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(760px,96vw);max-height:90vh;display:flex;flex-direction:column;overflow:hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)">
+      <div style="font-weight:800;font-size:16px">导入剧本</div>
+      <button id="scriptImportClose" class="ghost-btn" style="padding:4px 10px">×</button>
+    </div>
+    <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;overflow:auto;flex:1;min-height:0">
+      <div class="hint" style="font-size:12px">粘贴按「第X集/章/话/回」或「EP N」分好的剧本，检测后勾选要导入的集数。</div>
+      <textarea id="scriptImportText" class="full-textarea"
+        style="flex:1;min-height:180px;resize:vertical;padding:10px 12px;border:1px solid var(--line);border-radius:8px"
+        placeholder="粘贴要导入的剧本……"></textarea>
+      <div id="scriptImportPreview" role="group" aria-label="选择要导入的集数" style="display:none;background:rgba(124,58,237,.08);border:1px solid rgba(124,58,237,.3);border-radius:8px;padding:10px 12px;font-size:13px"></div>
+      <div id="scriptImportError" role="status" class="hint" style="color:#fca5a5;font-size:12px"></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;padding:12px 16px;border-top:1px solid var(--line)">
+      <button id="scriptImportCancel" class="ghost-btn">取消</button>
+      <button id="scriptImportCheckBtn" class="ghost-btn">检测</button>
+      <button id="scriptImportConfirmBtn" class="primary-btn" style="display:none">确认导入</button>
+    </div>
+  </div>
+</div>
+
+<div id="storyboardImportModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9100;align-items:center;justify-content:center;padding:24px">
+  <div style="background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(1080px,96vw);height:min(760px,90vh);display:flex;flex-direction:column;overflow:hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)">
+      <div>
+        <div id="storyboardImportTitle" style="font-weight:800;font-size:16px">导入分镜文本</div>
+        <div id="storyboardImportError" class="hint" style="margin-top:4px;color:#fca5a5"></div>
+      </div>
+      <button id="storyboardImportClose" class="ghost-btn" style="padding:4px 10px">×</button>
+    </div>
+    <div style="display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:0;flex:1;min-height:0">
+      <textarea id="storyboardImportText" class="full-textarea"
+        style="border-radius:0;border:none;border-right:1px solid var(--line);resize:none;min-height:0;padding:14px 16px"
+        placeholder="粘贴或修正 AI 返回的分镜文本"></textarea>
+      <div style="padding:14px 16px;overflow:auto;background:rgba(255,255,255,.025);font-size:12px;line-height:1.7;color:var(--muted)">
+        <div style="font-weight:800;color:var(--text);margin-bottom:8px">可识别格式示例</div>
+        <pre style="white-space:pre-wrap;margin:0;color:#dbeafe;font-family:inherit">【视频生成区块1】
+当前场景：夜晚街道
+出现人物：林澈、苏晚
+站位图：1
+
+【镜号01】
+景别：中景
+画面描述：林澈站在路灯下，雨水打湿外套，他抬头看向街角。
+台词/音效：雨声，远处车流声
+时长：6秒
+
+【镜号02】
+景别：特写
+画面描述：苏晚握紧手机，屏幕亮起未接来电。
+台词/音效：手机震动声
+时长：5秒</pre>
+        <div style="font-weight:800;color:var(--text);margin:14px 0 6px">检查规则</div>
+        <div>每个分镜块必须有至少一个【镜号】。</div>
+        <div>每个【镜号】下面必须有画面描述、台词或音效。</div>
+        <div>只要有一个分镜块无法识别，就不会导入。</div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;padding:12px 16px;border-top:1px solid var(--line)">
+      <button id="storyboardImportCancel" class="ghost-btn">取消</button>
+      <button id="storyboardImportSubmit" class="primary-btn">检查并导入</button>
+    </div>
+  </div>
+</div>
+
+
+
+
+  <div class="toast" id="toast"></div>
+
+
+
+  <!-- 客户资料补填提醒：服务端缺哪项（联系人称呼/微信号/抖音号）就只弹哪项，
+
+       可以关闭继续用软件，关闭后本次启动不再弹，下次重新打开软件还会检查一次 -->
+
+  <div class="modal-overlay" id="profileReminderOverlay" style="display:none">
+
+    <div style="width:min(420px,92vw);background:rgba(15,23,42,.98);border:1px solid var(--line);border-radius:16px;padding:24px">
+
+      <div style="font-size:16px;font-weight:900;margin-bottom:6px">完善您的联系方式</div>
+
+      <div style="font-size:13px;color:var(--muted);margin-bottom:18px">方便后续有更新或问题时能联系到您</div>
+
+      <div id="profileReminderFields" style="display:flex;flex-direction:column;gap:12px"></div>
+
+      <div id="profileReminderError" style="color:#f87171;font-size:12px;margin-top:10px;display:none"></div>
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:20px">
+
+        <button class="ghost-btn" onclick="dismissProfileReminder()">稍后再说</button>
+
+        <button class="primary-btn" onclick="submitProfileReminder()">提交</button>
+
+      </div>
+
+    </div>
+
+  </div>
+
+
+
+  <!-- 参考图悬停放大预览 -->
+
+  <div id="img-hover-preview" style="
+
+    display:none; position:fixed; z-index:99999; pointer-events:none;
+
+    border-radius:12px; overflow:hidden;
+
+    box-shadow:0 12px 40px rgba(0,0,0,.7), 0 0 0 1px rgba(255,255,255,.12);
+
+    background:#0a0a14; max-width:360px; max-height:360px;
+
+    transition:opacity .1s ease;
+
+  ">
+
+    <img id="img-hover-preview-img" style="
+
+      display:block; max-width:360px; max-height:360px;
+
+      object-fit:contain; image-rendering:auto;
+
+    ">
+
+  </div>
+
+
+
+  <script>
+
+    function escHtml(s) {
+
+      return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;')
+
+                            .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+    }
+
+
+
+    function sceneBase(name) {
+
+      const clean = String(name || '').replace(/[（(][^）)]*[）)]/g, '').trim();
+
+      const parts = clean.split(/[\s　]+/).filter(Boolean);
+
+      if (!parts.length) return '';
+
+      if (parts.length > 1) return parts[0].trim();
+
+      const stopWords = new Set([
+
+        '内', '外', '内景', '外景',
+
+        '日', '夜', '晨', '昏', '白天', '夜晚', '黑夜',
+
+        '清晨', '凌晨', '早晨', '上午', '中午', '午后', '下午', '傍晚', '黄昏', '深夜',
+
+        '第二天', '次日', '当天', '同日'
+
+      ]);
+
+      const isStopPart = (part) => {
+
+        if (stopWords.has(part) || /^(第[一二三四五六七八九十\d]+天|次日|当天|同日)/.test(part)) return true;
+
+        const slashParts = part.split(/[\/／]+/).filter(Boolean);
+
+        return slashParts.length > 1 && slashParts.every(p => stopWords.has(p));
+
+      };
+
+      const kept = [];
+
+      for (const part of parts) {
+
+        if (isStopPart(part)) break;
+
+        kept.push(part);
+
+      }
+
+      return (kept.length ? kept : [parts[0]]).join(' ').trim();
+
+    }
+
+
+
+    function showToast(text, ms) {
+
+      const el = document.getElementById('toast');
+
+      el.textContent = text;
+
+      el.classList.add('show');
+
+      setTimeout(() => el.classList.remove('show'), ms || 1400);
+
+    }
+
+
+
+    // SSE 流式请求辅助：POST 接口返回 text/event-stream，
+
+    // 每帧格式：data: {"c":"chunk"} / {"status":"..."} / {"done":true,...} / {"error":"..."}
+
+    async function streamFetch(url, { body, onChunk, onStatus, onProgress, onDone, onError } = {}) {
+
+      let r;
+
+      try {
+
+        r = await fetch(url, { method: 'POST',
+
+          headers: { 'Content-Type': 'application/json' },
+
+          body: body !== undefined ? JSON.stringify(body) : undefined });
+
+      } catch (err) {
+
+        if (onError) onError(err.message);
+
+        return;
+
+      }
+
+      if (!r.ok) {
+
+        const d = await r.json().catch(() => ({}));
+
+        if (onError) onError(d.error || r.statusText);
+
+        return;
+
+      }
+
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+
+      if (!ct.includes('text/event-stream')) {
+
+        const text = await r.text().catch(() => '');
+
+        if (onError) onError(text ? `服务端返回了非流式响应：${text.slice(0, 300)}` : '服务端返回了非流式响应');
+
+        return;
+
+      }
+
+      if (!r.body || !r.body.getReader) {
+
+        if (onError) onError('当前环境不支持读取流式响应');
+
+        return;
+
+      }
+
+      const reader = r.body.getReader();
+
+      const dec    = new TextDecoder();
+
+      let buf = '';
+
+      let sawEvent = false;
+
+      const handleLine = line => {
+
+        if (!line.startsWith('data: ')) return;
+
+        sawEvent = true;
+
+        try {
+
+          const d = JSON.parse(line.slice(6));
+
+          if (d.c      !== undefined && onChunk)  onChunk(d.c);
+
+          if (d.status !== undefined && onStatus) onStatus(d.status);
+
+          if (d.progress !== undefined && onProgress) onProgress(d);
+
+          if (d.done   !== undefined && onDone)   onDone(d);
+
+          if (d.error  !== undefined && onError)  onError(d.error);
+
+        } catch {}
+
+      };
+
+      try {
+
+        while (true) {
+
+          const { done, value } = await reader.read();
+
+          if (done) break;
+
+          buf += dec.decode(value, { stream: true });
+
+          const lines = buf.split('\n');
+
+          buf = lines.pop() ?? '';
+
+          for (const line of lines) handleLine(line);
+
+        }
+
+        if (buf.trim()) handleLine(buf.trim());
+
+        if (!sawEvent && onError) onError('流式响应已结束，但没有收到有效数据');
+
+      } catch (err) {
+
+        if (onError) onError('流式连接中断：' + err.message);
+
+      }
+
+    }
+
+  // ── 参考图悬停放大预览 ─────────────────────────────────────────
+
+  (function () {
+
+    const popup    = document.getElementById('img-hover-preview');
+
+    const popupImg = document.getElementById('img-hover-preview-img');
+
+    const MARGIN   = 18;
+
+    const MAX_SIZE = 360;
+
+    let   current  = null;
+
+    let   hideTimer = null;
+
+
+
+    function isPreviewTarget(el) {
+
+      if (!el || el.tagName !== 'IMG') return false;
+
+      return el.matches(
+
+        'img.asset-req-thumb, img.scene-ref-thumb, img.ref-img'
+
+      ) || !!el.closest('.img-card');
+
+    }
+
+
+
+    function positionPopup(e) {
+
+      const vw = window.innerWidth, vh = window.innerHeight;
+
+      let x = e.clientX + MARGIN, y = e.clientY + MARGIN;
+
+      if (x + MAX_SIZE > vw - 8) x = e.clientX - MAX_SIZE - MARGIN;
+
+      if (y + MAX_SIZE > vh - 8) y = e.clientY - MAX_SIZE - MARGIN;
+
+      if (x < 8) x = 8;
+
+      if (y < 8) y = 8;
+
+      popup.style.left = x + 'px';
+
+      popup.style.top  = y + 'px';
+
+    }
+
+
+
+    document.addEventListener('mouseover', e => {
+
+      const el = e.target;
+
+      if (!isPreviewTarget(el)) return;
+
+      clearTimeout(hideTimer);
+
+      current = el;
+
+      const src = el.src;
+
+      // 用原始 URL（去掉缩略图参数）
+
+      const fullSrc = src.replace(/\/thumb(\/pictures\/|\/uploads\/)/, '$1').replace(/\?s=\d+/, '');
+
+      if (popupImg.dataset.src !== fullSrc) {
+
+        popupImg.dataset.src = fullSrc;
+
+        popupImg.src = fullSrc;
+
+      }
+
+      popup.style.opacity = '1';
+
+      popup.style.display = 'block';
+
+      positionPopup(e);
+
+    });
+
+
+
+    document.addEventListener('mouseout', e => {
+
+      if (e.target !== current) return;
+
+      hideTimer = setTimeout(() => {
+
+        popup.style.display = 'none';
+
+        current = null;
+
+      }, 80);
+
+    });
+
+
+
+    document.addEventListener('mousemove', e => {
+
+      if (!current) return;
+
+      positionPopup(e);
+
+    });
+
+  })();
+
+
+
+  // ── 客户资料补填提醒 ──────────────────────────────────────────────
+
+  const PROFILE_FIELD_LABELS = { contact_name: '您的称呼', wechat: '微信号', douyin: '抖音号' };
+
+  const PROFILE_DISMISS_KEY  = 'profile_reminder_dismissed';
+
+
+
+  async function checkProfileReminder() {
+
+    if (sessionStorage.getItem(PROFILE_DISMISS_KEY)) return;
+
+    try {
+
+      const r = await fetch('/api/license/status');
+
+      const d = await r.json();
+
+      const missing = d.missing_profile_fields || [];
+
+      if (!missing.length) return;
+
+      document.getElementById('profileReminderFields').innerHTML = missing.map(f =>
+
+        `<div>
+
+          <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px">${PROFILE_FIELD_LABELS[f] || f}</label>
+
+          <input type="text" data-field="${f}" placeholder="请输入${PROFILE_FIELD_LABELS[f] || f}" style="width:100%">
+
+        </div>`
+
+      ).join('');
+
+      document.getElementById('profileReminderOverlay').style.display = 'grid';
+
+    } catch (e) { /* 静默失败，不打扰客户 */ }
+
+  }
+
+
+
+  function dismissProfileReminder() {
+
+    sessionStorage.setItem(PROFILE_DISMISS_KEY, '1');
+
+    document.getElementById('profileReminderOverlay').style.display = 'none';
+
+  }
+
+
+
+  async function submitProfileReminder() {
+
+    const errEl = document.getElementById('profileReminderError');
+
+    errEl.style.display = 'none';
+
+    const inputs = document.querySelectorAll('#profileReminderFields input[data-field]');
+
+    const body = {};
+
+    for (const inp of inputs) {
+
+      const v = inp.value.trim();
+
+      if (!v) {
+
+        errEl.textContent = `${PROFILE_FIELD_LABELS[inp.dataset.field] || inp.dataset.field}不能为空`;
+
+        errEl.style.display = 'block';
+
+        inp.focus();
+
+        return;
+
+      }
+
+      body[inp.dataset.field] = v;
+
+    }
+
+    try {
+
+      const r = await fetch('/api/license/profile', {
+
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+
+      });
+
+      const d = await r.json();
+
+      if (!d.ok) { errEl.textContent = d.error || '提交失败'; errEl.style.display = 'block'; return; }
+
+      sessionStorage.removeItem(PROFILE_DISMISS_KEY);
+
+      document.getElementById('profileReminderOverlay').style.display = 'none';
+
+      showToast('感谢您的填写');
+
+    } catch (e) {
+
+      errEl.textContent = '网络错误，请稍后重试';
+
+      errEl.style.display = 'block';
+
+    }
+
+  }
+
+
+
+  checkProfileReminder();
+
+  </script>
+
+  <script src="/workflow/new-project.js?v=20260831-workflow-route1"></script>
+
+  
+<script>
+  const scriptEl    = document.getElementById('scriptContent');
+  const saveStateEl = document.getElementById('workspaceSaveState');
+  const projectIdForApi = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+  const statusEl    = document.getElementById('processStatus');
+  const processBtn  = document.getElementById('processBtn');
+  const epTabBar    = document.getElementById('epTabBar');
+  const progressWrap = document.getElementById('progressWrap');
+  const progressBar  = document.getElementById('progressBar');
+  const progressMeta = document.getElementById('progressMeta');
+  const fixDraftBtn = document.getElementById('fixDraftBtn');
+  const storyboardImportModal = document.getElementById('storyboardImportModal');
+  const storyboardImportTitle = document.getElementById('storyboardImportTitle');
+  const storyboardImportError = document.getElementById('storyboardImportError');
+  const storyboardImportText = document.getElementById('storyboardImportText');
+  const storyboardImportSubmit = document.getElementById('storyboardImportSubmit');
+  const sendScriptToAssetsBtn = document.getElementById('sendScriptToAssetsBtn');
+  const sendScriptToEpisodeAssetsBtn = document.getElementById('sendScriptToEpisodeAssetsBtn');
+  const assetHandoffStatus = document.getElementById('assetHandoffStatus');
+
+  const episodeNums = [];
+  const fullContent = "";
+  const savedEpisodes = {};
+  let scriptVersion = 0;
+  let lastEditorSnapshot = '';
+  let scriptSaveQueue = Promise.resolve();
+  let scriptSavePending = 0;
+  const storyboardDrafts = {};
+  // 是否已有可用的资产表：由 init() 从 /api/extracted-assets 动态检测。
+  // 旧版这里硬编码为 false，导致即使资产已确认，转分镜也永远被拦截。
+  let hasAssetPrompts = false;
+
+  function ensureAssetPromptsReady() {
+    if (hasAssetPrompts) return true;
+    const msg = '请先前往「资产生成」完成并确认资产表和资产提示词，再生成分镜（无需先生成资产图片）';
+    statusEl.textContent = msg;
+    showToast(msg, 4200);
+    // 给一次自愈机会：也许资产是在另一个标签页刚确认的，实时复查再决定。
+    void refreshAssetPromptsReady();
+    return false;
+  }
+
+  async function refreshAssetPromptsReady() {
+    try {
+      const r = await fetch('/api/extracted-assets?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
+      if (!r.ok) return false;
+      const assets = await r.json();
+      hasAssetPrompts = Array.isArray(assets) && assets.some(a =>
+        String(a?.image_prompt || a?.description || '').trim().length > 0);
+      return hasAssetPrompts;
+    } catch (_) { return false; }
+  }
+
+  // ── 按集解析 ──────────────────────────────────────────────────
+  // episodeContents: { ep_num: text_string }
+  const episodeContents = {};
+  // 第0集是合法集数，不能用 || 兜底（0 || 1 在 JS 里会被判成假值变成 1）
+  let currentEpisode = episodeNums.length ? episodeNums[0] : 1;
+
+  function chineseToNum(s) {
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    const digit = {'零':0,'〇':0,'一':1,'二':2,'两':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9};
+    let result = 0, section = 0, number = 0;
+    for (const ch of s) {
+      if (ch in digit) number = digit[ch];
+      else if (ch === '十') { section += (number || 1) * 10; number = 0; }
+      else if (ch === '百') { section += (number || 1) * 100; number = 0; }
+      else if (ch === '千') { section += (number || 1) * 1000; number = 0; }
+      else if (ch === '万') { result += (section + number || 1) * 10000; section = 0; number = 0; }
+    }
+    return result + section + number;
+  }
+
+  // 跟后端 _NOVEL_SECTION_HEAD_RE（main.py）保持同一套识别范围（集/章/话/回 +
+  // EP/Episode），不能只认"集"——不然导入弹窗里预览出来的集数和实际拆出来的
+  // 集数会对不上。
+  const EPISODE_HEAD_RE = /^(?:【\s*)?(?:第\s*([零〇一二两三四五六七八九十百千万\d]+)\s*(?:集|章|话|回)|(?:EP|Episode)\s*\.?\s*(\d+))/i;
+
+  function splitScriptEpisodes(text) {
+    const lines = (text || '').split('\n');
+    const starts = new Map();
+    const duplicates = new Set();
+    const invalid = [];
+    lines.forEach((line, i) => {
+      // 兼容 **第1集《标题》** 和 第1集《标题》 两种格式，以及去掉井号的 Markdown 标题
+      const clean = line.trim().replace(/^#{1,6}\s*/, '').replace(/^\*+/, '').replace(/\*+$/, '').trim();
+      const m = clean.match(EPISODE_HEAD_RE);
+      if (m) {
+        const n = m[1] ? chineseToNum(m[1]) : parseInt(m[2], 10);
+        if (!Number.isSafeInteger(n) || n < 1 || (m[1] && /\d/.test(m[1]) && !/^\d+$/.test(m[1]))) {
+          invalid.push(i + 1);
+        }
+        if (!Number.isSafeInteger(n)) return;
+        if (starts.has(n)) duplicates.add(n);
+        else starts.set(n, i);
+      }
+    });
+    const markers = [...starts];
+    if (!markers.length) return {episodes: {1: text || ''}, preamble: '', numbered: false, duplicates, invalid};
+    const episodes = {};
+    // By position in the source, since batches may finish out of numerical order.
+    markers.forEach(([episode, start], index) => {
+      const end = markers[index + 1]?.[1] ?? lines.length;
+      episodes[episode] = lines.slice(start, end).join('\n').trimEnd().replace(/\n+---\s*$/, '').trimEnd();
+    });
+    return {episodes, preamble: lines.slice(0, markers[0][1]).join('\n').trimEnd(), numbered: true, duplicates, invalid};
+  }
+
+  function parseEpisodes(text) { return splitScriptEpisodes(text).episodes; }
+
+  let scriptPreamble = splitScriptEpisodes(fullContent).preamble;
+
+  // ── 整理分集 ──────────────────────────────────────────────────────
+  // 把一份完整剧本按「第N集」拆成多集并落盘。手动按钮与粘贴后自动整理共用。
+  // opts.quiet=true 时不弹"已整理为N集"提示（粘贴时由调用方给更贴合的提示）。
+  async function applyEpisodeSplit(text, opts = {}) {
+    const {episodes: parsed, preamble} = splitScriptEpisodes(text);
+    const parsedNums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+    if (parsedNums.length <= 1 && parsedNums[0] === 1) {
+      return { split: false, count: parsedNums.length, saved: null };
+    }
+    for (const k of Object.keys(episodeContents)) delete episodeContents[k];
+    parsedNums.forEach(n => { episodeContents[n] = parsed[n]; });
+    if (preamble) scriptPreamble = preamble;
+    currentEpisode = parsedNums[0];
+    buildTabs(parsedNums);
+    showEpisode(currentEpisode);
+    // 整理会重建正文，取消排队中的防抖保存，避免旧定时器用旧快照覆盖。
+    if (_scriptSaveTimer) { clearTimeout(_scriptSaveTimer); _scriptSaveTimer = null; }
+    const saved = await persistScript(rebuildFull());
+    return { split: true, count: parsedNums.length, saved };
+  }
+
+  document.getElementById('organizeBtn').onclick = async () => {
+    episodeContents[currentEpisode] = scriptEl.value;
+    const allNums = Object.keys(episodeContents).map(Number).sort((a, b) => a - b);
+    const joined  = allNums.map(n => episodeContents[n]).filter(Boolean).join('\n\n');
+    const r = await applyEpisodeSplit(joined);
+    if (!r.split) { showToast('未检测到多集标记（如"第2集"），无需整理'); return; }
+    if (!r.saved?.ok) { showToast(r.saved?.error || '保存失败', 5000); return; }
+    showToast(`已整理为 ${r.count} 集并保存`);
+  };
+
+  // ── 编辑锁：默认只读，点「编辑」才能改，避免误触直接改动已导入的剧本 ──
+  let editUnlocked = false;
+  const editLockBtn = document.getElementById('editLockBtn');
+  function updateEditLockUI() {
+    scriptEl.readOnly = !editUnlocked;
+    editLockBtn.textContent = editUnlocked ? '完成编辑' : '编辑';
+  }
+  editLockBtn.onclick = () => {
+    editUnlocked = !editUnlocked;
+    updateEditLockUI();
+    // 点「完成编辑」时立即落盘，不等 1.5 秒防抖。
+    if (!editUnlocked) {
+      clearTimeout(_scriptSaveTimer);
+      void saveScript();
+    }
+  };
+  // 用户习惯直接 Ctrl+V 粘贴；若仍处于只读锁，先自动解锁再让粘贴生效。
+  // 粘贴完整多集剧本时，自动按「第N集」整理成分集标签并保存，无需再点「整理分集」。
+  scriptEl.addEventListener('paste', () => {
+    const wasLocked = !editUnlocked;
+    if (wasLocked) {
+      editUnlocked = true;
+      updateEditLockUI();
+    }
+    // paste 事件发生在内容写入 textarea 之前，等一拍再读取粘贴后的完整文本。
+    window.setTimeout(async () => {
+      const text = scriptEl.value;
+      const probe = splitScriptEpisodes(text);
+      const nums = Object.keys(probe.episodes).map(Number).sort((a, b) => a - b);
+      // 只有检测到 2 集及以上才自动整理；单集内容走原来的防抖保存，不打断用户。
+      if (nums.length < 2) {
+        if (wasLocked) showToast('已自动进入编辑模式，内容会自动保存', 2200);
+        return;
+      }
+      const r = await applyEpisodeSplit(text);
+      if (!r.split) return;
+      if (!r.saved?.ok) { showToast(r.saved?.error || '自动整理后保存失败', 5000); return; }
+      if (probe.invalid?.length) {
+        showToast(`已自动整理为 ${r.count} 集；第 ${probe.invalid.join('、')} 行集号异常已保留，请校对`, 5000);
+      } else {
+        showToast(`已自动整理为 ${r.count} 集并保存`, 3000);
+      }
+    }, 0);
+  });
+  updateEditLockUI();
+
+  // ── 导入完整剧本 ──────────────────────────────────────────────────
+  const scriptImportModal   = document.getElementById('scriptImportModal');
+  const scriptImportText    = document.getElementById('scriptImportText');
+  const scriptImportPreview = document.getElementById('scriptImportPreview');
+  const scriptImportError   = document.getElementById('scriptImportError');
+  const scriptImportCheckBtn   = document.getElementById('scriptImportCheckBtn');
+  const scriptImportConfirmBtn = document.getElementById('scriptImportConfirmBtn');
+  let scriptImportDraft = null;
+  let scriptImportSaving = false;
+
+  function resetScriptImportModal() {
+    scriptImportDraft = null;
+    scriptImportPreview.style.display = 'none';
+    scriptImportPreview.textContent = '';
+    scriptImportError.textContent = '';
+    scriptImportConfirmBtn.style.display = 'none';
+    scriptImportCheckBtn.style.display = '';
+  }
+
+  document.getElementById('importScriptBtn').onclick = () => {
+    scriptImportText.value = '';
+    resetScriptImportModal();
+    scriptImportModal.style.display = 'flex';
+  };
+  document.getElementById('scriptImportClose').onclick =
+  document.getElementById('scriptImportCancel').onclick = () => {
+    if (!scriptImportSaving) scriptImportModal.style.display = 'none';
+  };
+
+  function currentScriptEpisodes() {
+    const episodes = {...episodeContents, [currentEpisode]: scriptEl.value};
+    return Object.fromEntries(Object.entries(episodes).filter(([, text]) => text.trim()));
+  }
+
+  function selectedImportEpisodes() {
+    return [...scriptImportPreview.querySelectorAll('input[type=checkbox]:checked')].map(input => Number(input.value));
+  }
+
+  function updateScriptImportConfirm() {
+    const count = selectedImportEpisodes().length;
+    scriptImportConfirmBtn.disabled = scriptImportSaving || !count;
+    scriptImportConfirmBtn.textContent = scriptImportSaving ? '保存中…' : `确认导入（${count} 集）`;
+  }
+
+  scriptImportText.addEventListener('input', resetScriptImportModal);
+  scriptImportPreview.addEventListener('change', updateScriptImportConfirm);
+  scriptImportCheckBtn.onclick = () => {
+    const text = scriptImportText.value;
+    if (!text.trim()) { scriptImportError.textContent = '请先粘贴剧本内容'; return; }
+    const draft = splitScriptEpisodes(text);
+    if (draft.invalid.length) {
+      scriptImportError.textContent = `请检查第 ${draft.invalid.join('、')} 行的集号，使用「第1集」或「第一集」等格式。`;
+      return;
+    }
+    if (draft.duplicates.size) {
+      scriptImportError.textContent = `以下集号重复，请校对后再检测：${[...draft.duplicates].join('、')}`;
+      return;
+    }
+    const existing = currentScriptEpisodes();
+    if (!draft.numbered && Object.keys(existing).length) {
+      scriptImportError.textContent = '项目中已有剧本，请为待导入内容注明集号，例如「第6集」。';
+      return;
+    }
+    scriptImportDraft = draft;
+    const nums = Object.keys(draft.episodes).map(Number).sort((a, b) => a - b);
+    scriptImportError.textContent = '';
+    scriptImportPreview.style.display = 'block';
+    const title = document.createElement('div');
+    title.textContent = `检测到 ${nums.length} 集`;
+    const list = document.createElement('div');
+    list.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:8px;max-height:200px;overflow:auto';
+    for (const n of nums) {
+      const label = document.createElement('label');
+      label.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;cursor:pointer';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = String(n);
+      input.checked = !Object.hasOwn(existing, n);
+      label.append(input, `第 ${n} 集 · ${input.checked ? '新增' : '替换已保存内容'}`);
+      list.append(label);
+    }
+    scriptImportPreview.replaceChildren(title, list);
+    scriptImportConfirmBtn.style.display = '';
+    scriptImportCheckBtn.style.display = 'none';
+    updateScriptImportConfirm();
+  };
+
+  scriptImportConfirmBtn.onclick = async () => {
+    const draft = scriptImportDraft;
+    const selected = selectedImportEpisodes();
+    if (!draft || !selected.length || scriptImportSaving) return;
+    clearTimeout(_scriptSaveTimer);
+    const existing = currentScriptEpisodes();
+    const merged = {...existing};
+    selected.forEach(n => { merged[n] = draft.episodes[n]; });
+    const nums = Object.keys(merged).map(Number).sort((a, b) => a - b);
+    // Convert the legacy unnumbered first episode to a headed block only when appending other episodes.
+    if (nums.length > 1 && merged[1] && !splitScriptEpisodes(merged[1]).numbered) {
+      merged[1] = '第1集\n\n' + merged[1];
+    }
+    const preamble = Object.keys(existing).length ? scriptPreamble
+      : selected.length === Object.keys(draft.episodes).length ? draft.preamble : '';
+    scriptImportSaving = true;
+    scriptImportText.disabled = true;
+    scriptImportPreview.querySelectorAll('input[type=checkbox]').forEach(input => { input.disabled = true; });
+    scriptImportError.textContent = '';
+    updateScriptImportConfirm();
+    const saved = await persistScript(serializeScriptEpisodes(merged, preamble));
+    scriptImportSaving = false;
+    scriptImportText.disabled = false;
+    scriptImportPreview.querySelectorAll('input[type=checkbox]').forEach(input => { input.disabled = false; });
+    updateScriptImportConfirm();
+    if (!saved.ok) { scriptImportError.textContent = saved.error; return; }
+
+    for (const k of Object.keys(episodeContents)) delete episodeContents[k];
+    Object.assign(episodeContents, merged);
+    scriptPreamble = preamble;
+    currentEpisode = selected[0];
+    buildTabs(nums);
+    showEpisode(currentEpisode);
+    editUnlocked = false;
+    updateEditLockUI();
+    scriptImportModal.style.display = 'none';
+    showToast(`已导入 ${selected.length} 集并保存`);
+  };
+
+  function serializeScriptEpisodes(episodes, preamble) {
+    const nums = Object.keys(episodes).map(Number).sort((a, b) => a - b);
+    return [preamble, ...nums.map(n => episodes[n])].filter(Boolean).join('\n\n');
+  }
+
+  function rebuildFull() { return serializeScriptEpisodes(episodeContents, scriptPreamble); }
+
+  // ── 初始化：从自有 API 读取当前项目的剧本 ───────────────────────
+  (async function init() {
+    let parsed = {};
+    let content = '';
+    try {
+      const r = await fetch('/api/script?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
+      const d = await r.json();
+      if (r.ok) {
+        content = String(d.content || '');
+        scriptVersion = Number(d.script_version) || 0;
+        const apiEps = d.script_episodes || {};
+        const apiKeys = Object.keys(apiEps).filter(k => /^\d+$/.test(k) && Number(k) >= 1);
+        parsed = apiKeys.length ? apiEps : parseEpisodes(content);
+        scriptPreamble = splitScriptEpisodes(content).preamble;
+      }
+    } catch (_) {}
+
+    const allNums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+    allNums.forEach(n => { episodeContents[n] = parsed[n] ?? ''; });
+    if (!allNums.length) episodeContents[1] = content || '';
+    if (!allNums.includes(currentEpisode)) currentEpisode = allNums[0] ?? 1;
+    buildTabs(allNums.length ? allNums : [1]);
+    showEpisode(currentEpisode);
+    lastEditorSnapshot = rebuildFull();
+
+    // 动态检测资产表是否已确认（有带提示词的资产），决定转分镜校验是否放行
+    void refreshAssetPromptsReady();
+  })();
+
+  // 资产确认完成后返回这里，明确告诉用户下一步是在本页选择单集或批量生成分镜。
+  (function initWorkflowHandoff() {
+    const params = new URLSearchParams(location.search);
+    if (params.get('from') !== 'assets' || params.get('handoff') !== 'storyboard') return;
+    statusEl.textContent = '剧本与资产已导入，可以选择本集或批量生成分镜。';
+    requestAnimationFrame(() => {
+      document.getElementById('storyboard-generation')?.scrollIntoView({ block: 'start' });
+    });
+  })();
+
+  // ── 字数统计 ──────────────────────────────────────────────────
+  function countChars(text) {
+    return (text || '').replace(/\s/g, '').length;
+  }
+
+  function updateCharCount() {
+    const n = countChars(scriptEl.value);
+    document.getElementById('charCountLabel').textContent = n ? n.toLocaleString() + ' 字' : '';
+    // 同步更新当前集的 tab 标签
+    const activeTab = document.querySelector(`.ep-tab[data-ep="${currentEpisode}"]`);
+    if (activeTab) activeTab.textContent = tabLabel(currentEpisode);
+  }
+
+  function tabLabel(n) {
+    const c = countChars(episodeContents[n]);
+    return c ? `第${n}集 · ${c.toLocaleString()}字` : `第${n}集`;
+  }
+
+  function buildTabs(nums) {
+    epTabBar.innerHTML = '';
+    if (nums.length <= 1 && episodeNums.length <= 1) {
+      epTabBar.style.display = 'none';
+      return;
+    }
+    epTabBar.style.display = 'flex';
+    nums.forEach(n => {
+      const btn = document.createElement('button');
+      btn.className = 'small-btn ep-tab' + (n === currentEpisode ? ' active' : '');
+      btn.textContent = tabLabel(n);
+      btn.dataset.ep  = n;
+      btn.onclick = () => switchEpisode(n);
+      epTabBar.appendChild(btn);
+    });
+  }
+
+  function switchEpisode(n) {
+    episodeContents[currentEpisode] = scriptEl.value;
+    currentEpisode = n;
+    showEpisode(n);
+    document.querySelectorAll('.ep-tab').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.ep) === n);
+    });
+  }
+
+  function showEpisode(n) {
+    scriptEl.value = episodeContents[n] ?? '';
+    updateCharCount();
+    updateStoryboardDraftButton();
+  }
+
+  function updateStoryboardDraftButton() {
+    const draft = storyboardDrafts[String(currentEpisode)];
+    fixDraftBtn.style.display = draft && draft.raw ? '' : 'none';
+  }
+
+  async function refreshStoryboardDraft(ep) {
+    try {
+      const r = await fetch('/api/storyboard-draft/' + ep);
+      const d = await r.json();
+      if (d.draft && d.draft.raw) storyboardDrafts[String(ep)] = d.draft;
+      else delete storyboardDrafts[String(ep)];
+      updateStoryboardDraftButton();
+    } catch {}
+  }
+
+  function openStoryboardImportModal(raw, errorText) {
+    storyboardImportTitle.textContent = `第${currentEpisode}集 · 分镜文本导入`;
+    storyboardImportError.textContent = errorText || '';
+    storyboardImportText.value = raw || '';
+    storyboardImportModal.style.display = 'flex';
+    setTimeout(() => storyboardImportText.focus(), 30);
+  }
+
+  function closeStoryboardImportModal() {
+    storyboardImportModal.style.display = 'none';
+  }
+
+  fixDraftBtn.onclick = async () => {
+    await refreshStoryboardDraft(currentEpisode);
+    const draft = storyboardDrafts[String(currentEpisode)] || {};
+    openStoryboardImportModal(draft.raw || '', draft.error || '');
+  };
+  document.getElementById('storyboardImportClose').onclick = closeStoryboardImportModal;
+  document.getElementById('storyboardImportCancel').onclick = closeStoryboardImportModal;
+
+  storyboardImportSubmit.onclick = async () => {
+    const raw = storyboardImportText.value.trim();
+    if (!raw) { storyboardImportError.textContent = '分镜文本为空'; return; }
+    storyboardImportSubmit.disabled = true;
+    storyboardImportError.textContent = '正在检查格式...';
+    try {
+      const r = await fetch('/api/storyboard/import-text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ episode: currentEpisode, raw }),
+      });
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        storyboardDrafts[String(currentEpisode)] = { raw, error: d.error || '导入失败' };
+        storyboardImportError.textContent = d.error || '导入失败';
+        updateStoryboardDraftButton();
+        return;
+      }
+      delete storyboardDrafts[String(currentEpisode)];
+      updateStoryboardDraftButton();
+      showToast(`第${currentEpisode}集分镜已导入（${d.count} 条）`);
+      setTimeout(() => location.href = window.workflowWithProject('/storyboard'), 700);
+    } catch (e) {
+      storyboardImportError.textContent = '导入失败：' + e.message;
+    } finally {
+      storyboardImportSubmit.disabled = false;
+    }
+  };
+
+  // 实时字数更新 + 自动保存
+  let _scriptSaveTimer = null;
+  function setSaveState(text, state) {
+    if (!saveStateEl) return;
+    saveStateEl.textContent = text;
+    saveStateEl.dataset.state = state || '';
+  }
+  function queueScriptSave() {
+    clearTimeout(_scriptSaveTimer);
+    _scriptSaveTimer = setTimeout(() => {
+      void saveScript().then(saved => {
+        if (!saved.ok) { statusEl.textContent = saved.error; showToast(saved.error, 5000); }
+      });
+    }, 1200);
+  }
+  scriptEl.addEventListener('input', () => {
+    updateCharCount();
+    queueScriptSave();
+  });
+  // 失焦就保存：复制粘贴后立刻刷新也不怕防抖没走完。
+  scriptEl.addEventListener('blur', () => {
+    if (!_scriptSaveTimer) return;
+    clearTimeout(_scriptSaveTimer);
+    _scriptSaveTimer = null;
+    void saveScript();
+  });
+
+  // ── 保存 ──────────────────────────────────────────────────────
+  // "自动识别多集并拆分" 只应该在还没拆过集（只有 1 个 tab）时生效——这是为了处理
+  // 用户第一次把整份多集剧本粘进空白稿子的场景。已经拆好多个 tab 之后，正文里
+  // 任何看起来像"第N集"的行（AI 生成剧本里常见的分场/回忆提示）都只是当前这一集
+  // 自己的内容，绝不能拿去覆盖其他集号——之前就是这里导致别的集数内容被静默替换、
+  // 越存越乱。
+  function persistScript(content) {
+    scriptSavePending += 1;
+    const saving = scriptSaveQueue.then(() => persistScriptSnapshot(content));
+    scriptSaveQueue = saving.catch(() => {});
+    return saving.finally(() => { scriptSavePending -= 1; });
+  }
+
+  async function persistScriptSnapshot(content) {
+    if (content === lastEditorSnapshot) return { ok: true };
+    setSaveState('保存中…', 'saving');
+    try {
+      const response = await fetch('/api/script', {
+        method:  'POST',
+        headers: {'Content-Type': 'application/json'},
+        body:    JSON.stringify({ projectId: projectIdForApi, content, expected_script_version: scriptVersion }),
+      });
+      let data = null;
+      try { data = await response.json(); } catch (_) {}
+      if (!response.ok || data?.ok === false) {
+        return { ok: false, error: data?.error || response.statusText || '保存失败' };
+      }
+      scriptVersion = data.script_version;
+      lastEditorSnapshot = content;
+      setSaveState('已自动保存 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }), 'saved');
+      return { ok: true, data };
+    } catch (error) {
+      setSaveState('保存失败，请勿刷新', 'error');
+      return { ok: false, error: error?.message || '网络连接失败' };
+    }
+  }
+
+  async function saveScript() {
+    const currentText  = scriptEl.value;
+    const alreadySplit = Object.keys(episodeContents).length > 1;
+    if (!alreadySplit) {
+      const {episodes: parsed, preamble} = splitScriptEpisodes(currentText);
+      const parsedNums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+      if (parsedNums.length > 1) {
+        parsedNums.forEach(n => { episodeContents[n] = parsed[n]; });
+        if (preamble) scriptPreamble = preamble;
+        currentEpisode = parsedNums[0];
+        buildTabs(Object.keys(episodeContents).map(Number).sort((a, b) => a - b));
+        showEpisode(currentEpisode);
+        return persistScript(rebuildFull());
+      }
+    }
+    episodeContents[currentEpisode] = currentText;
+    return persistScript(rebuildFull());
+  }
+
+  async function handoffScriptToAssets(selectEpisodes = false) {
+    if (sendScriptToAssetsBtn.disabled) return;
+    clearTimeout(_scriptSaveTimer);
+    episodeContents[currentEpisode] = scriptEl.value;
+    if (!rebuildFull().trim()) {
+      assetHandoffStatus.textContent = '请先导入或填写剧本内容。';
+      showToast('请先导入或填写剧本内容');
+      return;
+    }
+    sendScriptToAssetsBtn.disabled = true;
+    sendScriptToEpisodeAssetsBtn.disabled = true;
+    assetHandoffStatus.textContent = '正在保存剧本…';
+    const saved = await saveScript();
+    if (!saved.ok) {
+      assetHandoffStatus.textContent = '剧本保存失败：' + saved.error;
+      showToast('剧本保存失败，请重试', 3200);
+      sendScriptToAssetsBtn.disabled = false;
+      sendScriptToEpisodeAssetsBtn.disabled = false;
+      return;
+    }
+    assetHandoffStatus.textContent = '剧本已保存，正在进入资产生成…';
+    const url = new URL(window.workflowWithProject('/asset-gen'), location.origin);
+    url.searchParams.set('from', 'script');
+    url.searchParams.set('handoff', 'assets-storyboard');
+    if (selectEpisodes) url.searchParams.set('assetEpisodes', '1');
+    location.href = url.pathname + url.search;
+  }
+  sendScriptToAssetsBtn.onclick = () => handoffScriptToAssets();
+  sendScriptToEpisodeAssetsBtn.onclick = () => handoffScriptToAssets(true);
+
+  // 自动保存有 1.5 秒防抖；用户刚输入就点「资产」时，普通异步保存来不及完成。
+  // pagehide 配合 keepalive 会在当前页面卸载后继续提交最新剧本，避免资产页读到旧版本。
+  let _lastPagehideScriptPayload = '';
+  function flushLatestScriptOnPageHide() {
+    if (scriptImportSaving) return;
+    clearTimeout(_scriptSaveTimer);
+    episodeContents[currentEpisode] = scriptEl.value;
+    const content = rebuildFull();
+    if (content === lastEditorSnapshot) return;
+    const payload = JSON.stringify({ projectId: projectIdForApi, content, expected_script_version: scriptVersion });
+    if (payload === _lastPagehideScriptPayload) return;
+    _lastPagehideScriptPayload = payload;
+    void fetch('/api/script', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  }
+  window.addEventListener('pagehide', flushLatestScriptOnPageHide);
+
+  // A script tab may be open before chapter generation finishes. Refresh only
+  // an unchanged editor; never replace a user's unsaved work with polling data.
+  async function refreshGeneratedScript() {
+    if (document.hidden || scriptSavePending || scriptImportModal.style.display === 'flex') return;
+    episodeContents[currentEpisode] = scriptEl.value;
+    if (rebuildFull() !== lastEditorSnapshot) return;
+    const requestedVersion = scriptVersion;
+    try {
+      const response = await fetch('/api/script?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
+      const data = await response.json();
+      episodeContents[currentEpisode] = scriptEl.value;
+      if (!response.ok || !data.script_version || scriptVersion !== requestedVersion || scriptSavePending || scriptImportModal.style.display === 'flex' || rebuildFull() !== lastEditorSnapshot || data.script_version === scriptVersion) return;
+      const apiEps = data.script_episodes || {};
+      const apiKeys = Object.keys(apiEps).filter(k => /^\d+$/.test(k) && Number(k) >= 1);
+      const parsed = apiKeys.length ? apiEps : parseEpisodes(data.content || '');
+      const nums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+      if (!nums.length) nums.push(1);
+      for (const key of Object.keys(episodeContents)) delete episodeContents[key];
+      nums.forEach(n => { episodeContents[n] = parsed[n] || ''; });
+      scriptPreamble = splitScriptEpisodes(data.content).preamble;
+      if (!nums.includes(currentEpisode)) currentEpisode = nums[0];
+      buildTabs(nums);
+      showEpisode(currentEpisode);
+      scriptVersion = data.script_version;
+      lastEditorSnapshot = rebuildFull();
+      statusEl.textContent = '已同步后台保存的最新剧本';
+    } catch (_) { /* Read failure must not trigger generation or overwrite. */ }
+  }
+  window.addEventListener('focus', refreshGeneratedScript);
+  document.addEventListener('visibilitychange', refreshGeneratedScript);
+  window.setInterval(refreshGeneratedScript, 15000);
+
+  // ── 转分镜 ────────────────────────────────────────────────
+  // Browser storage is optional: task submission and progress must still run.
+  const storyboardStorage = (() => {
+    const memory = new Map();
+    const stores = () => {
+      const result = [];
+      for (const name of ['localStorage', 'sessionStorage']) {
+        try { if (window[name]) result.push(window[name]); } catch (_) {}
+      }
+      return result;
+    };
+    return {
+      getItem(key) {
+        if (memory.has(key)) return memory.get(key);
+        for (const store of stores()) {
+          try { const value = store.getItem(key); if (value !== null) return value; } catch (_) {}
+        }
+        return null;
+      },
+      setItem(key, value) {
+        memory.set(key, String(value));
+        for (const store of stores()) { try { store.setItem(key, String(value)); } catch (_) {} }
+      },
+      removeItem(key) {
+        memory.set(key, null);
+        for (const store of stores()) { try { store.removeItem(key); } catch (_) {} }
+      },
+    };
+  })();
+  const SB_KEY = window.workflowStorageKey('mj_sb_processing');
+  const batchProgressList = document.getElementById('batchProgressList');
+
+  function makeStoryboardBatchId() {
+    if (window.crypto?.randomUUID) return `storyboard-${window.crypto.randomUUID()}`;
+    return `storyboard-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+
+  function setStoryboardProgress(percent, scriptChars, outputChars, failed = false) {
+    const p = Math.max(0, Math.min(100, Math.round(percent || 0)));
+    progressWrap.style.display = 'flex';
+    progressBar.style.width = p + '%';
+    progressMeta.innerHTML = `<span>剧本 ${(scriptChars || 0).toLocaleString()} 字</span><span>分镜 ${(outputChars || 0).toLocaleString()} 字 · ${failed ? '生成失败' : p + '%'}</span>`;
+  }
+
+  const singleUi = {
+    setStatus(text)      { statusEl.textContent = text; },
+    setProgress(p, s, o, failed) { setStoryboardProgress(p, s, o, failed); },
+  };
+
+  // 单集/批量共用的流式连接器。ui 只需要 setStatus(text) / setProgress(percent, scriptChars,
+  // outputChars) 两个方法，单集模式指向共用的进度条，批量模式指向该集自己的那一行，
+  // 互不影响。不在这里处理 localStorage 和跳转——批量并发时不能一集完成就把整批的
+  // localStorage 记录清掉，交给调用方在 onDone 里处理。
+  function connectSbStream(gen_id, episode, ui, onDone) {
+    let chars = 0;
+    let scriptChars = countChars(episodeContents[episode] || (episode === currentEpisode ? scriptEl.value : ''));
+    ui.setStatus(`第${episode}集生成中…`);
+    ui.setProgress(3, scriptChars, 0);
+    const es = new EventSource('/api/process-storyboard/stream/' + gen_id);
+    let finished = false;
+    let polling = false;
+    const finish = result => {
+      if (finished) return;
+      finished = true;
+      es.close();
+      onDone(result);
+      if (!result.ok && !storyboardStorage.getItem(SB_KEY)) offerStoryboardRetry([episode]);
+    };
+    const handlePayload = d => {
+      if (d.state === 'idle') {
+        ui.setStatus('原任务记录已失效，请核对分镜结果后重新提交。');
+        ui.setProgress(0, scriptChars, chars, true);
+        finish({ ok: false, ep: episode });
+        return true;
+      }
+      if (d.status) { ui.setStatus(d.status); }
+      if (d.script_chars != null) scriptChars = Number(d.script_chars) || scriptChars;
+      if (d.output_chars != null) chars = Number(d.output_chars) || chars;
+      else if (d.c) chars += d.c.length;
+      if (d.error || d.state === 'error') {
+        ui.setProgress(0, scriptChars, chars, true);
+        ui.setStatus(`第${episode}集错误：` + (d.error || '处理失败'));
+        refreshStoryboardDraft(episode);
+        showToast('处理失败', 2500);
+        finish({ ok: false, ep: episode });
+        return true;
+      }
+      if (d.progress != null) ui.setProgress(d.progress, scriptChars, chars);
+      if (d.c)      { ui.setStatus(`第${episode}集生成中… ${chars.toLocaleString()} 字`); }
+      if (d.done || d.state === 'done') {
+        ui.setProgress(100, scriptChars, chars);
+        const warnings = Array.isArray(d.warnings) ? d.warnings.filter(x => typeof x === 'string') : [];
+        if (d.selfCheck && !d.selfCheck.allDurationsValid) warnings.push(`有 ${d.selfCheck.invalidDurationCount} 个镜头时长越界`);
+        if (d.selfCheck && !d.selfCheck.totalMatchesShots) warnings.push('分镜块总时长与镜头时长之和不一致');
+        if (d.selfCheck && !d.selfCheck.coverage?.dialogueFullyCovered) warnings.push('部分台词未逐句落到镜头');
+        if (d.selfCheck && !d.selfCheck.coverage?.actionFullyCovered) warnings.push('部分 ▲ 动作行未覆盖');
+        if (d.selfCheck && !d.selfCheck.blocksWithinLimit) warnings.push('有视频块超过 15s');
+        if (d.selfCheck && d.selfCheck.fixedRatio > 40) warnings.push(`固定镜头占比 ${d.selfCheck.fixedRatio}% 超过 40%`);
+        if (d.selfCheck && d.selfCheck.soundMissingCount) warnings.push(`${d.selfCheck.soundMissingCount} 个镜头缺声音设计`);
+        if (d.selfCheck && d.selfCheck.repeatedShotTypeCount) warnings.push(`${d.selfCheck.repeatedShotTypeCount} 处相邻景别重复`);
+        if (d.selfCheck && d.selfCheck.longDialogueCount) warnings.push(`${d.selfCheck.longDialogueCount} 句台词超过 12 字，建议拆镜`);
+        const selfCheckText = d.selfCheck
+          ? `；自检 ${d.selfCheck.shotCount} 镜，单镜 ${d.selfCheck.allDurationsValid ? '全部 1–3s' : '时长异常'}，块 ${d.selfCheck.blocksWithinLimit ? '≤15s' : '超长'}，总时长 ${d.selfCheck.totalMatchesShots ? '一致' : '不一致'}`
+          : '';
+        ui.setStatus(`第${episode}集已完成（${d.count} 条）${selfCheckText}` + (warnings.length ? '，需检查：' + warnings.join('；') : ''));
+        showToast(warnings.length ? `第${episode}集已生成，有 ${warnings.length} 项自检提示，请查看进度说明` : `第${episode}集分镜生成成功（${d.count} 条）`, warnings.length ? 6000 : 2500);
+        finish({ ok: true, ep: episode, count: d.count, warnings });
+        return true;
+      }
+      return false;
+    };
+    const pollUntilSettled = async () => {
+      if (polling || finished) return;
+      polling = true;
+      es.close();
+      ui.setStatus(`第${episode}集后台生成中，正在恢复进度…`);
+      while (!finished) {
+        try {
+          const response = await fetch('/api/process-storyboard/status?gen_id=' + encodeURIComponent(gen_id), { cache: 'no-store' });
+          const data = await response.json();
+          if (response.ok && handlePayload(data)) return;
+          if (!response.ok && response.status === 404) {
+            handlePayload({ state: 'error', error: data.error || '任务不存在' });
+            return;
+          }
+        } catch {}
+        await new Promise(resolve => setTimeout(resolve, 1800));
+      }
+    };
+    es.onmessage = ev => {
+      let d; try { d = JSON.parse(ev.data); } catch { return; }
+      handlePayload(d);
+    };
+    es.onerror = () => {
+      if (finished) return;
+      void pollUntilSettled();
+    };
+  }
+
+  let castRetryEpisode = null;
+  processBtn.onclick = async () => {
+    const isCastRetry = castRetryEpisode === currentEpisode;
+    castRetryEpisode = null;
+    if (!ensureAssetPromptsReady()) return;
+    episodeContents[currentEpisode] = scriptEl.value;
+    if (!rebuildFull().trim()) { showToast('请先保存剧本内容'); return; }
+    const saved = await saveScript();
+    if (!saved.ok) {
+      statusEl.textContent = '剧本保存失败：' + saved.error;
+      showToast('剧本保存失败，请重试', 3200);
+      return;
+    }
+    batchProgressList.style.display = 'none';
+    batchProgressList.innerHTML = '';
+    processBtn.disabled  = true;
+    statusEl.textContent = `正在提交第${currentEpisode}集分镜…`;
+    setStoryboardProgress(3, countChars(episodeContents[currentEpisode] || scriptEl.value), 0);
+    let res, data;
+    try {
+      res  = await fetch('/api/process-storyboard', {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({ episode: currentEpisode }),
+      });
+      data = await res.json();
+    } catch (e) {
+      statusEl.textContent = '提交失败：' + e.message;
+      processBtn.disabled  = false;
+      return;
+    }
+    if (data.code === 'cast_check_required' && data.cast_check && window.workflowResolveCast) {
+      const requestedEpisode = Number(data.cast_check.episode);
+      if (isCastRetry) {
+        const names = (data.cast_check.issues || []).map(issue => issue.script_name).filter(Boolean).join('、');
+        statusEl.textContent = '人物核对仍未通过' + (names ? '：' + names : '') + '。请检查资产所属集数后再试。';
+        processBtn.disabled = false;
+        return;
+      }
+      statusEl.textContent = '请先完成人物核对，本次未提交生成任务';
+      const resolved = await window.workflowResolveCast(requestedEpisode);
+      processBtn.disabled = false;
+      if (resolved && currentEpisode === requestedEpisode) {
+        castRetryEpisode = requestedEpisode;
+        processBtn.click();
+      }
+      else if (resolved) statusEl.textContent = '人物关联已保存，请回到原集数继续生成';
+      return;
+    }
+    if (!res.ok || !data.gen_id) {
+      statusEl.textContent = '错误：' + (data.error || res.statusText);
+      processBtn.disabled  = false;
+      return;
+    }
+    storyboardStorage.setItem(SB_KEY, JSON.stringify({ mode: 'single', gen_id: data.gen_id, episode: currentEpisode }));
+    connectSbStream(data.gen_id, currentEpisode, singleUi, result => {
+      storyboardStorage.removeItem(SB_KEY);
+      processBtn.disabled = false;
+      if (result.ok) {
+        if (result.warnings?.length) showToast('已生成，存在时长提示，请到分镜页核对', 3000);
+        setTimeout(() => location.href = window.workflowWithProject('/storyboard'), 900);
+      }
+    });
+  };
+
+  // ── 批量转分镜：并发跑，每一集独立提交、独立一行进度，互不阻塞、互不等待 ──
+  function renderBatchProgressRow(ep) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;font-size:12px">
+        <span>第${ep}集</span><span class="row-status hint">排队中…</span>
+      </div>
+      <div style="height:6px;background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:999px;overflow:hidden">
+        <div class="row-bar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--purple),var(--purple2));transition:width .25s ease"></div>
+      </div>`;
+    return row;
+  }
+
+  function makeBatchRowUi(row) {
+    const statusSpan = row.querySelector('.row-status');
+    const barEl      = row.querySelector('.row-bar');
+    return {
+      setStatus(text) { statusSpan.textContent = text; },
+      setProgress(p)  { barEl.style.width = Math.max(0, Math.min(100, Math.round(p || 0))) + '%'; },
+    };
+  }
+
+  // 一次请求把全部集数写入服务器持久化队列。浏览器只负责展示进度，关闭页面、
+  // 新建项目或服务重启都不会丢掉尚未开始的集数。
+  // Runs inside the existing script-page scope; single jobs keep their receipt handling.
+  function offerStoryboardRetry(episodes, options = {}) {
+    const failed = [...new Set(episodes.map(Number).filter(ep => Number.isInteger(ep) && ep > 0))];
+    if (!failed.length) return;
+    const savedRetry = {episodes:failed, concurrency:options.concurrency, with_qc:!!options.with_qc, with_state:!!options.with_state, force:false,
+      ...(options.mode === 'native-batch' ? {mode:'native-batch'} : {}),
+      ...(options.batch_id ? {batch_id:options.batch_id} : {})};
+    storyboardStorage.setItem(SB_KEY + ':failed', JSON.stringify(savedRetry));
+    document.getElementById('retryFailedStoryboardBtn')?.remove();
+    const retry = document.createElement('button');
+    retry.id = 'retryFailedStoryboardBtn'; retry.className = 'primary-btn'; retry.type = 'button';
+    retry.textContent = `重新生成失败任务（${failed.length} 集）`;
+    retry.title = '供应商恢复后点击重新提交；已完成的集数不会重新生成';
+    statusEl.after(retry);
+    retry.onclick = async () => {
+      if (retry.disabled || processBtn.disabled || document.getElementById('batchProcessBtn').disabled) return;
+      retry.disabled = true; retry.textContent = '正在重新提交…';
+      try {
+        if (!savedRetry.batch_id && savedRetry.mode !== 'native-batch' && failed.length === 1) {
+          await runNativeStoryboardBatch(failed, null, savedRetry);
+          return;
+        }
+        const latest = await refreshStoryboardRetry(savedRetry);
+        if (!latest.active && latest.failed.length) await runNativeStoryboardBatch(latest.failed, null, {...latest.receipt,force:false});
+      } catch (error) {
+        statusEl.textContent = '暂时无法核对最新进度，请勿重复提交：' + error.message;
+        retry.disabled = false; retry.textContent = `重新生成失败任务（${failed.length} 集）`;
+      }
+    };
+  }
+
+  async function refreshStoryboardRetry(savedRetry) {
+    const episodes = [...new Set((savedRetry.episodes || []).map(Number).filter(ep => Number.isInteger(ep) && ep > 0))];
+    const project = document.querySelector('meta[name="workflow-project-id"]')?.content;
+    if (!project || !episodes.length) throw new Error('项目或集数无效');
+    const response = await fetch('/api/creation/workflows/storyboard-batch', {
+      method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({project_id:project, episodes,
+        ...(savedRetry.batch_id ? {action:'status',batch_id:savedRetry.batch_id} : {action:'recover'})}),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || data.detail || '无法读取批量任务');
+    const states = episodes.map(ep => data.episodes?.[String(ep)]);
+    if (data.project_id !== project || !data.batch_id || states.some(state => !state || !['done','failed','cancelled','queued','running'].includes(state.status))) {
+      throw new Error('批次进度不完整，请稍后再试');
+    }
+    const receipt = {mode:'native-batch', batch_id:data.batch_id, episodes,
+      force:!!data.options?.force, with_qc:!!data.options?.with_qc, with_state:!!data.options?.with_state,
+      concurrency:data.concurrency};
+    const failed = data.cancel_requested ? [] : episodes.filter((ep, i) => states[i].status === 'failed');
+    const active = states.some(state => ['queued','running'].includes(state.status));
+    if (active) {
+      // Follow the persisted work through status reads. Recovery never starts
+      // a new generation, even when this browser only has an old failed list.
+      void runNativeStoryboardBatch(episodes, receipt);
+    } else {
+      batchProgressList.style.display = 'flex'; batchProgressList.replaceChildren();
+      states.forEach((state, i) => {
+        const row = renderBatchProgressRow(episodes[i]); batchProgressList.append(row);
+        const ui = makeBatchRowUi(row); ui.setProgress(state.status === 'done' ? 100 : 0);
+        ui.setStatus(state.status === 'done' ? '已完成' : state.detail || (state.status === 'cancelled' ? '已停止' : '失败'));
+      });
+      storyboardStorage.removeItem(SB_KEY + ':failed');
+      document.getElementById('retryFailedStoryboardBtn')?.remove();
+      finishBatchUI(episodes, states.map((state, i) => ({ep:episodes[i],ok:state.status === 'done',cancelled:state.status === 'cancelled'})));
+      offerStoryboardRetry(failed, receipt);
+    }
+    return {failed,active,receipt};
+  }
+
+  async function runNativeStoryboardBatch(episodes, saved = null, retryOptions = {}) {
+    const batchBtn = document.getElementById('batchProcessBtn');
+    const project = document.querySelector('meta[name="workflow-project-id"]')?.content;
+    if (!project) { statusEl.textContent = '请先选择项目'; return []; }
+    batchBtn.disabled = processBtn.disabled = true;
+    document.getElementById('retryFailedStoryboardBtn')?.remove();
+    storyboardStorage.removeItem(SB_KEY + ':failed');
+    progressWrap.style.display = 'none';
+    batchProgressList.style.display = 'flex';
+    batchProgressList.replaceChildren();
+    const rows = new Map(episodes.map(ep => {
+      const row = renderBatchProgressRow(ep); batchProgressList.append(row); return [ep, row];
+    }));
+    const receipt = saved || { mode: 'native-batch', batch_id: makeStoryboardBatchId(), episodes, force: retryOptions.force ?? true,
+      concurrency: Math.max(1, Math.min(20, retryOptions.concurrency ?? (parseInt(document.getElementById('batchConcurrency').value, 10) || 20))),
+      with_qc: retryOptions.with_qc ?? !!document.getElementById('nativeBatchQc')?.checked,
+      with_state: retryOptions.with_state ?? !!document.getElementById('nativeBatchState')?.checked };
+    storyboardStorage.setItem(SB_KEY, JSON.stringify(receipt));
+    const request = async action => {
+      const response = await fetch('/api/creation/workflows/storyboard-batch', {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...receipt, project_id: project, action }),
+      });
+      let data;
+      try { data = await response.json(); } catch { throw new Error('服务响应异常，等待核对原批次'); }
+      if (!response.ok || !data.ok) {
+        const error = new Error(data.error || data.detail || '无法读取批量任务');
+        error.status = response.status; throw error;
+      }
+      return data;
+    };
+    const stop = document.createElement('button'); stop.className = 'ghost-btn';
+    stop.textContent = '停止后续步骤'; stop.hidden = true; // Stop control intentionally not mounted
+    stop.onclick = async () => {
+      stop.disabled = true;
+      try { await request('cancel'); stop.textContent = '已请求停止，正在核对在途任务'; }
+      catch (error) { statusEl.textContent = error.message; stop.disabled = false; }
+    };
+    const names = { split: '拆镜', qc: '质检', pos: '站位', state: '状态锁定' };
+    const releaseMissingBatch = error => {
+      if (!(error.status >= 400 && error.status < 500) || !['批量任务不存在','批量任务不存在或归属不符'].includes(error.message)) return false;
+      storyboardStorage.setItem(SB_KEY + ':missing', JSON.stringify(receipt));
+      storyboardStorage.removeItem(SB_KEY);
+      batchBtn.disabled = processBtn.disabled = false;
+      stop.remove();
+      rows.forEach(row => makeBatchRowUi(row).setStatus('批次不存在，未确认提交'));
+      statusEl.textContent = '原批次已失效，已停止等待。请重新选择未完成集数提交；已完成结果仍保留。';
+      return true;
+    };
+
+    let data;
+    try { data = await request(saved ? 'status' : 'start'); }
+    catch (error) {
+      if (releaseMissingBatch(error)) return [];
+      if (!saved && error.status >= 400 && error.status < 500) {
+        storyboardStorage.removeItem(SB_KEY); batchBtn.disabled = processBtn.disabled = false;
+        stop.remove(); statusEl.textContent = error.message; offerStoryboardRetry(episodes, receipt); return [];
+      }
+      statusEl.textContent = '提交回执暂未确认，正在核对原批次；请勿重复提交。';
+    }
+    for (;;) {
+      if (data) {
+        const states = episodes.map(ep => data.episodes?.[String(ep)]);
+        states.forEach((state, i) => {
+          if (!state) return;
+          const row = rows.get(episodes[i]), ui = makeBatchRowUi(row);
+          const done = state.status === 'done';
+          const steps = Object.values(state.steps || {});
+          ui.setProgress(done ? 100 : Math.min(90, steps.filter(v => v === 'done').length * 22));
+          ui.setStatus(done ? '已完成' : state.detail || names[state.step] ||
+            (state.status === 'cancelled' ? '已停止' : state.status === 'failed' ? '失败' : '排队中…'));
+          if (state.cast_check && !row.querySelector('.native-cast-fix')) {
+            const fix = document.createElement('button'); fix.className = 'ghost-btn native-cast-fix';
+            fix.textContent = '处理人物核对';
+            fix.onclick = async () => {
+              if (!window.workflowResolveCast) return;
+              fix.disabled = true;
+              try { if (await window.workflowResolveCast(episodes[i])) ui.setStatus('人物关联已保存，请重新选择本集'); }
+              finally { fix.disabled = false; }
+            };
+            row.append(fix);
+          }
+        });
+        if (states.every(state => state && ['done', 'failed', 'cancelled'].includes(state.status))) {
+          storyboardStorage.removeItem(SB_KEY); stop.remove(); batchBtn.disabled = processBtn.disabled = false;
+          const results = states.map((state, i) => ({ ep: episodes[i], ok: state.status === 'done', cancelled:state.status === 'cancelled' }));
+          finishBatchUI(episodes, results);
+          if (!data.cancel_requested) offerStoryboardRetry(episodes.filter((ep, i) => states[i].status === 'failed'), receipt);
+          return results;
+        }
+        statusEl.textContent = `${states.filter(s => s?.status === 'done').length}/${episodes.length} 集完成；任务在后台运行`;
+        if (data.cancel_requested) { stop.disabled = true; stop.textContent = '已请求停止，正在核对在途任务'; }
+      }
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      try { data = await request('status'); }
+      catch (error) { if (releaseMissingBatch(error)) return []; data = null; statusEl.textContent = '暂时无法核对进度：' + error.message + '；原批次保留，稍后重试。'; }
+    }
+  }
+
+  async function runBatchStoryboardParallel(episodes, submittedTasks = [], concurrency = 5, savedBatchId = '') {
+    if (!savedBatchId) return runNativeStoryboardBatch(episodes, null, {concurrency});
+    const batchBtn = document.getElementById('batchProcessBtn');
+    batchBtn.disabled   = true;
+    processBtn.disabled = true;
+    progressWrap.style.display = 'none';
+    batchProgressList.style.display = 'flex';
+    batchProgressList.innerHTML = '';
+    statusEl.textContent = `正在把 ${episodes.length} 集加入后台队列…`;
+
+    const rows = {};
+    episodes.forEach(ep => {
+      const row = renderBatchProgressRow(ep);
+      batchProgressList.appendChild(row);
+      rows[ep] = row;
+    });
+
+    const batchId = savedBatchId || makeStoryboardBatchId();
+    const jobsState = {}; // episode -> { gen_id, status }
+    const saveJobs = () => {
+      storyboardStorage.setItem(SB_KEY, JSON.stringify({
+        mode: 'batch',
+        batch_id: batchId,
+        concurrency,
+        jobs: episodes.map(ep => ({
+          episode: ep,
+          gen_id:  jobsState[ep]?.gen_id || null,
+          status:  jobsState[ep]?.status || 'pending',
+        })),
+      }));
+    };
+    saveJobs();
+
+    let tasks = Array.isArray(submittedTasks) ? submittedTasks : [];
+    const submissionErrors = [];
+    if (!tasks.length) {
+      try {
+        const response = await fetch('/api/process-storyboard/batch', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ batch_id: batchId, episodes, concurrency }),
+        });
+        const data = await response.json();
+        if (!Array.isArray(data.tasks) || (!response.ok && !(response.status === 400 && Array.isArray(data.errors) && data.errors.length))) {
+          throw new Error(data.error || '批量任务提交失败');
+        }
+        tasks = data.tasks;
+        if (Array.isArray(data.errors)) submissionErrors.push(...data.errors);
+      } catch (error) {
+        statusEl.textContent = '批量提交失败：' + (error.message || error);
+        batchBtn.disabled = false;
+        processBtn.disabled = false;
+        return [];
+      }
+    }
+
+    const taskByEpisode = new Map(tasks.map(task => [Number(task.episode), task]));
+    submissionErrors.forEach(error => {
+      const episode = Number(error.episode);
+      if (!episode || !rows[episode]) return;
+      jobsState[episode] = { status: 'failed' };
+      makeBatchRowUi(rows[episode]).setStatus('提交失败：' + (error.error || '未知错误'));
+      if (error.cast_check && window.workflowResolveCast) {
+        const resolveButton = document.createElement('button');
+        resolveButton.className = 'ghost-btn';
+        resolveButton.textContent = '处理人物核对';
+        resolveButton.onclick = async () => {
+          resolveButton.disabled = true;
+          try {
+            if (await window.workflowResolveCast(episode)) {
+              makeBatchRowUi(rows[episode]).setStatus('人物核对已处理，请重新选择本集生成');
+              resolveButton.remove();
+            }
+          } finally { resolveButton.disabled = false; }
+        };
+        rows[episode].append(resolveButton);
+      }
+
+    });
+    episodes.forEach(episode => {
+      const task = taskByEpisode.get(episode);
+      if (!task) {
+        if (!jobsState[episode]) jobsState[episode] = { status: 'failed' };
+        return;
+      }
+      jobsState[episode] = {
+        gen_id: task.gen_id || task.task_id,
+        status: task.state === 'done' ? 'done' : task.state === 'error' ? 'failed' : 'running',
+      };
+    });
+    saveJobs();
+    statusEl.textContent = `${tasks.length} 个后台任务已入队；现在可切换页面或新建项目`;
+
+    const results = await Promise.all(episodes.map(episode => {
+      const task = taskByEpisode.get(episode);
+      const genId = task?.gen_id || task?.task_id;
+      if (!genId) return Promise.resolve({ ep: episode, ok: false });
+      const ui = makeBatchRowUi(rows[episode]);
+      if (task.state === 'done' || task.done) {
+        ui.setProgress(100);
+        const warnings = Array.isArray(task.warnings) ? task.warnings.filter(x => typeof x === 'string') : [];
+        ui.setStatus(`第${episode}集已完成（${task.count || 0} 条）` + (warnings.length ? '，需检查：' + warnings.join('；') : ''));
+        return Promise.resolve({ ep: episode, ok: true, count: task.count || 0, warnings });
+      }
+      if (task.state === 'error' || task.error) {
+        ui.setStatus(`第${episode}集错误：${task.error || '处理失败'}`);
+        return Promise.resolve({ ep: episode, ok: false });
+      }
+      return new Promise(resolve => {
+        connectSbStream(genId, episode, ui, result => {
+          jobsState[episode] = { gen_id: genId, status: result.ok ? 'done' : 'failed' };
+          saveJobs();
+          resolve(result);
+        });
+      });
+    }));
+
+    storyboardStorage.removeItem(SB_KEY);
+    batchBtn.disabled   = false;
+    processBtn.disabled = false;
+    finishBatchUI(episodes, results);
+    return results;
+  }
+
+  // 批量任务的收尾：只要本批没有失败、也没有主动停止，就跳转分镜页。
+  // 时长提示（warnings）不再阻止跳转——先 toast 提醒，去分镜页再逐集核对即可。
+  function finishBatchUI(episodes, results) {
+    const cancelled = results.filter(r => r.cancelled);
+    const failed = results.filter(r => !r.ok && !r.cancelled);
+    const needsReview = results.filter(r => r.ok && r.warnings?.length);
+    if (failed.length) {
+      statusEl.textContent = `完成，${failed.length} 集失败：${failed.map(r => '第' + r.ep + '集').join('、')}`;
+      if (needsReview.length) statusEl.textContent += `；另有 ${needsReview.length} 集有时长提示`;
+      if (cancelled.length) statusEl.textContent += `；已停止 ${cancelled.length} 集`;
+      showToast('部分集数处理失败', 2500);
+      return;
+    }
+    if (cancelled.length) {
+      statusEl.textContent = `生成结束，已完成 ${results.filter(r => r.ok).length} 集，已停止 ${cancelled.length} 集。`;
+      showToast('已停止后续生成', 2500);
+      return;
+    }
+    statusEl.textContent = `${episodes.length} 集处理完成，即将跳转`;
+    if (needsReview.length) showToast('部分集数有时长提示，请到分镜页核对', 3000);
+    else showToast('批量转分镜完成！');
+    setTimeout(() => location.href = window.workflowWithProject('/storyboard'), 900);
+  }
+
+  // 页面加载时按项目恢复。批量请求在提交前保存 batch_id；即使首次响应中断，
+  // 也能从服务器找回这一批完整任务列表。
+  (async function () {
+    let saved;
+    try { saved = JSON.parse(storyboardStorage.getItem(SB_KEY) || 'null'); } catch { saved = null; }
+    if (!saved) {
+      try {
+        const retry = JSON.parse(storyboardStorage.getItem(SB_KEY + ':failed') || 'null');
+        if (retry) {
+          offerStoryboardRetry(retry.episodes, retry);
+          const button = document.getElementById('retryFailedStoryboardBtn');
+          const shouldRefresh = retry.batch_id || retry.mode === 'native-batch' || retry.episodes?.length > 1;
+          if (button) button.disabled = !!shouldRefresh;
+          try {
+            if (shouldRefresh) await refreshStoryboardRetry(retry);
+          }
+          catch (error) {
+            statusEl.textContent = '暂时无法核对最新进度，请勿重复提交：' + error.message;
+            if (button) button.disabled = false;
+          }
+        }
+      } catch {}
+      return;
+    }
+    if (saved.mode === 'native-batch') { void runNativeStoryboardBatch(saved.episodes, saved); return; }
+    if (saved.mode === 'batch' && Array.isArray(saved.jobs)) {
+      const episodes = saved.jobs.map(job => Number(job.episode)).filter(Boolean);
+      if (!episodes.length || !saved.batch_id) { storyboardStorage.removeItem(SB_KEY); return; }
+      statusEl.textContent = '正在恢复批量转分镜进度…';
+      try {
+        const response = await fetch('/api/process-storyboard/batch/status?batch_id=' + encodeURIComponent(saved.batch_id), { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || '任务状态读取失败');
+        void runBatchStoryboardParallel(episodes, data.tasks || [], saved.concurrency || 5, saved.batch_id);
+      } catch (error) {
+        statusEl.textContent = '批量任务仍在后台，暂时无法读取进度：' + (error.message || error);
+      }
+      return;
+    }
+    // 单集模式
+    fetch('/api/process-storyboard/status?gen_id=' + encodeURIComponent(saved.gen_id)).then(r => r.json()).then(d => {
+      if (d.state === 'idle') {
+        storyboardStorage.removeItem(SB_KEY);
+        processBtn.disabled = false;
+        statusEl.textContent = '原任务记录已失效，请核对分镜结果后重新提交。';
+        offerStoryboardRetry([saved.episode]);
+      } else if (!d.error && !['done', 'error'].includes(d.state)) {
+        statusEl.textContent = '正在恢复分镜生成进度…';
+        processBtn.disabled = true;
+        connectSbStream(saved.gen_id, saved.episode, singleUi, result => {
+          storyboardStorage.removeItem(SB_KEY);
+          processBtn.disabled = false;
+          if (result.ok) {
+            if (result.warnings?.length) showToast('已生成，存在时长提示，请到分镜页核对', 3000);
+            setTimeout(() => location.href = window.workflowWithProject('/storyboard'), 900);
+          }
+        });
+      } else if (d.state === 'done') {
+        storyboardStorage.removeItem(SB_KEY);
+        if (Array.isArray(d.warnings) && d.warnings.length) showToast('分镜已生成，需到分镜页核对时长提示', 3000);
+        showToast('分镜已生成，即将跳转');
+        setTimeout(() => location.href = window.workflowWithProject('/storyboard'), 900);
+      } else if (d.state === 'error') {
+        // 刷新页面后如果任务已经失败，必须把错误显示在界面上，不能残留“排队中”。
+        storyboardStorage.removeItem(SB_KEY);
+        processBtn.disabled = false;
+        const message = d.error || '分镜生成失败';
+        statusEl.textContent = `第${saved.episode}集错误：${message}`;
+        setStoryboardProgress(0, countChars(episodeContents[saved.episode] || scriptEl.value), 0, true);
+        offerStoryboardRetry([saved.episode]);
+        showToast('分镜生成失败', 2500);
+      } else {
+        storyboardStorage.removeItem(SB_KEY);
+      }
+    }).catch(() => storyboardStorage.removeItem(SB_KEY));
+  })();
+
+  // ── 批量转分镜选集弹窗 ──────────────────────────────────────────
+  const batchEpModal    = document.getElementById('batchEpModal');
+  const batchEpList     = document.getElementById('batchEpList');
+
+  function openBatchModal() {
+    if (!ensureAssetPromptsReady()) return;
+    episodeContents[currentEpisode] = scriptEl.value;
+    const nums = Object.keys(episodeContents).map(Number).sort((a, b) => a - b);
+    if (!nums.length) { showToast('暂无集数可处理'); return; }
+    batchEpList.innerHTML = '';
+    nums.forEach(ep => {
+      const label = document.createElement('label');
+      label.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 12px;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;cursor:pointer;font-size:14px';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.value = ep; cb.checked = true;
+      cb.style.cssText = 'width:15px;height:15px;cursor:pointer;accent-color:#7c3aed';
+      label.append(cb, `第 ${ep} 集`);
+      batchEpList.appendChild(label);
+    });
+    batchEpModal.style.display = 'flex';
+  }
+
+  document.getElementById('batchProcessBtn').onclick = openBatchModal;
+  document.getElementById('batchEpModalClose').onclick = () => { batchEpModal.style.display = 'none'; };
+
+  document.getElementById('batchEpSelectAll').onclick  = () =>
+    batchEpList.querySelectorAll('input[type=checkbox]').forEach(cb => cb.checked = true);
+  document.getElementById('batchEpSelectNone').onclick = () =>
+    batchEpList.querySelectorAll('input[type=checkbox]').forEach(cb => cb.checked = false);
+
+  document.getElementById('batchEpConfirmBtn').onclick = async () => {
+    if (!ensureAssetPromptsReady()) return;
+    const selected = [...batchEpList.querySelectorAll('input[type=checkbox]:checked')].map(cb => Number(cb.value));
+    if (!selected.length) { showToast('请至少选择一集'); return; }
+    if (!rebuildFull().trim()) { showToast('请先保存剧本内容'); return; }
+    const concurrency = Math.max(1, Math.min(20, parseInt(document.getElementById('batchConcurrency').value, 10) || 20));
+    batchEpModal.style.display = 'none';
+    const saved = await saveScript();
+    if (!saved.ok) {
+      statusEl.textContent = '剧本保存失败：' + saved.error;
+      showToast('剧本保存失败，请重试', 3200);
+      return;
+    }
+    // 必须传 batchId：否则 runBatchStoryboardParallel 会分流到只读兼容接口
+    // /creation/workflows/storyboard-batch（不建任务），所有集数被误判为失败。
+    void runBatchStoryboardParallel(selected, [], concurrency, makeStoryboardBatchId());
+  };
+
+</script>
+<script src="/workflow/storyboard-cast.js?v=completed-20260920" defer></script>
+<script src="/workflow/storyboard-rhythm.js" defer></script><script src="/workflow/storyboard-flow.js" defer></script>
+
+
+
+
+<script src="/workflow/theme-toggle.js?v=20261204-theme1" defer></script><script src="/site-user.js?v=20261207-navfix" defer></script>
+<script src="/site-feedback.js?v=20261203" defer></script>
+<script src="/site-config.js?v=20261204" defer></script>
+<script src="/style-badge.js?v=20261205" defer></script>
+</body>
+
+</html>
+

@@ -1,0 +1,1 @@
+import{L as t}from"./index-BGvsbIFf.js";const s={list(e){return t.get("/images",{params:e||{}})},create(e){return t.post("/images",e)},upload(e){return t.post("/images/upload",e)},delete(e){return t.delete(`/images/${e}`)}};export{s as i};

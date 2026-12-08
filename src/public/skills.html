@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<script src="/workflow/theme-boot.js?v=20261205-noflash"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NorthAIGC · Skill 库</title>
+<link rel="icon" type="image/svg+xml" href="/assets/northaigc-logo.svg">
+<link rel="stylesheet" href="/assets/site.css?v=20261207-navfix">
+<style>
+:root{color-scheme:light;--bg:#f5f7fc;--panel:#ffffff;--panel2:#f1f4fb;--line:#dfe4f0;--text:#1b2240;--muted:#68729a;--accent:#5b5bd6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+button,input{font:inherit}button{cursor:pointer}
+.top{display:flex;align-items:center;gap:12px;padding:12px 22px;border-bottom:1px solid var(--line);background:#ffffff;position:sticky;top:0;z-index:10}
+.brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:17px}.brand img{width:28px;height:28px;object-fit:contain}
+.top a{color:var(--muted);text-decoration:none;padding:5px 11px;border:1px solid var(--line);border-radius:8px;font-size:12px}
+.top a:hover{border-color:var(--accent);color:var(--accent)}
+.badge{margin-left:auto;border:1px solid var(--accent);color:var(--accent);border-radius:99px;padding:3px 11px;font-size:11px}
+.wrap{max-width:1360px;margin:0 auto;padding:24px}
+.hero{background:linear-gradient(120deg,#eef2fa,#f1f4fb);border:1px solid var(--line);border-radius:14px;padding:22px 26px;margin-bottom:20px}
+.hero h1{margin:0 0 6px;font-size:26px}.hero p{margin:0;color:var(--muted);font-size:13px}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+.search{flex:1;min-width:220px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:10px 13px;outline:none}
+.search:focus{border-color:var(--accent)}
+.cat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 11px;color:var(--muted);font-size:12px}
+.cat.on,.cat:hover{border-color:var(--accent);color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:15px 16px;display:flex;flex-direction:column;gap:8px;min-height:170px}
+.card:hover{border-color:var(--accent)}
+.card .hd{display:flex;align-items:center;gap:8px}
+.card .ic{width:30px;height:30px;border-radius:8px;background:var(--panel2);display:grid;place-items:center;color:var(--accent);font-size:14px;flex:0 0 30px}
+.card h3{margin:0;font-size:14px;flex:1}
+.card .desc{color:var(--muted);font-size:12px;line-height:1.6;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.card .meta{display:flex;gap:10px;color:var(--muted);font-size:11px;margin-top:auto;flex-wrap:wrap}
+.tag{background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:1px 6px;font-size:10px;color:var(--accent)}
+.pager{display:flex;gap:8px;justify-content:center;margin-top:22px;align-items:center}
+.pager button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 14px}
+.pager button:disabled{opacity:.4}
+.pager span{color:var(--muted);font-size:12px}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
+.modal.show{display:flex}
+.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:14px;max-width:720px;width:100%;max-height:84vh;overflow:auto;padding:22px 26px}
+.modal h2{margin:0 0 4px;font-size:19px}
+.modal pre{white-space:pre-wrap;background:#fbfcff;border:1px solid var(--line);border-radius:9px;padding:13px;font:12px/1.65 ui-monospace,Consolas,monospace;max-height:50vh;overflow:auto}
+.close{float:right;background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:7px;padding:3px 10px}
+@media(max-width:700px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="na-top">
+  <a class="na-brand" href="/"><img src="/assets/northaigc-logo.svg" alt=""><span>North<em>AIGC</em></span></a>
+  <nav class="na-nav">
+    <a href="/">首页</a>
+    <a href="/asset-gen">资产生成</a>
+    <a href="/canvas">视频画布</a>
+  </nav>
+  <span class="na-badge">真实 Skill 数据 · 154</span>
+  <span class="su-slot" aria-hidden="true" style="width:36px;height:36px;flex:0 0 36px;border-radius:50%;margin-left:auto;background:rgba(139,92,246,.22)"></span>
+</header>
+<div class="wrap">
+  <div class="hero"><h1>Skill 库</h1><p>从源站导入的 154 个真实 Skill，含分类、作者、调用次数与提示词结构。点击卡片查看详情。</p></div>
+  <div class="toolbar">
+    <input class="search" id="q" placeholder="搜索 Skill 名称、描述或作者…">
+    <div id="cats" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+  </div>
+  <div class="grid" id="grid"><div style="color:var(--muted)">加载中…</div></div>
+  <div class="pager"><button id="prev">上一页</button><span id="pageInfo"></span><button id="next">下一页</button></div>
+</div>
+<div class="modal" id="modal"><div class="box"><button class="close" id="close">关闭</button><h2 id="mTitle"></h2><p id="mDesc" style="color:var(--muted);font-size:12px"></p><div id="mBody"></div></div></div>
+<script>
+(function(){
+  var BASE='/api/v1/dreamman',state={page:1,q:'',cat:'',total:0};
+  function $(id){return document.getElementById(id)}
+  function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+  function get(p){return fetch(BASE+p).then(function(r){return r.json()}).then(function(j){if(!j.success)throw new Error(j.error&&j.error.message||'请求失败');return j.data})}
+  function load(){
+    get('/skills?page='+state.page+'&page_size=24&q='+encodeURIComponent(state.q)+'&category='+encodeURIComponent(state.cat)).then(function(d){
+      state.total=d.total;
+      $('grid').innerHTML=d.items.length?d.items.map(function(x){
+        var cats=(x.categories||[]).map(function(c){return '<span class="tag">'+esc(c)+'</span>'}).join('');
+        return '<div class="card" data-dir="'+esc(x.dir)+'"><div class="hd"><div class="ic">✦</div><h3>'+esc(x.name)+'</h3></div><div class="desc">'+esc(x.description||'')+'</div><div class="meta">'+cats+'<span>by '+esc(x.uploader_name||'—')+'</span><span>▶ '+(x.activation_count||0)+'</span></div></div>'
+      }).join(''):'<div style="color:var(--muted)">没有匹配的 Skill</div>';
+      $('pageInfo').textContent='第 '+state.page+' 页 / 共 '+Math.ceil(d.total/24)+' 页（'+d.total+' 个）';
+      $('prev').disabled=state.page<=1;$('next').disabled=!d.has_more;
+      [].forEach.call($('grid').querySelectorAll('.card'),function(el){el.onclick=function(){get('/skills?page=1&page_size=100&q='+encodeURIComponent(el.dataset.dir)).then(function(dd){var x=dd.items.find(function(i){return i.dir===el.dataset.dir});if(x)openSkill(x)})}});
+    }).catch(function(e){$('grid').innerHTML='<div style="color:var(--bad)">加载失败：'+esc(e.message)+'</div>'});
+  }
+  function openSkill(x){
+    $('mTitle').textContent=x.name;$('mDesc').textContent=(x.categories||[]).join(' / ')+' · '+x.uploader_name+' · 调用 '+(x.activation_count||0)+' 次';
+    var schema=x.detail_schema||{};
+    var txt=Object.keys(schema).length?JSON.stringify(schema,null,2):x.description||'（无详情结构）';
+    $('mBody').innerHTML='<pre>'+esc(txt)+'</pre>';
+    $('modal').classList.add('show');
+  }
+  get('/skill-categories').then(function(list){
+    $('cats').innerHTML='<button class="cat on" data-cat="">全部</button>'+list.map(function(x){return '<button class="cat" data-cat="'+esc(x.category)+'">'+esc(x.category)+' '+x.count+'</button>'}).join('');
+    [].forEach.call($('cats').querySelectorAll('.cat'),function(b){b.onclick=function(){[].forEach.call($('cats').querySelectorAll('.cat'),function(x){x.classList.remove('on')});b.classList.add('on');state.cat=b.dataset.cat;state.page=1;load()}});
+  }).catch(function(){});
+  var timer;$('q').oninput=function(){clearTimeout(timer);timer=setTimeout(function(){state.q=$('q').value.trim();state.page=1;load()},300)};
+  $('prev').onclick=function(){if(state.page>1){state.page--;load()}};
+  $('next').onclick=function(){state.page++;load()};
+  $('close').onclick=function(){$('modal').classList.remove('show')};
+  $('modal').onclick=function(e){if(e.target===$('modal'))$('modal').classList.remove('show')};
+  load();
+})();
+</script>
+<script src="/site-user.js?v=20261207-navfix" defer></script>
+<script src="/site-feedback.js?v=20261203" defer></script>
+<script src="/workflow/theme-toggle.js?v=20261204-theme1" defer></script>
+<script src="/site-config.js?v=20261204" defer></script>
+</body>
+</html>

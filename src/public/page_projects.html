@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<script src="/workflow/theme-boot.js?v=20261205-noflash"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="workflow-project-id" content="__PROJECT_ID__">
+<title>NorthAIGC · 项目中心</title>
+<link rel="icon" type="image/svg+xml" href="/assets/northaigc-logo.svg">
+<link rel="stylesheet" href="/assets/site.css?v=20261207-navfix">
+<style>
+:root{color-scheme:light;--na-bg:#f5f7fc;--na-panel:#ffffff;--na-panel2:#f1f4fb;--na-line:#dfe4f0;--na-text:#1b2240;--na-muted:#68729a;--na-accent:#5b5bd6;--na-accent2:#8b5cf6}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(circle at 85% 0%,rgba(91,91,214,.07),transparent 32%),var(--na-bg);color:var(--na-text);font:14px/1.6 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+a{color:inherit;text-decoration:none}button,input,textarea{font:inherit}button{cursor:pointer}
+.wrap{max-width:1240px;margin:0 auto;padding:34px 24px 72px}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+.head h1{font-size:30px;margin:0 0 6px;letter-spacing:.5px}
+.head p{margin:0;color:var(--na-muted);font-size:13px}
+.head .actions{display:flex;gap:10px;flex-wrap:wrap}
+.btn{display:inline-block;background:var(--na-accent);color:#ffffff;border:0;border-radius:9px;padding:10px 18px;font-weight:700}
+.btn.ghost{background:transparent;color:var(--na-text);border:1px solid var(--na-line)}
+.btn.ghost:hover{border-color:var(--na-accent);color:var(--na-accent)}
+.btn.sm{padding:6px 12px;font-size:12px}
+.toolbar{display:flex;gap:10px;align-items:center;margin-bottom:18px;flex-wrap:wrap}
+.toolbar input{background:var(--na-panel);color:var(--na-text);border:1px solid var(--na-line);border-radius:9px;padding:9px 13px;outline:none;min-width:240px}
+.toolbar input:focus{border-color:var(--na-accent)}
+.filters{display:flex;gap:6px}
+.filters button{background:transparent;color:var(--na-muted);border:1px solid var(--na-line);border-radius:8px;padding:6px 13px;font-size:12px}
+.filters button.on{background:var(--na-accent);color:#ffffff;border-color:var(--na-accent);font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
+.card{background:var(--na-panel);border:1px solid var(--na-line);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:12px;transition:.18s;position:relative}
+.card:hover{border-color:var(--na-accent);transform:translateY(-2px)}
+.card .tag{display:inline-block;font-size:11px;color:var(--na-accent);border:1px solid var(--na-accent);border-radius:99px;padding:2px 9px;align-self:flex-start}
+.card .tag.film{color:#5b5bd6;border-color:#5b5bd6}
+.card h3{font-size:16px;margin:0;word-break:break-word}
+.card .desc{color:var(--na-muted);font-size:12px;margin:0;min-height:20px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card .stats{display:flex;gap:12px;flex-wrap:wrap;color:var(--na-muted);font-size:12px}
+.card .stats b{color:var(--na-text)}
+.card .foot{display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--na-line)}
+.card .foot .time{color:var(--na-muted);font-size:11px;margin-right:auto}
+.card .foot button{background:transparent;color:var(--na-muted);border:1px solid var(--na-line);border-radius:7px;padding:4px 9px;font-size:11px}
+.card .foot button:hover{color:var(--na-accent);border-color:var(--na-accent)}
+.card .foot a{background:var(--na-accent);color:#ffffff;border-radius:7px;padding:5px 12px;font-size:12px;font-weight:700}
+.empty{color:var(--na-muted);font-size:13px;padding:48px 24px;border:1px dashed var(--na-line);border-radius:14px;text-align:center;grid-column:1/-1}
+.toast{position:fixed;right:24px;bottom:24px;background:var(--na-panel2);border:1px solid var(--na-line);border-radius:10px;padding:12px 18px;color:var(--na-text);font-size:13px;box-shadow:0 8px 30px rgba(0,0,0,.4);opacity:0;transform:translateY(10px);transition:.2s;pointer-events:none;z-index:99}
+.toast.show{opacity:1;transform:none}
+.modal-mask{position:fixed;inset:0;background:rgba(0,0,0,.62);display:none;align-items:center;justify-content:center;z-index:200;padding:16px}
+.modal-mask.show{display:flex}
+.modal{background:var(--na-panel);border:1px solid var(--na-line);border-radius:14px;padding:24px;width:min(430px,94vw);box-shadow:0 20px 60px rgba(0,0,0,.55)}
+.modal h3{margin:0 0 10px;font-size:18px}
+.modal p{margin:0 0 14px;color:var(--na-muted);font-size:13px;word-break:break-word}
+.modal input{width:100%;background:var(--na-panel2);color:var(--na-text);border:1px solid var(--na-line);border-radius:9px;padding:10px 12px;outline:none}
+.modal input:focus{border-color:var(--na-accent)}
+.modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+.modal-actions button{border:1px solid var(--na-line);border-radius:8px;padding:8px 16px;background:transparent;color:var(--na-text)}
+.modal-actions button:hover{border-color:var(--na-accent);color:var(--na-accent)}
+.modal-actions button.primary{background:var(--na-accent);color:#ffffff;border-color:var(--na-accent);font-weight:700}
+@media(max-width:700px){.grid{grid-template-columns:1fr}.head h1{font-size:24px}}
+</style>
+</head>
+<body>
+<header class="na-top">
+  <a class="na-brand" href="/"><img src="/assets/northaigc-logo.svg" alt=""><span>North<em>AIGC</em></span></a>
+  <nav class="na-nav">
+    <a href="/">首页</a>
+    <a href="/projects" class="on">项目中心</a>
+    <a href="/novel">小说</a>
+    <a href="/script">剧本</a>
+    <a href="/asset-gen">资产</a>
+    <a href="/storyboard">分镜</a>
+    <a href="/canvas">视频画布</a>
+  </nav>
+  <span class="su-slot" aria-hidden="true" style="width:36px;height:36px;flex:0 0 36px;border-radius:50%;margin-left:auto;background:rgba(139,92,246,.22)"></span>
+  </header>
+
+<div class="wrap">
+  <div class="head">
+    <div>
+      <h1>项目中心</h1>
+      <p>全部项目均来自本地数据库，点击卡片继续创作。所有数据仅保存在本机。</p>
+    </div>
+    <div class="actions">
+      <button class="btn ghost" id="btnRefresh">刷新</button>
+      <button class="btn" id="btnNew">+ 新建项目</button>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <input id="kw" placeholder="搜索项目名称…">
+    <div class="filters">
+      <button data-f="all" class="on">全部</button>
+      <button data-f="workflow">创作链路</button>
+      <button data-f="film">影视画布</button>
+    </div>
+    <span id="count" style="color:var(--na-muted);font-size:12px;margin-left:auto"></span>
+  </div>
+
+  <div class="grid" id="grid"><div class="empty">加载中…</div></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<div class="modal-mask" id="modal">
+  <div class="modal">
+    <h3 id="modalTitle"></h3>
+    <p id="modalMsg"></p>
+    <input id="modalInput" type="text" autocomplete="off">
+    <div class="modal-actions">
+      <button id="modalCancel">取消</button>
+      <button id="modalOk" class="primary">确定</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var all = [];
+  var filter = 'all';
+  var kw = '';
+  var grid = document.getElementById('grid');
+  var countEl = document.getElementById('count');
+  var toast = document.getElementById('toast');
+
+  // 页面内模态框：不依赖原生 confirm/prompt（预览面板会拦截原生弹窗）
+  var modal = document.getElementById('modal');
+  var modalTitle = document.getElementById('modalTitle');
+  var modalMsg = document.getElementById('modalMsg');
+  var modalInput = document.getElementById('modalInput');
+  var modalOk = document.getElementById('modalOk');
+  var modalCancel = document.getElementById('modalCancel');
+  var modalCb = null;
+  function openModal(opt){
+    modalTitle.textContent = opt.title || '';
+    modalMsg.textContent = opt.msg || '';
+    if(opt.input){
+      modalInput.style.display = '';
+      modalInput.value = opt.value == null ? '' : opt.value;
+      setTimeout(function(){try{modalInput.focus();modalInput.select();}catch(e){}},40);
+    } else {
+      modalInput.style.display = 'none';
+    }
+    modalOk.textContent = opt.okText || '确定';
+    modalCb = opt.onOk || null;
+    modal.classList.add('show');
+  }
+  function closeModal(){modal.classList.remove('show');modalCb = null;}
+  modalCancel.addEventListener('click', closeModal);
+  modal.addEventListener('click', function(e){if(e.target === modal) closeModal();});
+  modalOk.addEventListener('click', function(){
+    var val = modalInput.style.display !== 'none' ? modalInput.value : true;
+    var cb = modalCb;
+    closeModal();
+    if(cb) cb(val);
+  });
+  modalInput.addEventListener('keydown', function(e){if(e.key === 'Enter'){e.preventDefault();modalOk.click();}});
+  document.addEventListener('keydown', function(e){if(e.key === 'Escape' && modal.classList.contains('show')) closeModal();});
+
+  function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+  function showToast(msg){toast.textContent=msg;toast.classList.add('show');clearTimeout(toast._t);toast._t=setTimeout(function(){toast.classList.remove('show')},2200);}
+  function fmtTime(v){if(!v)return '';return String(v).replace('T',' ').slice(0,16);}
+
+  function render(){
+    var list = all.filter(function(p){
+      if(filter!=='all' && p.source!==filter) return false;
+      if(kw && String(p.title||'').toLowerCase().indexOf(kw.toLowerCase())<0) return false;
+      return true;
+    });
+    countEl.textContent = '共 '+list.length+' 个项目';
+    if(!list.length){grid.innerHTML='<div class="empty">没有找到项目。点击右上角「新建项目」开始创作。</div>';return;}
+    grid.innerHTML = list.map(function(p){
+      var isFilm = p.source==='film';
+      var stats = [];
+      if(isFilm){
+        if(p.episode_count!=null) stats.push('<span><b>'+esc(p.episode_count)+'</b> 集</span>');
+      } else {
+        stats.push('<span><b>'+esc(p.script_chars||0)+'</b> 字剧本</span>');
+        stats.push('<span><b>'+esc(p.asset_count||0)+'</b> 资产</span>');
+        stats.push('<span><b>'+esc(p.block_count||0)+'</b> 分镜任务</span>');
+      }
+      return '<div class="card" data-src="'+esc(p.source)+'" data-id="'+esc(p.id)+'">'+
+        '<span class="tag'+(isFilm?' film':'')+'">'+(isFilm?'影视画布':'创作链路')+'</span>'+
+        '<h3>'+esc(p.title||'未命名项目')+'</h3>'+
+        (p.description?'<p class="desc">'+esc(p.description)+'</p>':'<p class="desc">&nbsp;</p>')+
+        '<div class="stats">'+stats.join('')+'</div>'+
+        '<div class="foot">'+
+          '<span class="time">'+esc(fmtTime(p.updated_at))+'</span>'+
+          (isFilm?'':'<button class="js-settings">创作设定</button><button class="js-rename">重命名</button><button class="js-del">删除</button>')+
+          '<a href="'+esc(p.href)+'">打开 →</a>'+
+        '</div></div>';
+    }).join('');
+  }
+
+  function askDelete(p){
+    if(!p){showToast('项目不存在或已被删除');return;}
+    var title=p.title||'未命名项目';
+    openModal({title:'删除项目',msg:'确定删除「'+title+'」及其本地数据吗？此操作不可恢复。',okText:'确认删除',onOk:function(){
+      fetch('/api/projects/'+encodeURIComponent(p.id),{method:'DELETE'}).then(function(r){return r.json();}).then(function(j){
+        if(j && j.error){showToast('删除失败：'+String(j.error.message||j.error));return;}
+        showToast('已删除');load();
+      }).catch(function(){showToast('删除失败，请检查后端服务');});
+    }});
+  }
+  function load(){
+    grid.innerHTML='<div class="empty">加载中…</div>';
+    fetch('/api/dashboard/projects',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){
+      all = Array.isArray(j.projects)?j.projects:[];
+      render();
+      // 流程页「删除项目」按钮带 ?delete=<id> 进入时，自动弹出删除确认框
+      try{
+        var del=new URLSearchParams(location.search).get('delete');
+        // 占位符用拼接写，避免被服务端模板替换成真实项目 id 后误判
+        var placeholder='__'+'PROJECT_ID'+'__';
+        if(del && del!==placeholder && del!=='__AUTO__'){
+          var target=all.find(function(x){return String(x.id)===String(del);});
+          if(target) setTimeout(function(){askDelete(target);},120);
+        }
+      }catch(e){}
+    }).catch(function(){grid.innerHTML='<div class="empty">项目加载失败，请检查后端服务。</div>';});
+  }
+
+  grid.addEventListener('click',function(e){
+    var card=e.target.closest('.card');if(!card)return;
+    var src=card.getAttribute('data-src'),id=card.getAttribute('data-id');
+    var p=all.find(function(x){return String(x.id)===String(id)&&x.source===src;});
+    var title=p?(p.title||'未命名项目'):'该项目';
+    if(e.target.classList.contains('js-del')){ askDelete(p); return; }
+    if(e.target.classList.contains('js-settings')){
+      if(!window.CreativeSettings||!window.CreativeSettings.openEditor){showToast('创作设定组件未加载，请刷新重试');return;}
+      window.CreativeSettings.openEditor({
+        projectId:id, title:title,
+        onSaved:function(){showToast('创作设定已保存');load();}
+      });
+      return;
+    }
+    if(e.target.classList.contains('js-rename')){
+      openModal({title:'重命名项目',msg:'为项目「'+title+'」输入新名称：',input:true,value:title,okText:'保存',onOk:function(name){
+        name=String(name==null?'':name).trim();
+        if(!name){showToast('名称不能为空');return;}
+        fetch('/api/projects/'+encodeURIComponent(id)+'/settings/name',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name})}).then(function(r){return r.json();}).then(function(j){
+          if(j && j.error){showToast('保存失败：'+String(j.error.message||j.error));return;}
+          showToast('已保存');load();
+        }).catch(function(){showToast('保存失败，请检查后端服务');});
+      }});
+      return;
+    }
+    if(e.target.tagName==='A')return;
+    if(p)location.href=p.href;
+  });
+
+  document.getElementById('btnNew').addEventListener('click',function(){
+    if(!window.CreativeSettings){showToast('创作设定组件未加载，请刷新重试');return;}
+    window.CreativeSettings.open({
+      onCreate:function(creative,name){
+        return fetch('/api/projects',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({name:name,creative:creative})})
+          .then(function(r){return r.json();})
+          .then(function(j){
+            var id=j.project_id||j.id;
+            if(!id)throw new Error('服务未返回项目编号');
+            location.href='/novel?projectId='+encodeURIComponent(id);
+          });
+      }
+    });
+  });
+  document.getElementById('btnRefresh').addEventListener('click',load);
+  document.getElementById('kw').addEventListener('input',function(e){kw=e.target.value.trim();render();});
+  document.querySelectorAll('.filters button').forEach(function(b){
+    b.addEventListener('click',function(){filter=b.getAttribute('data-f');document.querySelectorAll('.filters button').forEach(function(x){x.classList.toggle('on',x===b);});render();});
+  });
+
+  load();
+
+  // 支持从流程页「新建项目」按钮 ?new=1 进入时自动弹出创建框
+  try{
+    if(new URLSearchParams(location.search).get('new')==='1'){
+      var tryOpen=function(){
+        if(window.CreativeSettings){document.getElementById('btnNew').click();}
+        else{setTimeout(tryOpen,100);}
+      };
+      setTimeout(tryOpen,150);
+    }
+  }catch(e){}
+})();
+</script>
+<script src="/creative-settings.js?v=20261205" defer></script>
+<script src="/site-user.js?v=20261207-navfix" defer></script>
+<script src="/site-feedback.js?v=20261205" defer></script>
+<script src="/workflow/theme-toggle.js?v=20261204-theme1" defer></script>
+<script src="/site-config.js?v=20261204" defer></script>
+</body>
+</html>
