@@ -869,6 +869,18 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (mScore > 0) return 'modern';
     return 'unknown';
   }
+  // 把推断出的时代结论落到项目 creative_state（"遵循原文"项目也有结论可查）。
+  // 直接按 projectId 更新，绕开请求账户上下文（提取恢复任务不在 HTTP 上下文里执行）。
+  function saveStoryEra(projectId, era) {
+    if (!projectId || !era || era === 'unknown') return;
+    try {
+      const row = db.prepare('SELECT creative_state FROM na_projects WHERE id=?').get(projectId);
+      const cs = row ? JSON.parse(String(row.creative_state || '{}')) : {};
+      if (cs.story_era_resolved === era) return;
+      cs.story_era_resolved = era;
+      db.prepare('UPDATE na_projects SET creative_state=? WHERE id=?').run(JSON.stringify(cs), projectId);
+    } catch (_) {}
+  }
   // 人物资产生图：注入时代服饰口径（只加约束，不改风格档案）。
   function eraSafeCharacterPrompt(projectId, promptText) {
     const era = detectStoryEra(projectId, promptText);
@@ -1504,7 +1516,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // 从场景叙述里只挑「空间环境描写」，剔除人物动作/对白——否则场景生图会画出人物（2026-12-05 修复）。
   // 剧本里 ▲ 开头的画面描写行，有的是环境（灯笼/圆桌/门楼），有的是人物动作（谁站在哪、谁走出来），
   // 场景资产只需要前者。用「含环境名词且不含人物动作词」双条件筛选，都没有时用标题+通用空镜描述兜底。
-  function sceneEnvironmentPrompt(heading, narrative) {
+  function sceneEnvironmentPrompt(heading, narrative, projectId) {
     const ENV_WORDS = /院|廊|门|楼|桌|椅|窗|墙|瓦|砖|阶|柱|梁|庭|路|甬道|花轿|灯笼|烛|供桌|牌位|竹|树|花|池|井|床|柜|案|帘|地面|台阶|屋|房|室|堂|厅|厢|阁|亭|桥|巷|街/;
     // 含这些词说明这句话在写人物动作/情绪，不是环境本身
     const HUMAN_ACTION = /(站|走|来|去|进|出|抬|停|望|看|说|问|答|喊|笑|哭|攥|握|指|跪|磕|躲|迎|护|转|伸|收|垂|僵|颤|背后|身侧|面前|眼神|脸色|嘴唇|手指|手背|衣袖|胸口|肩背|手|众人|仆妇|姑娘|人影|身影|视线|低头|归来|一支|只簪|穿着|衣裙|衣袍)/;
@@ -1513,7 +1525,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       .filter(Boolean);
     const envLines = lines.filter((s) => ENV_WORDS.test(s) && !HUMAN_ACTION.test(s)).slice(0, 6);
     const body = envLines.length ? envLines.join('；') : `${heading}的空间环境`;
-    return `${body}，中式古装剧场景，写实电影感，纯空镜环境画面，画面内不出现任何人物、人影、人物剪影或手部特写`;
+    // 场景时代正向描述（2026-12-08 第二轮）：去掉写死的"中式古装剧场景"，按项目时代给出正向场景基调。
+    // 现代项目写"现代都市场景"，古装项目写"中式古装场景"，判不出时不写时代词（不误伤）。
+    // 不用"严禁古装"这类反向词——反向词在部分模型上反而激活古装概念。
+    const sceneEra = detectStoryEra(projectId, `${heading} ${body}`);
+    if (sceneEra !== 'unknown') saveStoryEra(projectId, sceneEra);
+    const eraWord = sceneEra === 'modern' ? '现代都市场景'
+      : sceneEra === 'ancient' ? '中式古装场景' : '';
+    return `${body}${eraWord ? '，' + eraWord : ''}，写实电影感，纯空镜环境画面，画面内不出现任何人物、人影、人物剪影或手部特写`;
   }
 
   // 确定性场景资产：场景名是剧本【场景N：标题】写死的，不该交给 LLM 随机提取
@@ -1542,7 +1561,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const score = sceneNameScore(heading, a.name || '');
         if (score > bestScore) { bestScore = score; best = a; }
       }
-      const envPrompt = sceneEnvironmentPrompt(heading, best?.image_prompt || best?.description || g.narrative.slice(0, 6));
+      const envPrompt = sceneEnvironmentPrompt(heading, best?.image_prompt || best?.description || g.narrative.slice(0, 6), projectId);
       // id 只由 projectId + 场景名决定：重提时同名场景稳定复用同一条资产和已生成的图。
       const id = 'asset_scene_' + crypto.createHash('sha1')
         .update([projectId, 'scene', heading].join('|')).digest('hex').slice(0, 16);
