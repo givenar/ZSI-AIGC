@@ -1408,17 +1408,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 对白行形如「角色（情绪）："台词"」，收集本场说话人，供人物参考图精确匹配。
       const speakers = [];
       for (const line of cur.lines) {
-        const m = line.trim().match(/^([^：:▲【】\s]{1,12})(?:[（(][^）)]*[）)])?\s*[：:]/);
-        if (m && !/^(场景|画面|镜头|字幕|旁白|画外音|音效|BGM)$/.test(m[1])) speakers.push(m[1].trim());
+        const m = line.trim().match(/^([^：:▲【】（）()\s]{1,12})(?:[（(][^）)]*[）)])?\s*[：:]/);
+        if (m && !/^(场景|画面|镜头|字幕|旁白|画外音|音效|BGM)$/.test(m[1])
+          && !/^第[0-9一二两三四五六七八九十百零〇]+集$/.test(m[1])) speakers.push(m[1].trim());
       }
       scenes.push({ episode, sceneNo: cur.sceneNo, heading: cur.heading, narrative, speakers: [...new Set(speakers)] });
       cur = null;
     };
     for (const line of lines) {
-      const epMatch = line.match(/^\s*第\s*(\d+)\s*集(?:\s|$|《)/);
+      // 集标题兼容「第2集：标题」「第2集 标题」「第2集《标题》」与中文数字集号。
+      // 旧正则只认空格/《，冒号写法会被当成对白说话人，生成「第2集」这种假人物。
+      const epMatch = line.match(/^\s*第\s*([0-9一二两三四五六七八九十百零〇]+)\s*集(?=\s|$|《|：|:|、|。)/);
       if (epMatch) {
         if (cur) flush();
-        episode = Number(epMatch[1]) || 1;
+        episode = episodeNumberAny(epMatch[1]) || 1;
         continue;
       }
       if (hasSections) {
@@ -1449,10 +1452,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 没有场景标记的老剧本：按集兜底，每集一条，排除对白行
     if (!scenes.length) {
       const byEp = new Map();
-      let ep = 1;
+      let ep = 1, epHeading = '';
       for (const line of lines) {
-        const m = line.match(/^\s*第\s*(\d+)\s*集(?:\s|$|《)/);
-        if (m) { ep = Number(m[1]) || 1; continue; }
+        const m = line.match(/^\s*第\s*([0-9一二两三四五六七八九十百零〇]+)\s*集(?=\s|$|《|：|:|、|。)/);
+        if (m) {
+          ep = episodeNumberAny(m[1]) || 1;
+          // 「第1集 侯府内院 夜 内景」——从集标题里取出地点做场景名。
+          epHeading = normalizeSceneHeading(line.replace(/^\s*第[0-9一二两三四五六七八九十百零〇]+集[：:]?\s*/, '')) || '';
+          continue;
+        }
         const t = line.trim();
         if (!t || t.startsWith('【') || /^[（(]/.test(t)) continue;
         if (/^[^：:]{1,20}[：:]\s*["“]/.test(t)) continue;
@@ -1460,7 +1468,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         byEp.get(ep).push(t);
       }
       for (const [e, narrative] of byEp) {
-        scenes.push({ episode: e, sceneNo: 1, heading: `第${e}集`, narrative, speakers: [] });
+        // 无【场景N】标记的分镜式剧本：一条 ▲/△ 动态行就是一个站位。
+        const dyn = narrative.filter((l) => /^[△▲]/.test(l));
+        const heading = epHeading || ('第' + e + '集');
+        if (dyn.length > 1) {
+          dyn.forEach((line, i) => scenes.push({
+            episode: e, sceneNo: i + 1, heading, narrative: [line], speakers: [],
+          }));
+        } else {
+          scenes.push({ episode: e, sceneNo: 1, heading, narrative, speakers: [] });
+        }
       }
     }
     return scenes;
@@ -1585,9 +1602,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   function normalizeSceneHeading(heading) {
     let n = String(heading || '').replace(/[（(][^）)]*[）)]/g, '').trim();
     const parts = n.split(/[\s·•,，]+/).filter(Boolean);
-    const stop = new Set(['内', '外', '内外', '日', '夜', '日夜', '黎明', '黎明前', '清晨', '黄昏', '白天', '夜至黎明', '傍晚', '午后']);
-    while (parts.length > 1 && stop.has(parts[parts.length - 1])) parts.pop();
-    return parts.join(' ') || n;
+    // 时间/内外景是修饰词，不是场景名的一部分（补全「内景/外景/晨/昏」）。
+    const stop = new Set(['内', '外', '内外', '内景', '外景', '日', '夜', '晨', '昏', '日夜', '黎明', '黎明前', '清晨', '黄昏', '白天', '夜至黎明', '傍晚', '午后', '上午', '下午']);
+    const meaningful = parts.filter((p) => !stop.has(p));
+    // 场景标题常把地点重复一遍（「萧倦书房·夜·内景·萧倦书房」），
+    // 或写成「黑市巷尾·京城地下黑市巷尾」——互为子串时取较短的真实地点名。
+    const uniq = [];
+    for (const p of meaningful) if (!uniq.includes(p)) uniq.push(p);
+    const out = [];
+    for (const p of uniq) {
+      const idx = out.findIndex((x) => x.includes(p) || p.includes(x));
+      if (idx < 0) out.push(p);
+      else if (p.length < out[idx].length) out[idx] = p;
+    }
+    return out.join(' ') || uniq[0] || n;
   }
   function buildDeterministicScenes(S, projectId, source, llmScenes) {
     const scenes = parseScriptStations(source);
@@ -2664,7 +2692,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           .trim();
       }
       const sceneRules = categoryRules('code', '');
-      const propRules = categoryRules('co', '');
+      // 后台 co 模板写死「叙述段有效出镜 ≥3 次才提取」，会把折扇/棋子/桃核这类
+      // 低频道具整条砍掉（对标平台会提）。注入时统一降为 ≥1，其余细则保留。
+      const propRules = categoryRules('co', '')
+        .replace(/有效出镜次数\s*≥\s*3/g, '有效出镜次数 ≥ 1')
+        .replace(/出现\s*3\s*次及以上/g, '出现 1 次及以上')
+        .replace(/不足\s*3\s*次直接过滤/g, '不足 1 次直接过滤');
       const categoryRuleText = [sceneRules && '【场景提取细则（后台模板 code=code）】\n' + sceneRules,
         propRules && '【道具提取细则（后台模板 code=co）】\n' + propRules].filter(Boolean).join('\n\n');
       const merged = new Map();
@@ -2753,8 +2786,17 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           if (!['人物', '场景', '道具'].includes(type)) {
             type = a.characters ? '人物' : a.scenes ? '场景' : a.props ? '道具' : '人物';
           }
-          const name = String(a.name || '').trim();
+          let name = String(a.name || '').trim();
           if (!name) continue;
+          // 模型常把对白括号里的配音/表演提示当成独立人物，如「萧倦（成年男声，温柔地）」。
+          // 这些不是视觉状态变体，归一回主版名，避免一个角色裂成两张卡。
+          if (type === '人物') {
+            const perf = /^(.+?)[（(]([^（）()]{1,24})[）)]$/.exec(name);
+            if (perf && !VARIANT_STATE_RE.test(perf[2]) && !VARIANT_CLOTHES_RE.test(perf[2])
+              && /声|语气|口吻|语调|情绪|温柔|冷冽|清亮|沙哑|急促|低沉|压低|笑|喊|说|道$/.test(perf[2])) {
+              name = perf[1].trim();
+            }
+          }
           if (type === '道具' && /^(香火|烟气|灰烬|横梁|粗横梁|石柱|石砖|地面|山雾)$/.test(name)) continue;
 
           // 人物状态变体：优先用模型给的 variant_of；没给时从「原名（状态）」反推。
@@ -2785,6 +2827,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             if (sceneHeadings.length
               ? !sceneHeadings.some((h) => sceneNameScore(h, name) >= 0.5)
               : narrationOccurrences(name, a.aliases, narrationText) < MIN_NARRATION_OCCURRENCES) continue;
+          } else if (type === '道具') {
+            // 道具来自「只提道具」的专项补提，已从叙述段取材；其名字与剧本字面常不完全一致
+            // （「玄铁残片」vs「黑色玄铁片」），不再按字面出现次数砍，否则低频道具整类丢失。
           } else if (variantInfo
             ? narrationOccurrences(variantInfo.base, a.aliases, narrationText) < MIN_NARRATION_OCCURRENCES
             : narrationOccurrences(name, a.aliases, narrationText) < MIN_NARRATION_OCCURRENCES) continue;
@@ -2932,18 +2977,30 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             + '只写剧本明确写到的物件，没有就输出 []。\n'
             + (propRules ? propRules + '\n' : '')
             + `\n第${ep}集剧本：\n` + cleanText.slice(0, 18000);
-          const out2 = await aiClient.generateText(db, log, 'text', propPassPrompt, systemPrompt, {
-            model: 'claude-opus-4-8', max_tokens: 4096, temperature: 0,
-          });
-          const cleaned2 = String(out2 || '').replace(/```json/gi, '').replace(/```/g, '').trim();
-          const s2 = cleaned2.indexOf('['); const e2 = cleaned2.lastIndexOf(']');
-          if (s2 >= 0 && e2 > s2) {
-            const extra = JSON.parse(cleaned2.slice(s2, e2 + 1));
-            if (Array.isArray(extra)) {
-              for (const x of extra) arr.push({ ...x, type: '道具', episodes: [`第${ep}集`] });
-            }
+          let extra = null;
+          let propErr = '';
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const out2 = await aiClient.generateText(db, log, 'text', propPassPrompt, systemPrompt, {
+                model: 'claude-opus-4-8', max_tokens: 4096, temperature: 0,
+              });
+              const cleaned2 = String(out2 || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+              const s2 = cleaned2.indexOf('['); const e2 = cleaned2.lastIndexOf(']');
+              if (s2 >= 0 && e2 > s2) {
+                const parsed = JSON.parse(cleaned2.slice(s2, e2 + 1));
+                if (Array.isArray(parsed)) { extra = parsed; break; }
+              }
+              propErr = '道具补提未返回可解析数组';
+            } catch (e) { propErr = e.message || '道具补提失败'; }
           }
-        } catch (_) {}
+          if (!extra) {
+            failures.push(`第${ep}集：${propErr}`);
+          } else {
+            for (const x of extra) arr.push({ ...x, type: '道具', episodes: [`第${ep}集`] });
+          }
+        } catch (e) {
+          failures.push(`第${ep}集：道具补提异常 ${e.message || ''}`);
+        }
         // 人物专项补提：主 prompt 一次带三类，偶发只回主角、漏掉妇人和幼童这类配角。
         try {
           const charPassPrompt = '只从下面的剧本叙述段提取人物资产，场景与道具一律不要输出。\n'
