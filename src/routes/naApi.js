@@ -2405,6 +2405,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const script = S.getScript(projectId);
       const source = String(script.content || '').trim();
       if (!source) throw new Error('当前项目还没有剧本，请先在剧本页保存剧本');
+      // 提取阶段的项目时代硬约束（2026-12-08 第二轮）：提取时模型此前看不到项目时代，
+      // 会按中文语料脑补古装/现代。这里从 story_background + 剧本统一推断一次时代，
+      // 保存结论并注入逐集提示词；"遵循原文"项目据剧本推断，同样落库结论。
+      const extractEra = detectStoryEra(projectId, source);
+      if (extractEra !== 'unknown') saveStoryEra(projectId, extractEra);
+      const eraConstraint = extractEra === 'modern'
+        ? '【时代硬约束·现代】本项目为现代题材。人物的服饰、发型、随身物件必须是现代日常样式；严禁古装、汉服、唐装、戏服、古风服饰与历史装束。场景也是现代环境（现代都市/室内/现代设施），不要写成古代衙门、宫殿、客栈。'
+        : extractEra === 'ancient'
+          ? '【时代硬约束·古装】本项目为古装题材。人物的服饰、发型、随身物件必须是所写时代的古装造型；严禁短袖T恤、牛仔裤、西装、手机等现代物件。场景也是对应时代环境。'
+          : '';
       // 整部剧本的叙述段（已剥离对白）：作为「出现不少于三次」的唯一统计口径。
       // 台词里提到的角色/场景/道具不算次数，也不作为资产来源。
       const narrationText = stripDialogueForAssets(source);
@@ -2492,6 +2502,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + 'gender 只能依据剧本明确写出的信息填写，剧本没写就填"信息未知"。age 按人物身份与称谓推断一个大概年龄段，只能输出儿童/少年/青年/中年/老年之一（如县令中年、姨娘中年、丫鬟青年、老夫人老年、孩童儿童、学生少年），剧本写了具体岁数要先换算成对应年龄段（如8岁→儿童、16岁→少年、28岁→青年、45岁→中年、70岁→老年）；无论如何 age 禁止输出阿拉伯数字、禁止输出"信息未知"，也不要写"大概"两字。\n'
           + '不要输出人物站位，站位按剧本场景另行识别。\n'
           + '只从叙述段和画面描写里提取人物/场景/道具；对白/台词里提到的角色、地点、物件一律忽略（台词只在下方专属区块里用于提取 aliases，不影响准入与描述）。\n'
+          + (eraConstraint ? eraConstraint + '\n' : '')
+          + '【外貌与服饰必须附原文依据·evidence】人物每条额外输出 evidence 字段：从本集剧本里逐字摘录能支撑该人物外貌/服饰描述的那句原文（含服饰、长相的描写句）。剧本明确写了服饰就照抄原句；剧本没写外貌或服饰就不要编造、evidence 填空字符串、描述里也不得写具体颜色款式。禁止把脑补的内容当作剧本原文。\n'
           + '把这一集里所有真实出场的人物、空间、关键道具都列出来，不要遗漏。\n'
           + '【道具描述禁令】道具的 description 与 image_prompt 只写物件本身（品类、尺寸、材质、颜色、磨损、刻字等外观）；严禁出现任何人物姓名、人物动作或人物交互（例如「XX抱着」「XX拿起」「XX佩戴」），人物动作只用于判断道具是否出镜，禁止写进道具描述。\n'
           + '【名单必须完整且稳定】同一份剧本每次提取必须得到相同数量的人物：本集所有说话人、所有在画面中出场并执行动作的人物，一个不漏全部列出；不达标的小角色一律不列；禁止凭印象增删人物、禁止合并或拆分同一人物。\n'
@@ -2604,6 +2616,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
                 age: inferApproxAge(a),
                 role: String(a.role || ''),
                 aliases: normalizeAliases(a.aliases),
+                evidence: String(a.evidence || '').trim(),
               } : {}),
               episodes: [episodeTag(ep)],
             };
@@ -2720,6 +2733,18 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             age: normalizeAge(a.age) || normalizeAge(old?.age) || normalizeAge(baseAsset?.age) || inferApproxAge(a),
             role: a.role || old?.role || baseAsset?.role || '',
             aliases: normalizeAliases([...(a.aliases || []), ...(old?.aliases || [])]),
+            // 原文依据 + 推断标记（2026-12-08 第二轮）：evidence 为空但描述含服饰词，
+            // 视为"推断·待确认"，需用户在卡片上确认后才可用于生图（交互在第二轮）。
+            evidence: String(a.evidence || old?.evidence || '').trim(),
+            wardrobe_status: (() => {
+              const ev = String(a.evidence || old?.evidence || '').trim();
+              if (ev) return 'sourced';
+              // 用户已手动确认过的推断项，重新提取时不回退为待确认。
+              if (old?.wardrobe_status === 'confirmed') return 'confirmed';
+              const look = String(a.image_prompt || a.description || '');
+              return /衣|袍|服|裙|裤|衫|褙子|襦裙|西装|T恤|夹克|外套|毛衣|长裙|短袖/.test(look)
+                ? 'inferred_unconfirmed' : 'no_wardrobe';
+            })(),
           } : {}),
           episodes: episodeCodes,
           status: old?.status || 'idle',
