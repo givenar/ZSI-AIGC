@@ -1803,6 +1803,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       };
     }
     if (!base.image_url && !base.remote_image_url) {
+      // 主版正在生成/排队中：不拒绝，改为"等待主版"，主版成功后自动继续（2026-12-08 第二轮 r1-4）。
+      if (baseGeneratingOrQueued(base.id)) {
+        return {
+          error: '主版「' + (base.name || '') + '」正在生成中，该变体将等待主版完成后自动继续',
+          code: 'variant_waiting_base', base_id: base.id,
+        };
+      }
+      // 主版失败：变体不可生成。
+      if (base.status === 'failed') {
+        return {
+          error: '主版「' + (base.name || '') + '」生成失败，变体无法生成，请先重试主版',
+          code: 'variant_base_failed', base_id: base.id,
+        };
+      }
       return {
         error: '主版人物「' + (base.name || '') + '」尚未生成图片，请先生成主版图片，再生成变体',
         code: 'variant_base_no_image',
@@ -2053,6 +2067,142 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return parts.filter(Boolean).join('\n');
   }
 
+  // 真正提交一次资产生图（2026-12-08 第二轮 r1-4）：
+  // 拼提示词 → 风格注入 → 调底层生图 → 写 job.response → patch 资产。
+  // job 由调用方先建好；「首次提交」与「变体等待主版完成后自动继续」共用此函数，
+  // 保证两条路径的提示词约束/时代注入/参考图处理完全一致。
+  async function submitImageGeneration(b, projectId, job) {
+    const storagePaths = imageStoragePaths();
+    let refUrls = await ensureVariantBaseRef(b.id, await resolveImageRefUrls(b.ref_urls));
+    if (String(b.asset_type || '') === '人物站位' && refUrls.length > STATION_MAX_REFERENCE_IMAGES) {
+      log.errorw('站位参考图超过上限，已截断', {
+        asset_id: b.id || null, count: refUrls.length, kept: STATION_MAX_REFERENCE_IMAGES,
+      });
+      refUrls = refUrls.slice(0, STATION_MAX_REFERENCE_IMAGES);
+    }
+    // 风格由服务端统一拼装：用户手写提示词只追加，不覆盖风格前缀
+    let rawPrompt = String(b.asset_type || '') === '人物站位'
+      ? stationPromptWithTemplate(b.image_prompt || b.prompt || b.asset_name || '', b.station_prompt_override)
+      : (b.image_prompt || b.prompt || b.asset_name || '');
+    // 场景资产必须纯空镜；道具只画本体（单张/批量/自动继续三处统一）。
+    if (String(b.asset_type || '') === '场景' && !/无人物|空镜|无需人物/.test(rawPrompt)) {
+      rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，纯空镜环境画面，画面内不出现任何人物、人影、人物剪影或手部特写，只表现空间结构与陈设';
+    }
+    if (String(b.asset_type || '') === '道具' && !/无人物|不出现任何人物/.test(rawPrompt)) {
+      rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，画面内不出现任何人物、人影、人物剪影、手部特写或人物身体部位，只表现道具本体的结构与细节';
+    }
+    let eraInfo = { era: 'unknown', negative: '' };
+    if (String(b.asset_type || '') === '人物') {
+      const eraOut = eraSafeCharacterPrompt(projectId, rawPrompt);
+      rawPrompt = eraOut.prompt;
+      eraInfo = eraOut;
+    }
+    const styledOut = styled('asset', projectId, rawPrompt);
+    if (String(b.asset_type || '') === '道具') styledOut.prompt = propSafeStylePrompt(styledOut.prompt);
+    if (eraInfo.negative) {
+      styledOut.negative_prompt = [styledOut.negative_prompt, eraInfo.negative].filter(Boolean).join(', ');
+    }
+    const result = await imageClient.createAndGenerateImage(db, log, {
+      drama_id: 0,
+      prompt: styledOut.prompt,
+      model: pickModel(b, 'image'),
+      size: b.size || '1024x1024',
+      user_negative_prompt: [styledOut.negative_prompt, b.negative_prompt || b.user_negative_prompt ||
+        remoteConfig.getPrompt('image_negative_prompt', remoteConfig.getLogic('image.negative_prompt', ''))]
+        .filter(Boolean).join(', ') || undefined,
+      reference_image_urls: refUrls,
+      files_base_url: storagePaths.filesBaseUrl,
+      storage_local_path: storagePaths.storageLocalPath,
+    });
+    const genId = result?.id || null;
+    S.updateJob(job.id, {
+      status: 'processing',
+      response: {
+        gen_id: genId, asset_id: b.id || null, raw: { id: genId, task_id: result?.task_id },
+        style_injection: styledOut.meta, injected_prompt: styledOut.prompt, negative: styledOut.negative_prompt,
+      },
+    });
+    if (b.id) {
+      try {
+        S.patchExtractedAsset(b.id, {
+          status: 'generating', task_id: job.id, task_phase: '排队提交',
+          task_message: '任务已提交，正在生成图片', task_error: '',
+        });
+      } catch (_) {}
+    }
+  }
+
+  // 主版是否仍在生成/排队中（用于变体"等待主版"判定）。
+  // 双重判定：资产 status=generating 且 job 未终态；或近 30 分钟内有活跃的 asset_image job。
+  // 加时间窗避免历史僵尸 processing job 让变体永久等待。
+  function baseGeneratingOrQueued(baseId) {
+    const a = S.getExtractedAsset(baseId);
+    if (a && a.status === 'generating' && a.task_id) {
+      const aj = S.getJob(a.task_id);
+      if (!aj || !['done', 'failed', 'cancelled'].includes(String(aj.status))) return true;
+    }
+    try {
+      const cut = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+      const rows = db.prepare("SELECT 1 FROM na_jobs WHERE kind='asset_image' AND status IN ('processing','waiting_base') AND created_at>=? AND json_extract(request,'$.id')=? LIMIT 1")
+        .all(cut, baseId);
+      if (rows.length) return true;
+    } catch (_) {}
+    return false;
+  }
+  // 变体依赖主版的状态：waiting（主版生成中，变体等待）/ base_failed（主版失败）/ ready（主版有图或无需等待）。
+  function variantWaitState(assetId) {
+    if (!assetId) return { waiting: false };
+    const a = S.getExtractedAsset(assetId);
+    if (!a || a.variant_type !== 'derivative') return { waiting: false };
+    const base = a.variant_of ? S.getExtractedAsset(a.variant_of) : null;
+    if (!base) return { waiting: false };
+    if (base.image_url || base.remote_image_url) return { waiting: false };
+    if (base.status === 'failed') return { waiting: false, base_failed: true, baseId: base.id, name: base.name };
+    if (baseGeneratingOrQueued(base.id)) return { waiting: true, baseId: base.id, name: base.name };
+    return { waiting: false };
+  }
+  // 依据主版资产 id 找到所有等待它的变体 job（status=waiting_base）。
+  function waitingVariantsOf(baseId) {
+    let rows = [];
+    try {
+      rows = db.prepare("SELECT id, project_id, request FROM na_jobs WHERE kind='asset_image' AND status='waiting_base'").all();
+    } catch (_) { return []; }
+    const out = [];
+    for (const row of rows) {
+      let b;
+      try { b = JSON.parse(row.request || '{}'); } catch (_) { continue; }
+      const a = b.id ? S.getExtractedAsset(b.id) : null;
+      if (a && a.variant_of === baseId) out.push({ ...row, b });
+    }
+    return out;
+  }
+  // 主版生成成功 → 释放等待的变体，重新走真实提交（此时 ensureVariantBaseRef 能注入主版图）。
+  async function releaseWaitingVariants(baseId) {
+    for (const w of waitingVariantsOf(baseId)) {
+      S.updateJob(w.id, { status: 'processing', response: {} });
+      try {
+        await submitImageGeneration(w.b, w.project_id, { id: w.id });
+      } catch (e) {
+        S.updateJob(w.id, { status: 'failed', error: e.message });
+        if (w.b.id) { try { S.patchExtractedAsset(w.b.id, { status: 'failed', task_phase: '自动继续失败', task_error: e.message }); } catch (_) {} }
+      }
+    }
+  }
+  // 主版生成失败 → 等待的变体标记"主版失败，无法生成"。
+  function failWaitingVariants(baseId, reason) {
+    for (const w of waitingVariantsOf(baseId)) {
+      S.updateJob(w.id, { status: 'failed', error: '主版失败，无法生成' });
+      if (w.b.id) {
+        try {
+          S.patchExtractedAsset(w.b.id, {
+            status: 'failed', task_phase: '主版失败，无法生成',
+            task_message: '主版失败，无法生成', task_error: reason || '主版失败，无法生成',
+          });
+        } catch (_) {}
+      }
+    }
+  }
+
   router.post('/generate-asset-image', asyncRoute(async (req, res) => {
     const b = req.body || {};
     const projectId = pid(req);
@@ -2066,16 +2216,22 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     });
     // 变体生图强制主版有图（2026-12-08 第二轮），绕过前端直接调接口也拦住。
     const variantBlocked = variantBaseBlockError(b.id, projectId);
-    if (variantBlocked) return fail(res, variantBlocked.error, 409, {
-      code: variantBlocked.code, base_id: variantBlocked.base_id, action: variantBlocked.action,
-    });
-    // 站位图参考图服务端兜底：超过 9 张一律截断，防止上游/网关直接拒绝整张请求。
-    let refUrls = await ensureVariantBaseRef(b.id, await resolveImageRefUrls(b.ref_urls));
-    if (String(b.asset_type || '') === '人物站位' && refUrls.length > STATION_MAX_REFERENCE_IMAGES) {
-      log.errorw('站位参考图超过上限，已截断', {
-        asset_id: b.id || null, count: refUrls.length, kept: STATION_MAX_REFERENCE_IMAGES,
+    if (variantBlocked) {
+      // 主版正在生成中：变体进入"等待主版"状态，不立即调用生图，主版成功后自动继续。
+      if (variantBlocked.code === 'variant_waiting_base') {
+        const waitJob = S.createJob({ project_id: projectId, kind: 'asset_image', status: 'waiting_base', request: b,
+          response: { waiting_for: variantBlocked.base_id } });
+        if (b.id) {
+          try { S.patchExtractedAsset(b.id, { status: 'waiting_base', task_id: waitJob.id,
+            task_phase: '等待主版', task_message: '主版生成完成后自动继续', task_error: '' }); } catch (_) {}
+        }
+        return ok(res, { ok: true, pending: true, task_id: waitJob.id, id: waitJob.id,
+          image_url: null, asset_id: b.id || null, phase: 'waiting_base',
+          message: variantBlocked.error, progress_percent: 0, waiting_for: variantBlocked.base_id });
+      }
+      return fail(res, variantBlocked.error, 409, {
+        code: variantBlocked.code, base_id: variantBlocked.base_id, action: variantBlocked.action,
       });
-      refUrls = refUrls.slice(0, STATION_MAX_REFERENCE_IMAGES);
     }
     // 幂等兜底：上一次响应丢在网关上时，前端重试不应再建第二个任务（重复扣费）。
     // 只看底层 image_generations 的真实状态；job.status 不会随生图完成更新，
@@ -2101,63 +2257,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // /api/tasks/:id。旧实现把异步任务当同步成功、直接标 done 且 image_url=null，
     // 前端看到 asset_id 有值就显示"完成"但无图——这正是"闪一下没图片"的根因。
     const job = S.createJob({ project_id: projectId, kind: 'asset_image', status: 'processing', request: b });
-    const model = pickModel(b, 'image');
-    const storagePaths = imageStoragePaths();
     try {
-      // 风格由服务端统一拼装：用户手写提示词只追加，不覆盖风格前缀
-      let rawPrompt = String(b.asset_type || '') === '人物站位'
-        ? stationPromptWithTemplate(b.image_prompt || b.prompt || b.asset_name || '', b.station_prompt_override)
-        : (b.image_prompt || b.prompt || b.asset_name || '');
-      // 场景资产必须是纯空镜：无论前端传来什么，都强制注入无人物约束（2026-12-08）。
-      if (String(b.asset_type || '') === '场景' && !/无人物|空镜|无需人物/.test(rawPrompt)) {
-        rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，纯空镜环境画面，画面内不出现任何人物、人影、人物剪影或手部特写，只表现空间结构与陈设';
-      }
-      // 道具资产只画物件本体：无论前端传来什么，都强制注入无人物约束（2026-12-08）。
-      if (String(b.asset_type || '') === '道具' && !/无人物|不出现任何人物/.test(rawPrompt)) {
-        rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，画面内不出现任何人物、人影、人物剪影、手部特写或人物身体部位，只表现道具本体的结构与细节';
-      }
-      // 2026-12-08：人物资产按剧本时代注入服饰口径，防止现代戏被画成古装。
-      let eraInfo = { era: 'unknown', negative: '' };
-      if (String(b.asset_type || '') === '人物') {
-        const eraOut = eraSafeCharacterPrompt(projectId, rawPrompt);
-        rawPrompt = eraOut.prompt;
-        eraInfo = eraOut;
-      }
-      const styledOut = styled('asset', projectId, rawPrompt);
-      if (String(b.asset_type || '') === '道具') styledOut.prompt = propSafeStylePrompt(styledOut.prompt);
-      if (eraInfo.negative) {
-        styledOut.negative_prompt = [styledOut.negative_prompt, eraInfo.negative].filter(Boolean).join(', ');
-      }
-      const result = await imageClient.createAndGenerateImage(db, log, {
-        drama_id: 0,
-        prompt: styledOut.prompt,
-        model,
-        size: b.size || '1024x1024',
-        user_negative_prompt: [styledOut.negative_prompt, b.negative_prompt || b.user_negative_prompt ||
-          remoteConfig.getPrompt('image_negative_prompt', remoteConfig.getLogic('image.negative_prompt', ''))]
-          .filter(Boolean).join(', ') || undefined,
-        // 参考图此前被丢弃，导致"根据人物场景生成"实际只是文本生图。
-        reference_image_urls: refUrls,
-        files_base_url: storagePaths.filesBaseUrl,
-        storage_local_path: storagePaths.storageLocalPath,
-      });
-      const genId = result?.id || null;
-      S.updateJob(job.id, {
-        status: 'processing',
-        // 记录风格注入证据（质检可查：job.response.style_injection）
-        response: {
-          gen_id: genId, asset_id: b.id || null, raw: { id: genId, task_id: result?.task_id },
-          style_injection: styledOut.meta, injected_prompt: styledOut.prompt, negative: styledOut.negative_prompt,
-        },
-      });
-      if (b.id) {
-        try {
-          S.patchExtractedAsset(b.id, {
-            status: 'generating', task_id: job.id, task_phase: '排队提交',
-            task_message: '任务已提交，正在生成图片', task_error: '',
-          });
-        } catch (_) {}
-      }
+      await submitImageGeneration(b, projectId, job);
       ok(res, {
         ok: true, pending: true, task_id: job.id, id: job.id,
         image_url: null, asset_id: b.id || null,
@@ -2175,7 +2276,6 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const items = Array.isArray(req.body?.items) ? req.body.items : [];
     const projectId = pid(req);
     const tasks = new Array(items.length);
-    const storagePaths = imageStoragePaths();
     // 参考图还原可能是网络 IO（远程图转 base64），串行提交会让整批等待很久。
     // 这里按前端传入的 concurrency 做有界并发，加快整批任务的创建与返回。
     const concurrency = Math.max(1, Math.min(4, Number(req.body?.concurrency) || 3));
@@ -2192,6 +2292,18 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 变体生图强制主版有图（2026-12-08 第二轮），批量入口同样校验。
       const variantBlocked = variantBaseBlockError(item.id, projectId);
       if (variantBlocked) {
+        // 主版正在生成/同批处理中：变体进入"等待主版"，主版成功后自动继续。
+        if (variantBlocked.code === 'variant_waiting_base') {
+          const waitJob = S.createJob({ project_id: projectId, kind: 'asset_image', status: 'waiting_base', request: item,
+            response: { waiting_for: variantBlocked.base_id } });
+          if (item.id) {
+            try { S.patchExtractedAsset(item.id, { status: 'waiting_base', task_id: waitJob.id,
+              task_phase: '等待主版', task_message: '主版生成完成后自动继续', task_error: '' }); } catch (_) {}
+          }
+          tasks[index] = { id: item.id, task_id: waitJob.id, status: 'waiting_base',
+            waiting_for: variantBlocked.base_id, message: variantBlocked.error };
+          return;
+        }
         tasks[index] = {
           id: item.id, task_id: null, status: 'failed', error: variantBlocked.error,
           code: variantBlocked.code, action: variantBlocked.action,
@@ -2199,59 +2311,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         return;
       }
       // id 必须是资产 id（前端按它匹配卡片），task_id 是可轮询的任务号。
-      // 旧实现这里错用 job.id 当 id，前端匹配不上会重复提交同一批资产。
-      // 站位参考图服务端兜底（批量同样适用）：超过 9 张一律截断。
-      let refUrls = await ensureVariantBaseRef(item.id, await resolveImageRefUrls(item.ref_urls));
-      if (String(item.asset_type || '') === '人物站位' && refUrls.length > STATION_MAX_REFERENCE_IMAGES) {
-        log.errorw('站位参考图超过上限，已截断', {
-          asset_id: item.id || null, count: refUrls.length, kept: STATION_MAX_REFERENCE_IMAGES,
-        });
-        refUrls = refUrls.slice(0, STATION_MAX_REFERENCE_IMAGES);
-      }
       const job = S.createJob({ project_id: projectId, kind: 'asset_image', status: 'processing', request: item });
       try {
-        let rawPrompt = String(item.asset_type || '') === '人物站位'
-          ? stationPromptWithTemplate(item.image_prompt || item.prompt || item.asset_name || '', item.station_prompt_override)
-          : (item.image_prompt || item.prompt || item.asset_name || '');
-        if (String(item.asset_type || '') === '道具' && !/无人物|不出现任何人物/.test(rawPrompt)) {
-          rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，画面内不出现任何人物、人影、人物剪影、手部特写或人物身体部位，只表现道具本体的结构与细节';
-        }
-        // 2026-12-08：批量入口同样注入时代服饰口径（与单张入口一致）。
-        let eraInfo = { era: 'unknown', negative: '' };
-        if (String(item.asset_type || '') === '人物') {
-          const eraOut = eraSafeCharacterPrompt(projectId, rawPrompt);
-          rawPrompt = eraOut.prompt;
-          eraInfo = eraOut;
-        }
-        const styledOut = styled('asset', projectId, rawPrompt);
-        if (String(item.asset_type || '') === '道具') styledOut.prompt = propSafeStylePrompt(styledOut.prompt);
-        if (eraInfo.negative) {
-          styledOut.negative_prompt = [styledOut.negative_prompt, eraInfo.negative].filter(Boolean).join(', ');
-        }
-        const result = await imageClient.createAndGenerateImage(db, log, {
-          drama_id: 0,
-          prompt: styledOut.prompt,
-          model: pickModel(item, 'image'), size: item.size || '1024x1024',
-          user_negative_prompt: [styledOut.negative_prompt, item.negative_prompt || item.user_negative_prompt ||
-            remoteConfig.getPrompt('image_negative_prompt', remoteConfig.getLogic('image.negative_prompt', ''))]
-            .filter(Boolean).join(', ') || undefined,
-          reference_image_urls: refUrls,
-          files_base_url: storagePaths.filesBaseUrl,
-          storage_local_path: storagePaths.storageLocalPath,
-        });
-        const genId = result?.id || null;
-        S.updateJob(job.id, {
-          status: 'processing',
-          response: { gen_id: genId, asset_id: item.id || null, raw: { id: genId, task_id: result?.task_id } },
-        });
-        if (item.id) {
-          try {
-            S.patchExtractedAsset(item.id, {
-              status: 'generating', task_id: job.id, task_phase: '排队提交',
-              task_message: '任务已提交，正在生成图片', task_error: '',
-            });
-          } catch (_) {}
-        }
+        await submitImageGeneration(item, projectId, job);
         tasks[index] = { id: item.id, task_id: job.id, status: 'processing' };
       } catch (e) {
         S.updateJob(job.id, { status: 'failed', error: e.message });
@@ -2315,9 +2377,11 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 超时兜底：底层单次生图 HTTP 超时 10 分钟且最多重试 3 次，若 15 分钟仍未完成就明确失败，
     // 避免前端无限停在“等待中”。超时后再成功也不会回写资产，用户可重试。
     const startedMs = Date.parse(j.created_at || '') || 0;
-    const elapsedMs = startedMs ? Math.max(0, Date.now() - startedMs) : 0;
+    let elapsedMs = startedMs ? Math.max(0, Date.now() - startedMs) : 0;
     const elapsedSec = Math.round(elapsedMs / 1000);
     const STALE_TASK_MS = 15 * 60 * 1000;
+    // 等待主版的变体不套用单次生图的 15 分钟超时（它在等主版，不是自己在生成）。
+    if (j.status === 'waiting_base' && !done && !failed) elapsedMs = 0;
     if (!done && !failed && elapsedMs > STALE_TASK_MS) {
       failed = true;
       r.status = 'failed';
@@ -2335,6 +2399,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             task_phase: '生成完成', task_message: '图片已生成并保存',
             task_error: '', asset_id: r.assetId,
           });
+          // 主版生成成功 → 异步释放等待它的变体（2026-12-08 第二轮 r1-4）。
+          // waitingVariantsOf 只查 status=waiting_base，释放后即转 processing，天然幂等。
+          const waiting = waitingVariantsOf(assetId);
+          if (waiting.length) {
+            setImmediate(() => { void releaseWaitingVariants(assetId).catch((e) => log.errorw?.('释放等待变体失败', { error: e.message, assetId })); });
+          }
         } else if (failed) {
           // 若资产已有可用图片（例如历史重试中已成功生成），不要标记失败覆盖掉图片
           const existing = S.getExtractedAsset(assetId);
@@ -2346,13 +2416,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               task_message: r.error || '图片服务返回失败',
               task_error: r.error || '图片服务返回失败',
             });
+            // 主版失败 → 等待它的变体标记"主版失败，无法生成"。
+            failWaitingVariants(assetId, r.error || '主版生成失败');
           }
         }
       } catch (_) {}
     }
     // 给出真实阶段与进度，前端不再长期停在固定 30%。
     let phase; let progress; let message;
-    if (done) { phase = 'done'; progress = 100; message = '生成完成'; }
+    if (j.status === 'waiting_base' && !done && !failed) {
+      const baseName = (() => { const b = S.getExtractedAsset(j.response?.waiting_for); return b?.name || ''; })();
+      phase = 'waiting_base'; progress = 5;
+      message = '等待主版「' + baseName + '」生成完成后自动继续';
+    }
+    else if (done) { phase = 'done'; progress = 100; message = '生成完成'; }
     else if (failed) { phase = 'failed'; progress = 0; message = r.error || '生成失败'; }
     else if (r.genStatus === 'pending') { phase = 'queued'; progress = 10; message = '任务已进入队列，等待模型调度'; }
     else { phase = 'processing'; progress = 45; message = '模型正在生成图片（站位图参考图较多，通常 30–120 秒）'; }
