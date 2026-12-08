@@ -1779,6 +1779,39 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       action: { label: '去补充人物 / 场景资产', href: '/asset-gen?projectId=' + encodeURIComponent(projectId || '') },
     };
   }
+  // 变体生图前置校验（2026-12-08 第二轮）：变体必须在主版有图之后才能建/生。
+  // 返回 null 表示允许；否则给出可直接展示的结构化错误。
+  // 同时拦截「基于变体再派生变体」——身份只有主版一个真相源。
+  function variantBaseBlockError(assetId, projectId) {
+    if (!assetId) return null;
+    const asset = S.getExtractedAsset(assetId);
+    if (!asset || asset.variant_type !== 'derivative') return null;
+    // 基于变体再建变体：主版本身就是 derivative，一律拒绝。
+    const base = asset.variant_of ? S.getExtractedAsset(asset.variant_of) : null;
+    if (base && base.variant_type === 'derivative') {
+      return {
+        error: '不能再基于变体创建变体，请改用主版人物',
+        code: 'variant_of_variant_forbidden',
+        action: { label: '查看主版人物', href: '/asset-gen?projectId=' + encodeURIComponent(projectId || '') },
+      };
+    }
+    if (!base) {
+      return {
+        error: '找不到该变体的主版人物，无法生成',
+        code: 'variant_base_missing',
+        action: { label: '返回资产列表', href: '/asset-gen?projectId=' + encodeURIComponent(projectId || '') },
+      };
+    }
+    if (!base.image_url && !base.remote_image_url) {
+      return {
+        error: '主版人物「' + (base.name || '') + '」尚未生成图片，请先生成主版图片，再生成变体',
+        code: 'variant_base_no_image',
+        base_id: base.id,
+        action: { label: '去生成主版图片', href: '/asset-gen?projectId=' + encodeURIComponent(projectId || '') },
+      };
+    }
+    return null;
+  }
   router.get('/extracted-assets/:id', (req, res) => {
     const a = S.getExtractedAsset(req.params.id);
     if (!a) return fail(res, '资产不存在', 404);
@@ -1830,6 +1863,17 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   router.post('/extracted-assets/:id/create-variant', (req, res) => {
     const base = S.getExtractedAsset(req.params.id);
     if (!base) return fail(res, '资产不存在', 404);
+    // 服务端强制「主版有图才能建变体」（2026-12-08 第二轮）：
+    // 不能再基于变体建变体；主版无图时拒绝创建，避免产生孤儿变体。
+    if (base.variant_type === 'derivative') {
+      return fail(res, '不能再基于变体创建变体，请改用主版人物', 409, { code: 'variant_of_variant_forbidden' });
+    }
+    if (base.type === '人物' && !base.image_url && !base.remote_image_url) {
+      return fail(res, '主版人物「' + (base.name || '') + '」尚未生成图片，请先生成主版图片，再建变体', 409, {
+        code: 'variant_base_no_image', base_id: base.id,
+        action: { label: '去生成主版图片', href: '/asset-gen?projectId=' + encodeURIComponent(base.project_id || pid(req) || '') },
+      });
+    }
     // 手动变体不能继承原版已经生成的图片/任务状态，否则新变体卡片会直接显示原版图，
     // 服装自然"没有变化"（2026-12-06 修复）。
     const clean = { ...base };
@@ -2020,6 +2064,11 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       no_image_types: blocked.no_image_types, reference_count: blocked.reference_count,
       action: blocked.action,
     });
+    // 变体生图强制主版有图（2026-12-08 第二轮），绕过前端直接调接口也拦住。
+    const variantBlocked = variantBaseBlockError(b.id, projectId);
+    if (variantBlocked) return fail(res, variantBlocked.error, 409, {
+      code: variantBlocked.code, base_id: variantBlocked.base_id, action: variantBlocked.action,
+    });
     // 站位图参考图服务端兜底：超过 9 张一律截断，防止上游/网关直接拒绝整张请求。
     let refUrls = await ensureVariantBaseRef(b.id, await resolveImageRefUrls(b.ref_urls));
     if (String(b.asset_type || '') === '人物站位' && refUrls.length > STATION_MAX_REFERENCE_IMAGES) {
@@ -2137,6 +2186,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         tasks[index] = {
           id: item.id, task_id: null, status: 'failed', error: blocked.error,
           code: blocked.code, action: blocked.action,
+        };
+        return;
+      }
+      // 变体生图强制主版有图（2026-12-08 第二轮），批量入口同样校验。
+      const variantBlocked = variantBaseBlockError(item.id, projectId);
+      if (variantBlocked) {
+        tasks[index] = {
+          id: item.id, task_id: null, status: 'failed', error: variantBlocked.error,
+          code: variantBlocked.code, action: variantBlocked.action,
         };
         return;
       }

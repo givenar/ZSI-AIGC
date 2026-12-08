@@ -2449,8 +2449,10 @@
         </div>`;
     }
 
-    // "创建变体"按钮只在人物原版或无变体标记的人物上显示
+    // "创建变体"按钮只在人物原版或无变体标记的人物上显示。
+    // 主版无图时禁用创建（服务端也会强制拦截），避免产生孤儿变体（2026-12-08 第二轮）。
     const showCreateVariant = item.type === '人物' && !isDerivative;
+    const variantPrimaryReady = !!(item.image_url || item.remote_image_url);
     const displayImageUrl = item.image_url || item.remote_image_url || '';
     const imageNote = item.image_url ? '已保存至当前项目 ✓' : '远程已生成，本地保存失败';
 
@@ -2506,7 +2508,8 @@
         <div style="display:flex;gap:6px">
           ${item.image_url && item.asset_id ? `<button class="ghost-btn ag-save-to-charlib-btn" data-id="${escHtml(item.id)}" style="padding:6px 0;font-size:12px;flex:1">存入账号库</button>` : ''}
           ${showCreateVariant ? `<button class="ghost-btn ag-create-variant-btn" data-id="${escHtml(item.id)}"
-            style="padding:6px 0;font-size:12px;flex:1;border-color:#c4b5fd;color:#c4b5fd" title="基于此角色创建变体（如西装版、老年版）">+ 变体</button>` : ''}
+            style="padding:6px 0;font-size:12px;flex:1;border-color:#c4b5fd;color:#c4b5fd${variantPrimaryReady ? '' : ';opacity:.5;cursor:not-allowed'}"
+            ${variantPrimaryReady ? '' : 'disabled'} title="${variantPrimaryReady ? '基于此角色创建变体（如西装版、老年版）' : '请先生成主版图片，再创建变体'}">+ 变体</button>` : ''}
           ${item.status === 'generating' && item.task_id ? `<button class="ghost-btn ag-cancel-gen-btn" data-id="${escHtml(item.id)}"
             style="padding:6px 0;font-size:12px;flex:1;border-color:#f87171;color:#f87171" title="只取消当前资产的生成任务，其他任务不受影响">取消生成</button>` : ''}
           <button class="ghost-btn ag-delete-btn" data-id="${escHtml(item.id)}"
@@ -6546,6 +6549,11 @@
   function openCreateVariant(primaryId) {
     const primary = assets.find(a => a.id === primaryId);
     if (!primary) return;
+    // 主版无图不能建变体（与服务端强校验一致，2026-12-08 第二轮）
+    if (!(primary.image_url || primary.remote_image_url)) {
+      showToast('请先生成主版「' + primary.name + '」的图片，再创建变体', 3500);
+      return;
+    }
     const modal = document.getElementById('createVariantModal');
     document.getElementById('cvPrimaryName').textContent = primary.name;
     document.getElementById('cvNameInput').value         = primary.name;
