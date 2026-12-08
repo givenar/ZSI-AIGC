@@ -389,8 +389,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // 人物状态变体：受伤 / 染血 / 衣损 / 换装等。只认括号里带状态词的写法，
   // 避免把「童老夫人（老年）」这类普通描述误判成变体。
   // 湿发仅头发湿，不算独立形象状态，不生成变体（2026-12-08）；衣物湿透仍算。
-  const VARIANT_STATE_LABELS = ['衣衫破损', '衣服破损', '受伤', '负伤', '染血', '血迹', '撕裂', '破损', '湿透', '包扎', '绷带', '换装', '更衣', '素服', '便装', '西装', '礼服', '戎装', '盔甲', '病容', '灰头土脸', '断臂', '瘸腿', '被绑', '捆绑', '孕肚', '沾血', '沾污', '囚服', '丧服', '孝服', '睡袍', '赤脚'];
-  const VARIANT_STATE_RE = /受伤|负伤|染血|血迹|衣衫破损|衣服破损|破损|撕裂|换装|更衣|素服|便装|西装|礼服|戎装|盔甲|湿透|包扎|绷带|病容|灰头土脸|断臂|瘸腿/;
+  const VARIANT_STATE_LABELS = ['衣衫破损', '衣服破损', '受伤', '负伤', '染血', '血迹', '撕裂', '破损', '湿透', '包扎', '绷带', '换装', '更衣', '素服', '便装', '西装', '礼服', '戎装', '盔甲', '病容', '灰头土脸', '断臂', '瘸腿', '被绑', '捆绑', '孕肚', '沾血', '沾污', '囚服', '丧服', '孝服', '睡袍', '赤脚', '病斑褪去', '褪成浅痕', '血迹干涸', '血已干涸'];
+  const VARIANT_STATE_RE = /受伤|负伤|染血|血迹|病斑褪去|褪成浅痕|血迹干涸|血已干涸|病斑消失|衣衫破损|衣服破损|破损|撕裂|换装|更衣|素服|便装|西装|礼服|戎装|盔甲|湿透|包扎|绷带|病容|灰头土脸|断臂|瘸腿/;
   // 括号里写的是服装/外观状态（丝质睡袍、白衬衫、基准日常、宽大的白T恤等）也算变体，
   // 否则模型按提示词输出「林语歆（丝质睡袍）」会被当成独立人物，一个角色裂成多张卡。
   const VARIANT_CLOTHES_RE = /袍|衫|衣|裤|裙|服|装|褂|服|休|常|日常|基底|基准|赤脚|赤上身|睡衣|夹克|外套|背心|文胸|孕肚|隆起|凌乱|汗湿|沾水|沾灰|沾污|干净|散乱|湿透|蒙眼|塞布|状态|白大褂|液体|红痕|结痂|疤痕/;
@@ -2788,6 +2788,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           }
           let name = String(a.name || '').trim();
           if (!name) continue;
+          // 字幕/转场提示不是人物：片名浮现、黑场、淡入淡出等。
+          if (/^(片名浮现|片名|黑场|淡入|淡出|字幕|剧名|标题|片头|片尾|END|THE END|完)$/i.test(name)) continue;
           // 模型常把对白括号里的配音/表演提示当成独立人物，如「萧倦（成年男声，温柔地）」。
           // 这些不是视觉状态变体，归一回主版名，避免一个角色裂成两张卡。
           if (type === '人物') {
@@ -2806,9 +2808,26 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             const parsed = variantNameParts(name);
             let base = explicitBase;
             let label = String(a.variant_label || '').trim();
+            // 变体扁平化：base 若还是「某某（状态）」，继续向上找根原版。
+            // 模型偶尔输出「陆沉（病斑褪去）（血迹）」，不能挂到另一个变体上形成套娃。
+            const toRootBase = (n) => {
+              let cur = String(n || '').trim();
+              for (let i = 0; i < 5; i++) {
+                const p = variantNameParts(cur);
+                if (!p) break;
+                cur = p.base;
+              }
+              return cur;
+            };
             if (!base && parsed) {
-              const hit = baseCandidates.find(n => assetNameKey(n) === assetNameKey(parsed.base));
+              const root = toRootBase(parsed.base);
+              const hit = baseCandidates.find(n => assetNameKey(n) === assetNameKey(root));
               if (hit) { base = hit; label = label || parsed.label; }
+            }
+            if (base) {
+              base = toRootBase(base);
+              const hit = baseCandidates.find(n => assetNameKey(n) === assetNameKey(base));
+              if (hit) base = hit;
             }
             if (base && (label || parsed)) {
               variantInfo = {
