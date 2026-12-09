@@ -10,7 +10,9 @@
     { "name": "女医生", "aliases": ["医生"], "level": "support" },
     { "name": "外卖员", "aliases": [], "level": "support" }
   ],
-  "character_variants": [],
+  "character_variants": [
+    { "base": "陈默", "name": "陈默（旧卫衣）", "states": ["卫衣", "换了一件"] }
+  ],
   "scenes": [
     { "name": "城南旧公寓 楼道 内 夜", "episodes": ["第1集"] },
     { "name": "陈默租屋 内 夜", "episodes": ["第1集", "第2集"] },

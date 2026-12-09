@@ -3425,6 +3425,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     try {
       const script = S.getScript(projectId);
       const source = String(script.content || '').trim();
+    // 全剧对白说话人名单：道具专项有时会把人物当道具吐回来，用这份名单兜底剔除。
+    const speakerKeys = new Set();
+    {
+      const re = /^\**\s*([^：:▲【】（）()*\s]{1,12})(?:[（(][^）)]*[）)])?\s*[：:]\s*(?:\*\*)?\s*["“「『]/gm;
+      let m;
+      while ((m = re.exec(source)) !== null) speakerKeys.add(assetNameKey(m[1]));
+    }
       if (!source) throw new Error('当前项目还没有剧本，请先在剧本页保存剧本');
       // 提取阶段的项目时代硬约束（2026-12-08 第二轮）：提取时模型此前看不到项目时代，
       // 会按中文语料脑补古装/现代。这里从 story_background + 剧本统一推断一次时代，
@@ -3744,6 +3751,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             if (scenePlaceKeys.some((p) => p && (p === assetNameKey(name) || (p.length >= 3 && (p.includes(assetNameKey(name)) || assetNameKey(name).includes(p)) && Math.abs(p.length - assetNameKey(name).length) <= 2)))) continue;
             if (/^(杂役|众人|人群|路人|村民|宾客|侍从|侍卫|士兵|弟子|小贩|伙计|掌柜|老板|客人|顾客|乘客)$/.test(name)) continue;
             if (/(杂役|路人|群演|群众|众人)/.test(name)) continue;
+            // 「神像/雕像」是应愿君的显化载体，不是另一张人物卡；避免与本体重复。
+            if (/^(神像|雕像|石像|泥塑神像|山神像)$/.test(name)) continue;
             if (/(刀|剑|鞘|牌|盏|炉|碗|杯|瓶|罐|盒|匣|符|绳|链|骨|烛|灯|镜|珠|簪|帕|囊|袋|杖|枪|弓|箭|盔|面具|碑|桶|盆|棍|枝|饼|盖|桌)$/.test(name)) continue;
           }
           if (type === '道具') {
@@ -3761,12 +3770,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             // 普通餐具/文具/耗材/穿戴医疗品：不是剧情道具。
             if (/^(碗|碟|盘|勺子|筷子|水杯|杯子|纸巾|资料|旧笔记|笔记|小票|纱布|绷带|早餐|午餐|晚餐|饭菜|投影|白板|投影与白板|电动车|电视|找零|塞子|瓶塞)$/.test(name)) continue;
             if (/纱布|绷带/.test(name)) continue;
+            // 日用品/耗材/环境电器（含「外卖小票」「项目资料」这类带修饰的写法）。
+            if (/小票|资料|矿泉水|蔬菜|水果|台灯|床头灯/.test(name)) continue;
+            if (name === '药') continue;
             if (/柄$/.test(name)) continue;
             const pnk = assetNameKey(name);
             // 道具专项有时把人物、地点也吐出来，一律按已有实体名单剔掉。
             if (personNameKeys.some((p) => p && (p === pnk
               || (Math.min(p.length, pnk.length) >= 2 && Math.abs(p.length - pnk.length) <= 2 && (p.includes(pnk) || pnk.includes(p)))
               || (Math.min(p.length, pnk.length) <= 4 && commonSubstrLen(p, pnk) >= 2)))) continue;
+            if (speakerKeys.has(pnk)) continue;
             if (scenePlaceKeys.some((p) => p && (p === pnk
               || (p.length >= 3 && (p.includes(pnk) || pnk.includes(p)) && Math.abs(p.length - pnk.length) <= 2)))) continue;
             // 地点后缀 / 人物服装，不是道具。
@@ -4196,11 +4209,28 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           const esc = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const re = new RegExp(esc + '[^。！？；\\n]{0,16}?(擦破|划破|鲜血|伤口|流血|血迹|染血|沾血|病斑褪成浅痕|病斑|膝伤|断臂|瘸腿|包扎|绷带)');
           const m = source.match(re);
-          if (!m) continue;
-          const idx = m.index + base.length;
-          const snippet = source.slice(Math.max(0, idx - 24), idx + 70).replace(/\s+/g, ' ').trim();
-          if (/受伤的(眼神|表情|心)/.test(snippet)) continue;
-          const label = canonicalVariantLabel(m[1], snippet);
+          let snippet = '';
+          let label = '';
+          if (m) {
+            const idx = m.index + base.length;
+            snippet = source.slice(Math.max(0, idx - 24), idx + 70).replace(/\s+/g, ' ').trim();
+            if (/受伤的(眼神|表情|心)/.test(snippet)) continue;
+            label = canonicalVariantLabel(m[1], snippet);
+          } else {
+            // 换装：原文明确写「姓名…换了一件…卫衣」时，按换装状态建变体。
+            const clothes = ['卫衣', '西装', '礼服', '素服', '便装', '长袍', '劲装', '盔甲', '囚服', '丧服', '校服', '工装', '风衣', '衬衫'];
+            const clothRe = new RegExp(esc + '[^。！？；\\n]{0,18}?(换上|换下|换了一件|改穿|穿着一件|穿着)');
+            const mc = source.match(clothRe);
+            if (mc) {
+              const tail = source.slice(mc.index, mc.index + mc[0].length + 16);
+              const found = clothes.find((c) => tail.includes(c));
+              if (found) {
+                label = found;
+                snippet = source.slice(Math.max(0, mc.index - 24), mc.index + mc[0].length + 20).replace(/\s+/g, ' ').trim();
+              }
+            }
+          }
+          if (!label) continue;
           const key = `人物|变体|${assetNameKey(base)}|${assetNameKey(label)}`;
           if (entries.some((e) => e.__key === key)) continue;
           entries.push({
