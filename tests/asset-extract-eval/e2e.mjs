@@ -35,5 +35,5 @@ const stats = payload.extraction_stats || {};
 const scenes = (payload.assets || []).filter((a) => a.type === '场景');
 console.log('done state', payload.state, 'stats', JSON.stringify(stats), 'assets', (payload.assets || []).length);
 console.log('scenes', scenes.map((s) => s.name).join(' / '));
-fs.writeFileSync('/opt/northaigc/app/tests/asset-extract-eval/results/e2e.json', JSON.stringify({ username, password, pid, stats, assets: payload.assets, scenes }, null, 2));
+fs.writeFileSync('/opt/northaigc/app/tests/asset-extract-eval/results/e2e.json', JSON.stringify({ username, password, token, pid, stats, assets: payload.assets, scenes }, null, 2));
 console.log('E2E_READY', JSON.stringify({ username, password, pid }));

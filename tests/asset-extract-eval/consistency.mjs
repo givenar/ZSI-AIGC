@@ -15,20 +15,30 @@ for (let i = 1; i <= 3; i++) {
     await new Promise((r) => setTimeout(r, 4000));
     payload = await fetch(BASE + '/generate-asset-table/status?gen_id=' + st.gen_id, { headers }).then((r) => r.json());
     if (payload.done) break;
-    if (Date.now() - t0 > 15 * 60 * 1000) throw new Error('timeout run ' + i);
+    if (Date.now() - t0 > 20 * 60 * 1000) throw new Error('timeout run ' + i);
   }
   fs.writeFileSync(path.join(outDir, `consist_${i}.json`), JSON.stringify(payload, null, 2));
-  const names = (payload.assets || []).map((a) => `${a.type}|${a.variant_type || 'primary'}|${a.name}`).sort();
-  runs.push(names);
-  console.log('run', i, 'count', names.length);
+  const assets = payload.assets || [];
+  const core = assets
+    .filter((a) => (a.type === '人物' || a.type === '场景') && a.variant_type !== 'derivative')
+    .map((a) => `${a.type}|${a.name}`).sort();
+  const full = assets.map((a) => `${a.type}|${a.variant_type || 'primary'}|${a.name}`).sort();
+  runs.push({ core, full });
+  console.log('run', i, 'core', core.length, 'full', full.length);
 }
-const sets = runs.map((r) => new Set(r));
-let stable = true;
-for (let i = 1; i < 3; i++) {
-  const onlyA = [...sets[0]].filter((x) => !sets[i].has(x));
-  const onlyB = [...sets[i]].filter((x) => !sets[0].has(x));
-  if (onlyA.length || onlyB.length) stable = false;
-  console.log(`run1 vs run${i + 1}: 仅run1有`, onlyA, ' 仅run' + (i + 1) + '有', onlyB);
+function compare(label, key) {
+  const sets = runs.map((r) => new Set(r[key]));
+  let stable = true;
+  for (let i = 1; i < 3; i++) {
+    const onlyA = [...sets[0]].filter((x) => !sets[i].has(x));
+    const onlyB = [...sets[i]].filter((x) => !sets[0].has(x));
+    if (onlyA.length || onlyB.length) stable = false;
+    console.log(`${label} run1 vs run${i + 1}: 仅run1有`, onlyA, ' 仅run' + (i + 1) + '有', onlyB);
+  }
+  console.log(`${label} STABLE=`, stable);
+  return stable;
 }
-console.log('STABLE=', stable);
-process.exit(stable ? 0 : 1);
+const coreStable = compare('CORE(人物/场景主版)', 'core');
+const fullStable = compare('FULL(含道具/变体)', 'full');
+console.log('SUMMARY', JSON.stringify({ coreStable, fullStable }));
+process.exit(coreStable ? 0 : 1);

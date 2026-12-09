@@ -579,8 +579,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // 不归一的话同一道具在不同集会各建一条变体（环首刀（折断）+ 环首刀（断裂））。
   function canonicalPropStateLabel(raw) {
     const t = String(raw || '').trim();
-    if (/折断|断裂|碎裂|断成/.test(t)) return '折断';
+    if (/折断|断裂|碎裂|断成|砸断|斩断|打断|击断/.test(t)) return '折断';
     if (/破损|损坏|裂口/.test(t)) return '破损';
+    if (/破碎|砸碎|击碎|劈碎|摔碎|打碎|撞碎/.test(t)) return '破碎';
+    if (/裂开|开裂/.test(t)) return '裂开';
     return t;
   }
 
@@ -3751,8 +3753,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             if (scenePlaceKeys.some((p) => p && (p === assetNameKey(name) || (p.length >= 3 && (p.includes(assetNameKey(name)) || assetNameKey(name).includes(p)) && Math.abs(p.length - assetNameKey(name).length) <= 2)))) continue;
             if (/^(杂役|众人|人群|路人|村民|宾客|侍从|侍卫|士兵|弟子|小贩|伙计|掌柜|老板|客人|顾客|乘客)$/.test(name)) continue;
             if (/(杂役|路人|群演|群众|众人)/.test(name)) continue;
-            // 「神像/雕像」是应愿君的显化载体，不是另一张人物卡；避免与本体重复。
-            if (/^(神像|雕像|石像|泥塑神像|山神像)$/.test(name)) continue;
+            // 「神像（应愿君·泥胎破损）」是应愿君的显化载体：取括号里的真实姓名归主版；
+            // 纯「神像/雕像」「神像（膝伤）」没有真实姓名，直接剔除，避免重复建卡。
+            const deity = /^(?:神像|雕像|石像|泥塑神像|山神像)(?:[（(]([^（）()]+)[）)])?$/.exec(name);
+            if (deity) {
+              const real = String(deity[1] || '').split(/[·・]/)[0].replace(/^(?:泥胎|泥身|金身|石身)/, '').trim();
+              if (real && real.length >= 2 && real.length <= 6 && !/膝伤|擦破|伤口|鲜血|病斑|破损|断裂|残躯/.test(real)
+                && !/^(神像|雕像|石像)$/.test(real)) {
+                name = real;
+              } else continue;
+            }
             if (/(刀|剑|鞘|牌|盏|炉|碗|杯|瓶|罐|盒|匣|符|绳|链|骨|烛|灯|镜|珠|簪|帕|囊|袋|杖|枪|弓|箭|盔|面具|碑|桶|盆|棍|枝|饼|盖|桌)$/.test(name)) continue;
           }
           if (type === '道具') {
@@ -4249,16 +4259,40 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           const base = String(b.name || '').trim();
           if (!base) continue;
           if (entries.some((e) => e.type === '道具' && e.variant_type === 'derivative' && assetNameKey(e.variant_of_name) === assetNameKey(base))) continue;
-          const esc = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const re = new RegExp(esc + '([^。！？；\\n]{0,12}?)(折断|断裂|碎裂|裂开|断成两截|破碎|砸碎)');
-          const m = source.match(re);
-          if (!m) continue;
-          // 「长剑刺入锁灵钉，锁灵钉断裂」这类中间夹着另一个物件/兵器的，不能算到前一个道具头上。
-          if (/(刀|剑|鞘|牌|盏|炉|碗|瓶|罐|符|钉|石|丹|袋|碑|片|骨|烛|灯|镜|珠)/.test(m[1])) continue;
-          const label = canonicalPropStateLabel(m[1]);
+          const escOf = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const BREAK = '折断|砸断|断裂|碎裂|裂开|断成两截|破碎|砸碎|击碎|劈碎|斩断|摔碎|打碎|撞碎';
+          const suffixRe = (nm) => new RegExp(escOf(nm) + `([^。！？；\\n]{0,12}?)(${BREAK})`);
+          const prefixRe = (nm) => new RegExp(`(${BREAK})([^。！？；\\n]{0,8}?)${escOf(nm)}`);
+          let hit = null;
+          const badGap = (g) => /(刀|剑|鞘|牌|盏|炉|碗|瓶|罐|符|钉|石|丹|袋|碑|片|骨|烛|灯|镜|珠)/.test(g)
+            || /[，,、；;：:]/.test(g)
+            || /连续|接着|然后|再次|猛地|立刻|直接|用力|又/.test(g);
+          const tryHit = (h) => {
+            if (!h || badGap(h.gap)) return null;
+            const l = canonicalPropStateLabel(h.state + h.gap);
+            if (!l || /[，,、；;：:]/.test(l)) return null;
+            return { ...h, label: l };
+          };
+          const sm = source.match(suffixRe(base));
+          hit = tryHit(sm ? { gap: sm[1], state: sm[2], index: sm.index, nameLen: base.length } : null);
+          if (!hit) {
+            // 「暗红香骨…香骨断裂」：主版名带颜色/材质修饰时，用去修饰的核心名再找一次状态句。
+            const bare = base.replace(/^(?:漆黑|雪亮|暗红|暗黑|黑色|白色|红色|青色|赤红|乌黑|银白|金黄|半透明|旧的|旧|残|断|破|小|大|半|一|两|几|那|这|褪色|粗布|青铜|铁|木|石|陶|瓷)/, '').trim();
+            if (bare && bare !== base && bare.length >= 2) {
+              const sm2 = source.match(suffixRe(bare));
+              hit = tryHit(sm2 ? { gap: sm2[1], state: sm2[2], index: sm2.index, nameLen: bare.length } : null);
+            }
+          }
+          if (!hit) {
+            // 动词在前的写法：「砸碎接香盏」「砸断下方脆裂的引香石槽」。
+            const pm = source.match(prefixRe(base));
+            hit = tryHit(pm ? { gap: pm[2], state: pm[1], index: pm.index, nameLen: 0 } : null);
+          }
+          if (!hit) continue;
+          const label = hit.label;
           const key = `道具|变体|${assetNameKey(base)}|${assetNameKey(label)}`;
           if (entries.some((e) => e.__key === key)) continue;
-          const idx = m.index + base.length;
+          const idx = hit.index + hit.nameLen;
           const snippet = source.slice(Math.max(0, idx - 24), idx + 60).replace(/\s+/g, ' ').trim();
           entries.push({
             type: '道具', name: `${base}（${label}）`, description: snippet,
