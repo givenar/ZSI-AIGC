@@ -1,0 +1,54 @@
+{
+  "name": "无术 (3 集，上一轮测试项目)",
+  "source": "project_3164267bb3f7d0ffa5a4",
+  "characters": [
+    { "name": "林舟", "aliases": [], "level": "main" },
+    { "name": "苏清瑶", "aliases": ["师姐"], "level": "main" },
+    { "name": "清玄", "aliases": ["前辈", "长老"], "level": "main" },
+    { "name": "凌朔", "aliases": [], "level": "main" },
+    { "name": "沈昭", "aliases": [], "level": "main" },
+    { "name": "庞阔", "aliases": [], "level": "main" },
+    { "name": "孟怀山", "aliases": [], "level": "main" },
+    { "name": "执事", "aliases": ["中年执事"], "level": "support" },
+    { "name": "追兵甲", "aliases": ["追兵"], "level": "support" },
+    { "name": "黑衣男子", "aliases": ["黑衣人"], "level": "support" },
+    { "name": "山门弟子", "aliases": [], "level": "support" },
+    { "name": "外门弟子", "aliases": [], "level": "support" },
+    { "name": "通报弟子", "aliases": [], "level": "support" }
+  ],
+  "character_variants": [
+    { "base": "清玄", "name": "清玄（染血）", "states": ["肩伤", "伤口", "流血", "薄霜", "染血", "血迹"] },
+    { "base": "林舟", "name": "林舟（伤口）", "states": ["伤口", "擦伤", "青紫"] }
+  ],
+  "scenes": [
+    { "name": "后山旧污池 外 夜", "episodes": ["第1集"] },
+    { "name": "荒野古道 外 日", "episodes": ["第1集"] },
+    { "name": "古道岩缝 内 夜", "episodes": ["第1集"] },
+    { "name": "古道岩缝 外 夜", "episodes": ["第1集", "第2集"] },
+    { "name": "废弃猎棚 内 日", "episodes": ["第2集"] },
+    { "name": "废弃猎棚 外 日", "episodes": ["第2集"] },
+    { "name": "荒野山脊 外 日", "episodes": ["第2集"] },
+    { "name": "青云宗山门 外 日", "episodes": ["第2集", "第3集"] },
+    { "name": "青云山门 外 日", "episodes": ["第3集"] },
+    { "name": "演武台 外 日", "episodes": ["第3集"] },
+    { "name": "后山石径 外 日", "episodes": ["第3集"] },
+    { "name": "长老长廊 外 日", "episodes": ["第3集"] }
+  ],
+  "props": [
+    { "name": "瓷瓶", "aliases": ["白底蓝纹瓷瓶", "金纹瓷瓶"], "level": "main" },
+    { "name": "丹药", "aliases": [], "level": "main" },
+    { "name": "锁灵钉", "aliases": [], "level": "main" },
+    { "name": "符纸", "aliases": ["黄色符纸"], "level": "main" },
+    { "name": "灵石", "aliases": ["三块灵石"], "level": "support" },
+    { "name": "干粮袋", "aliases": [], "level": "support" },
+    { "name": "玉碑", "aliases": ["半透明玉碑"], "level": "main" },
+    { "name": "黑漆木片", "aliases": ["木片"], "level": "main" },
+    { "name": "长剑", "aliases": ["飞剑"], "level": "main" },
+    { "name": "剑鞘", "aliases": [], "level": "support" }
+  ],
+  "prop_variants": [
+    { "base": "锁灵钉", "name": "锁灵钉（折断）", "states": ["折断", "断裂"] }
+  ],
+  "allow_extra_props": ["硬饼", "干饼", "木棍", "茶盏", "铜牌", "钢刀", "枯树枝", "破旧包袱", "飞剑"],
+  "notes": "重点验证多集覆盖：第 2 集【场景一：…】中文序号、第 3 集全部场景必须出现。"
+}

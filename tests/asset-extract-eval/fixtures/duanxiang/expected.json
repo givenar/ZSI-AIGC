@@ -1,0 +1,43 @@
+{
+  "name": "断香 (V3.3 原始剧本)",
+  "source": "project_3c299e65dd980dbf8510",
+  "characters": [
+    { "name": "妇人", "aliases": [], "level": "main" },
+    { "name": "幼童", "aliases": ["孩子"], "level": "main" },
+    { "name": "应愿君", "aliases": ["山神", "神像"], "level": "main" },
+    { "name": "陆沉", "aliases": [], "level": "main" },
+    { "name": "阿禾", "aliases": [], "level": "main" }
+  ],
+  "character_variants": [
+    { "base": "陆沉", "name": "陆沉（划破）", "states": ["擦破", "划破", "鲜血", "流血", "病斑", "血"] },
+    { "base": "阿禾", "name": "阿禾（病斑褪成浅痕）", "states": ["褪成浅痕", "病斑"] }
+  ],
+  "scenes": [
+    { "name": "山神庙檐下 外 夜", "episodes": ["第1集"] },
+    { "name": "山神庙 内 夜", "episodes": ["第1集"] },
+    { "name": "山神庙 内 黎明", "episodes": ["第1集"] },
+    { "name": "落灯村村口 外 黎明前", "episodes": ["第1集"] },
+    { "name": "山神庙 内 黎明前", "episodes": ["第1集"] },
+    { "name": "山神庙门外 外 黎明", "episodes": ["第1集"] }
+  ],
+  "props": [
+    { "name": "环首刀", "aliases": ["旧环首刀", "残刀", "断刀"], "level": "main" },
+    { "name": "祈愿牌", "aliases": ["木牌", "断牌"], "level": "main" },
+    { "name": "接香盏", "aliases": ["香盏"], "level": "main" },
+    { "name": "引香石槽", "aliases": ["石槽"], "level": "main" },
+    { "name": "铜烛台", "aliases": ["烛台"], "level": "main" },
+    { "name": "药叶", "aliases": [], "level": "main" },
+    { "name": "药碗", "aliases": [], "level": "support" },
+    { "name": "红绳结", "aliases": ["红绳", "绳结"], "level": "main" },
+    { "name": "本命香骨", "aliases": ["香骨"], "level": "main" },
+    { "name": "刀鞘", "aliases": ["残破刀鞘"], "level": "main" }
+  ],
+  "prop_variants": [
+    { "base": "环首刀", "name": "环首刀（折断）", "states": ["折断", "断裂"] },
+    { "base": "祈愿牌", "name": "祈愿牌（折断）", "states": ["折断"] },
+    { "base": "接香盏", "name": "接香盏（裂开）", "states": ["裂开", "碎裂"] },
+    { "base": "引香石槽", "name": "引香石槽（断裂）", "states": ["断裂", "断成两截"] }
+  ],
+  "allow_extra_props": [],
+  "notes": "对标：场景 5，本剧本按真实细标题拆出 7 个地点/时段；多出的细粒度场景记为合理差异。"
+}

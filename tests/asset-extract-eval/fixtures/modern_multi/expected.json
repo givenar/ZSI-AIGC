@@ -1,0 +1,40 @@
+{
+  "name": "现代多集自写剧本《雨夜归人》",
+  "source": "self-written",
+  "characters": [
+    { "name": "陈默", "aliases": [], "level": "main" },
+    { "name": "林薇", "aliases": [], "level": "main" },
+    { "name": "王阿姨", "aliases": ["房东"], "level": "main" },
+    { "name": "周主管", "aliases": ["主管"], "level": "main" },
+    { "name": "小刘", "aliases": ["刘"], "level": "support" },
+    { "name": "女医生", "aliases": ["医生"], "level": "support" },
+    { "name": "外卖员", "aliases": [], "level": "support" }
+  ],
+  "character_variants": [],
+  "scenes": [
+    { "name": "城南旧公寓 楼道 内 夜", "episodes": ["第1集"] },
+    { "name": "陈默租屋 内 夜", "episodes": ["第1集", "第2集"] },
+    { "name": "楼下雨棚 外 夜", "episodes": ["第1集"] },
+    { "name": "便利店 内 夜", "episodes": ["第1集"] },
+    { "name": "社区医院 内 日", "episodes": ["第2集"] },
+    { "name": "医院走廊 内 日", "episodes": ["第2集"] },
+    { "name": "老小区花园 外 黄昏", "episodes": ["第2集"] },
+    { "name": "陈默租屋 内 日", "episodes": ["第3集"] },
+    { "name": "公司会议室 内 日", "episodes": ["第3集"] },
+    { "name": "天台 外 夜", "episodes": ["第3集"] },
+    { "name": "老小区花园 外 夜", "episodes": ["第3集"] }
+  ],
+  "props": [
+    { "name": "旧钥匙", "aliases": ["红绳钥匙", "钥匙"], "level": "main" },
+    { "name": "黑色行李箱", "aliases": ["行李箱"], "level": "main" },
+    { "name": "诊断单", "aliases": ["医院诊断单"], "level": "main" },
+    { "name": "保温桶", "aliases": [], "level": "main" },
+    { "name": "碎屏手机", "aliases": ["手机"], "level": "main" },
+    { "name": "黑伞", "aliases": ["雨伞"], "level": "support" },
+    { "name": "处方单", "aliases": [], "level": "support" },
+    { "name": "工牌", "aliases": [], "level": "support" }
+  ],
+  "prop_variants": [],
+  "allow_extra_props": ["蒲扇", "塑料凳", "矿泉水", "马克笔", "纸箱", "化验单"],
+  "notes": "自建现代评测集：3 集、11 个场景、7 个有台词人物、9 个剧情道具、2 处明显造型/状态变化。"
+}
