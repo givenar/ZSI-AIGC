@@ -3403,7 +3403,19 @@
     if (assetTablePreviewTaskId) assetStorageSet(GEN_TASK_KEYS.generateAssetTable, JSON.stringify({ gen_id: assetTablePreviewTaskId }));
     const suffix = reconnected ? '（离开页面期间已完成）' : '';
     const partial = payload.requires_review || report.status !== 'complete';
-    document.getElementById('generateAssetTableStatus').textContent = `已返回 ${generatedAssets.length} 条资产${partial ? '，覆盖核对尚未完成，请查看缺失清单' : '，请确认导入'}`;
+    // 预览页必须让用户看到「提了多少、哪类为 0、疑似漏了多少」，不能只给一个总数。
+    const stats = payload.extraction_stats || {};
+    const statParts = [];
+    if (stats['人物'] != null) statParts.push(`人物 ${stats['人物']}`);
+    if (stats['场景'] != null) statParts.push(`场景 ${stats['场景']}`);
+    if (stats['道具'] != null) {
+      statParts.push(payload.prop_status === 'extract_failed'
+        ? '道具 0（提取失败，可重试）'
+        : (Number(stats['道具']) === 0 ? '道具 0（剧本未出现道具）' : `道具 ${stats['道具']}`));
+    }
+    const missingCount = Array.isArray(report.unresolved) ? report.unresolved.length : 0;
+    const statText = statParts.length ? `：${statParts.join('、')}` : '';
+    document.getElementById('generateAssetTableStatus').textContent = `已返回 ${generatedAssets.length} 条资产${statText}${partial ? `，疑似漏提 ${missingCount} 项，请查看缺失清单` : '，请确认导入'}`;
     showToast(`提取结果已返回${suffix}：${generatedAssets.length} 条${partial ? '，尚未完整' : '，请审查后确认导入'}`, 4000);
   }
 
