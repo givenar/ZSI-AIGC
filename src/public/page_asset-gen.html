@@ -3,7 +3,6 @@
 <html lang="zh-CN">
 
 <head>
-<script src="/workflow/theme-boot.js?v=20261205-noflash"></script>
 
 <script id="dreamman-theme-before-paint">(function(){var t;try{t=new URLSearchParams(location.search).get('appearance')||localStorage.getItem('na-theme-mode')||localStorage.getItem('dreamman-ink-theme')||'dark';}catch(e){}t=t==='light'?'light':'dark';document.documentElement.dataset.appTheme=t;document.documentElement.dataset.inkTheme=t;document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;})();</script>
 
@@ -49,7 +48,7 @@
   <link rel="stylesheet" href="/workflow/stitch-direction-1.css?v=20261207-navfix">
   <link rel="stylesheet" href="/assets/brand/brand-icon.css?v=20260903-icon1">
   <script src="/auth-shell.js?v=20261202-credit1" defer></script>
-  <script src="/workflow/bridge.js?v=20261206-autoproject"></script>
+  <script src="/workflow/bridge.js?v=20261207-navfix"></script>
 <style id="mm-no-autoedit">#canvasAutoEdit,#canvasAutoEditProjects,.canvas-tool[aria-label*="自动剪辑"],a[href^="/auto-edit-projects"]{display:none!important}</style></head>
 
 <body class="mm-forest" data-forest-page="asset-gen" data-workflow-page="asset-gen">
@@ -340,8 +339,8 @@
       <input id="assetEditGender" type="text" list="assetGenderOptions" placeholder="如：男 / 女 / 信息未知" style="padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
       <datalist id="assetGenderOptions"><option value="男"></option><option value="女"></option><option value="信息未知"></option></datalist>
       <label class="hint">大概年龄</label>
-      <input id="assetEditAge" type="text" list="assetAgeOptions" placeholder="如：青年（儿童/少年/青年/中年/老年）" style="padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
-      <datalist id="assetAgeOptions"><option value="儿童"></option><option value="少年"></option><option value="青年"></option><option value="中年"></option><option value="老年"></option></datalist>
+      <input id="assetEditAge" type="text" list="assetAgeOptions" placeholder="如：青年 / 中年 / 信息未知" style="padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+      <datalist id="assetAgeOptions"><option value="幼年"></option><option value="少年"></option><option value="青年"></option><option value="中年"></option><option value="老年"></option><option value="信息未知"></option></datalist>
     </div>
     <div>
       <div class="hint" style="margin-bottom:6px">描述</div>
@@ -588,8 +587,8 @@
         style="padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:13px">
     </div>
     <div style="display:flex;flex-direction:column;gap:6px">
-      <label style="font-size:13px;color:var(--muted)">服装/外观差异（留空则按原版服装自动生成对比提示词）</label>
-      <textarea id="cvPromptInput" rows="3" placeholder="描述本状态与原版的服装差异"
+      <label style="font-size:13px;color:var(--muted)">生图提示词（留空则自动从括号内容提取）</label>
+      <textarea id="cvPromptInput" rows="3" placeholder="可选，描述变体外观差异"
         style="padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:13px;resize:vertical"></textarea>
     </div>
     <div>
@@ -1532,30 +1531,15 @@
   const PREVIOUS_DEFAULT_PROP_PROMPT  = `道具/物品参考图，纯色空白背景，写实质感，突出材质与细节纹理，生成三视图：左侧为正面图（完整展示道具全貌），中间为45度侧视图（展现立体轮廓与厚度），右侧为局部细节特写（放大展示关键纹理、文字、磨损痕迹等标志性特征）。三视图必须保持完全一致的材质、颜色、尺寸比例和光影风格，严禁在画面中生成任何多余的文字、编号或标注。`;
   const DEFAULT_PROP_PROMPT  = `道具/物品参考图，纯色空白背景，写实质感，突出材质与细节纹理，生成三视图：左侧为正面图（完整展示道具全貌），中间为45度侧视图（展现立体轮廓与厚度），右侧为局部细节特写（放大展示关键纹理、文字、磨损痕迹等标志性特征）。三视图必须保持完全一致的材质、颜色、尺寸比例和光影风格，严禁在画面中生成任何多余的文字、编号或标注。`;
 
-  // 统一画风：跟随当前项目创作设定里的「画面风格」（仿真人 / 3D动漫 / 2D动漫 …）。
-  // 由服务端 /api/project-asset-style 按项目返回，四种资产类型共用，避免逐张随机出图。
-  // 已保存过自定义配置的项目不会被覆盖；用户仍可在「生图提示词配置」里手动改。
-  // 2026-12-06 修复：此前写死 3D国风动漫 + 硬编码 CG 段落，导致选了仿真人仍出 3D 图。
-  const LEGACY_STYLE_PROMPTS = ['', '3d国风动漫风格', '3d国风', '3d国漫', '3d国漫动漫风格'];
-  let projectAssetStyle = { style_key: '', style_name: '', asset_style_zh: '' };
+  // 默认统一画风：3D 国风动漫。四种资产类型共用同一风格前缀，避免逐张随机出图导致
+  // 人物/场景/道具风格互不相同。用户可在「生图提示词配置」里改成自己的风格。
+  const DEFAULT_STYLE_PROMPT = '3D国风动漫风格';
   let promptConfig = {};
-  function effectiveDefaultStyle(cfgType) {
-    const saved = String((cfgType && cfgType.style_prompt) || '').trim();
-    // 空值或旧版写死的 3D 默认 → 用项目风格；用户自定义的其他值原样保留。
-    if (!saved || LEGACY_STYLE_PROMPTS.includes(saved.toLowerCase())) {
-      return String(projectAssetStyle.asset_style_zh || '').trim();
-    }
-    return saved;
-  }
   function applyPromptConfigDefaults(cfg) {
-    const s = String(projectAssetStyle.asset_style_zh || '').trim();
-    cfg['人物'] = { style_prompt: s, default_prompt: DEFAULT_CHAR_PROMPT, ...(cfg['人物'] || {}) };
-    cfg['场景'] = { style_prompt: s, default_prompt: DEFAULT_SCENE_PROMPT, ...(cfg['场景'] || {}) };
-    cfg['人物站位'] = { style_prompt: s, default_prompt: DEFAULT_POS_PROMPT, ...(cfg['人物站位'] || {}) };
-    cfg['道具'] = { style_prompt: s, default_prompt: DEFAULT_PROP_PROMPT, ...(cfg['道具'] || {}) };
-    for (const t of ['人物', '场景', '人物站位', '道具']) {
-      cfg[t].style_prompt = effectiveDefaultStyle(cfg[t]);
-    }
+    cfg['人物'] = { style_prompt: DEFAULT_STYLE_PROMPT, default_prompt: DEFAULT_CHAR_PROMPT, ...(cfg['人物'] || {}) };
+    cfg['场景'] = { style_prompt: DEFAULT_STYLE_PROMPT, default_prompt: DEFAULT_SCENE_PROMPT, ...(cfg['场景'] || {}) };
+    cfg['人物站位'] = { style_prompt: DEFAULT_STYLE_PROMPT, default_prompt: DEFAULT_POS_PROMPT, ...(cfg['人物站位'] || {}) };
+    cfg['道具'] = { style_prompt: DEFAULT_STYLE_PROMPT, default_prompt: DEFAULT_PROP_PROMPT, ...(cfg['道具'] || {}) };
     if (cfg['人物'].default_prompt === PREVIOUS_DEFAULT_CHAR_PROMPT) cfg['人物'].default_prompt = DEFAULT_CHAR_PROMPT;
     if ([PREVIOUS_DEFAULT_SCENE_PROMPT, PREVIOUS_DEFAULT_SCENE_PROMPT.replace('3x3 布局（九格）', '2×2布局（4宫格）')].includes(cfg['场景'].default_prompt)) cfg['场景'].default_prompt = DEFAULT_SCENE_PROMPT;
     if (cfg['道具'].default_prompt === PREVIOUS_DEFAULT_PROP_PROMPT) cfg['道具'].default_prompt = DEFAULT_PROP_PROMPT;
@@ -1564,18 +1548,6 @@
   // renderGrid() 会用 composePrompt() 算只读展示文本，必须等这份配置真正从后端取到
   // 之后再渲染，不然会闪一下默认提示词又被换掉——所以启动时用 Promise.all 等它。
   async function loadPromptConfig() {
-    // 先取项目风格（服务端按创作设定解析），再套默认配置——已保存的自定义值优先。
-    try {
-      const sr = await fetch('/api/project-asset-style', { cache: 'no-store' });
-      if (sr.ok) {
-        const sd = await sr.json();
-        if (sd && sd.ok) projectAssetStyle = {
-          style_key: String(sd.style_key || ''),
-          style_name: String(sd.style_name || ''),
-          asset_style_zh: String(sd.asset_style_zh || ''),
-        };
-      }
-    } catch (_) { /* 风格接口不可用时不阻塞，走已保存配置 */ }
     try {
       const r = await fetch('/api/project-prompt-config');
       promptConfig = applyPromptConfigDefaults(r.ok ? (await r.json() || {}) : {});
@@ -1589,74 +1561,19 @@
     }).catch(() => {});
   }
 
-  // 从原版人物提示词里抽出服装字段。变体生图必须显式写出「原版穿什么 → 本状态改什么」，
-  // 否则参考图是原版时，模型会照着原版原样出图，看起来就是"变体有了但服装没变"。
-  function extractWardrobeText(text) {
-    const s = String(text || '');
-    const fields = ['上身衣物', '下身衣物', '外套', '鞋', '随身配饰', '身体标记'];
-    const stop = '上身|下身|外套|鞋|随身配饰|身体标记|发型|脸型|肤色|眉骨|鼻子|身高|年龄段|性别';
-    const out = [];
-    for (const f of fields) {
-      const m = new RegExp(f + '(?:[：:]|为|是)\\s*([^；;。]+?)(?=(?:' + stop + ')|[；;。]|$)').exec(s);
-      if (!m) continue;
-      const v = m[1].trim()
-        .replace(/[，,]\s*$/, '')
-        .replace(/[，,].*(?:未描述|信息未知)\s*$/, '')
-        .trim();
-      if (!v || /^(?:剧本未描述|信息未知|未描述|无|无明显身体标记)/.test(v)) continue;
-      out.push(f.replace('衣物', '') + '：' + v);
-    }
-    if (!out.length) {
-      const loose = /(?:身穿|上身穿|穿着|身着)([^；;。，]+)/.exec(s);
-      if (loose && !/剧本未描述/.test(loose[1])) out.push('上身：' + loose[1].trim());
-    }
-    return out.join('；');
-  }
-
   function assetRenderStyle(style, item, semantic) {
-    // 2026-12-06 修复：删掉写死的「中国3D动画电影角色设定：风格化CG建模…」段落。
-    // 风格现在完全来自项目创作设定（服务端 asset_style_zh），仿真人项目不会再被塞 3D 词。
-    let out = String(style || '').trim();
-    // 2026-12-08：道具资产只画物件本体。项目风格里的人物定妆/皮肤/发丝/体态词
-    // 对道具不适用（用户反馈「道具提示词为什么在描述人物特征」），只替换道具场景。
-    if (item && item.type === '道具' && out) {
-      out = out
-        .replace(/真人电影级角色定妆照/g, '真人电影级道具产品摄影')
-        .replace(/中国3D动画电影角色设定/g, '3D动画电影道具设定')
-        .replace(/日系动画角色设定质感/g, '日系动画道具设定质感')
-        .replace(/角色设定/g, '道具设定')
-        .replace(/真实皮肤纹理与毛孔/g, '真实材质纹理与细节')
-        .replace(/自然发丝与布料质感/g, '自然材质与布料质感')
-        .replace(/清晰简练的五官轮廓/g, '清晰简练的轮廓结构')
-        .replace(/五官轮廓/g, '轮廓与结构')
-        .replace(/自然体态比例/g, '真实结构比例')
-        .replace(/[，,]\s*[，,]/g, '，')
-        .replace(/^[，,]\s*/, '')
-        .trim();
-    }
-    return out;
-  }
-
-  // 与后端 variantHeadLock 同规则：只认剧本明确写出的发型/头饰变化，脸型五官永不放行。
-  function variantHeadLockForUi(state, detail) {
-    const text = `${state || ''} ${detail || ''}`;
-    const re = /(?:发型|发色|发丝|头发|发髻|头饰|簪子|发钗|首饰|帽子|头冠|玉冠)[^，。；;]{0,24}/g;
-    const hits = [];
-    let m;
-    while ((m = re.exec(text)) !== null) {
-      const s = m[0].trim();
-      if (!s || /剧本未描述|信息未知|未描述|与原版一致|保持原版|按原版/.test(s)) continue;
-      if (!/(湿|乱|散|披|变|改|摘|取|拆|散开|凌乱|松开|染|增添|新增|换成|变为)/.test(s)) continue;
-      hits.push(s);
-    }
-    return [...new Set(hits)].join('；');
+    const value = String(style || '').trim();
+    // Expand only the short Guoman preset; preserve deliberately customized styles.
+    const shortName = value.replace(/[\s，,。.!！；;、·-]/g, '').toLowerCase();
+    if (item.type !== '人物' || semantic?.nonHuman || item.variant_type === 'derivative' || !['3d国风', '3d国漫', '3d国风动漫风格', '3d国漫动漫风格'].includes(shortName)) return value;
+    return value + '\n中国3D动画电影角色设定：风格化CG建模，清晰简练的五官轮廓，动画材质与柔和棚光，皱纹以简洁雕刻形体表现，保持描述中的年龄、脸型和正常身体比例。纯白无景背景。';
   }
 
   function composeNativeAssetPrompt(item) {
     // 站位环节产出的提示词（新流程整集一份挂在每条站位资产上；旧流程每张宫格大图
-    // 一份）自带渲染/一致性开头，再往外套一层站位风格词+默认词只会互相打架，所以
-    // 原样使用（开头的「文件N是…」参考图对照行仍由 updatePositioningPrompt 按实际
-    // 选中的参考图现拼）。
+    // 一份）自带 6 段式画面/机位/轴线/光线/尺度/参考图/限制，再往外套一层站位风格词
+    // +默认词只会互相打架，所以原样使用。对齐梦漫：提示词就是描述本身，不拼
+    // 「文件N是…」对照行，参考图靠结构化字段按序绑定。
     if (item.prompt_selfcontained) return (item.image_prompt || item.description || '').trim();
     if (item.type === '人物' || item.type === '场景' || item.type === '道具') {
       const cfg   = promptConfig[item.type] || {};
@@ -1664,42 +1581,6 @@
       // 统一画风：内置的 3d国风 预设展开成稳定、可复现的中文风格描述，
       // 保证人物/场景/道具用同一套风格，不会被模型逐张随机发挥。
       const style = assetRenderStyle(cfg.style_prompt, item);
-      // 人物状态变体：参考图就是原版，必须明确告诉模型服装要改，且改成了什么。
-      // 旧数据只有剧情摘要式 description，直接拼进去模型会照抄参考图的原版服装。
-      if (item.type === '人物' && item.variant_type === 'derivative') {
-        const base = assets.find(a => a.id === item.variant_of);
-        const wardrobe = extractWardrobeText(base?.image_prompt || base?.description || '');
-        const state = String(item.state_description || item.description || '').trim().replace(/[。.;；]+$/, '');
-        let detail = String(item.image_prompt || '').trim();
-        // 旧提示词整段剥掉，避免嵌套
-        detail = detail.replace(/^【人物变体[\s\S]*$/, '');
-        detail = detail
-          .replace(/^以原版人物[^。]*。\s*/, '')
-          .replace(/^以原版人物为基础[^。]*。\s*/, '')
-          // 历史变体提示词里的冲突句会让模型重画头部，拼装时直接丢弃。
-          .replace(/禁止照着原版形象原样出图[；;。.]?/g, '')
-          .replace(/必须画出与原版服装的明确差异[，,；;。.]?/g, '')
-          .replace(/[^。；;\n]{0,40}(?:该外观|此外观|本外观)[^。；;\n]{0,60}/g, '')
-          .replace(/[^。；;\n]{0,40}(?:画面中|镜头中|出现在|出镜)[^。；;\n]{0,60}/g, '')
-          .replace(/[^。；;\n]{0,30}?(?:年龄段|年龄信息未知|年龄)[^。；;\n]{0,30}/g, '')
-          .trim();
-        if (detail && detail === state) detail = '';
-        const headLock = variantHeadLockForUi(state, detail);
-        // 原版是用 cfg.default_prompt 生成的，变体排版必须照搬原版，所以这里保留原样，不再剥离三视图/面部特写描述。
-        const basePrompt = String(cfg.default_prompt || '');
-        return [
-          `【人物变体·基于原版原图修改】参考图就是原版「${base?.name || '原版人物'}」的原图，以这张原图为底直接修改，人物长相以参考图为准，不得重新生成另一个人。`,
-          '【版式与原版完全一致】参考图是什么排版，变体就必须是什么排版：原版若是全身三视图加左侧面部特写，变体必须同样是全身三视图加左侧面部特写；每个小图的位置、视角、朝向、大小比例、背景、留白都与参考图原版一一对应，禁止改成单张、禁止减少格数、禁止重新构图。',
-          '【绝对不变】脸型、五官（眉眼鼻唇）、肤色、妆容、身形、气质与神态，任何情况下都必须与原版参考图完全一致（年龄已由原版人物主体确定，此处不再重复描述）。',
-          wardrobe ? `原版服装（保留不变的部分）：${wardrobe}。` : '',
-          state ? `【唯一允许改变】本状态服饰变化（依据剧本）：${state}。` : '',
-          detail ? `其他细节：${detail}` : '',
-          headLock ? `【剧情特别说明的发型/头饰变化，仅此一处允许改】${headLock}；未写在其中的发型、头饰一律保持原版原图不变。` : '【发型头饰】剧本未特别说明发型或头饰变化，发型、发色、发丝状态、头饰、发髻必须与原版参考图完全一致，禁止改动。',
-          '以原版参考图为底做局部修改：只改上面【唯一允许改变】写出的服饰，脸型五官肤色身形、发型头饰与三视图排版一律照抄原版参考图，禁止重新生成另一张脸，禁止整张图重画。',
-          style,
-          basePrompt,
-        ].map(s => (s || '').trim()).filter(Boolean).join('\n');
-      }
       const parts = [style, desc, cfg.default_prompt];
       // 子场景延续性：只对子场景自身生效（不含子场景的变体，那种参考的是子场景自己的图，
       // 走 isDerivative 那套），保证材质/年代/风格跟大场景统一——见 ADR-0007。
@@ -1828,10 +1709,6 @@
   // 返回 null 表示这条站位资产是改动前提取的、没有这几个字段，调用方应回退到旧的文本匹配。
   const rescannedReferenceIds = {};
   function referenceReady(a) {
-    // 项目资产表里已有图就算就绪（与后端 buildStationManifest 口径一致）；
-    // 账号素材库只作为补充。以前只认素材库，导致资产页有图、站位却判未生成（2026-12-08）。
-    if (!a) return false;
-    if (a.image_url || a.remote_image_url) return true;
     return !!(a.asset_id && assetsLibrary.some(lib => lib.id === a.asset_id && lib.url));
   }
   function positionReferenceCandidates(item, text) {
@@ -2071,17 +1948,14 @@
     });
   }
   function composePositioningPromptText(item, selected, baseText) {
-    // 站位图 = 分镜剧照：必须用上场景/人物参考图，而不是画俯视调度示意图。
-    // 前缀明确标出每张参考图的类型与名字，模型才知道「文件N」该对应谁。
-    const refType = ref => (ref.type === '场景' ? '场景' : (ref.type === '道具' ? '道具' : '人物'));
+    // 严格对齐梦漫：提交时按当前实际选中的参考图动态重算「文件N是谁」前缀，
+    // 不信任 textarea 里可能被模板/批量替换覆盖过的旧文字，保证前缀顺序与真正
+    // 上传的 ref_urls 一一对应；正文去掉外貌描述，只保留站位/动作/空间关系。
     const prefix = selected.length
-      ? selected.map((ref, i) => `文件${i + 1}是${refType(ref)}「${ref.name}」`).join('，') + '。\n'
+      ? selected.map((ref, i) => `文件${i + 1}是${ref.name}`).join('，') + '。\n'
       : '';
-    // 2026-12-08：原先这段 rule 有 300 多字，与「文件N是XX」前缀及 image_prompt
-    // 里的画面描述重复（用户反馈「重复且多余」）。只保留最关键的单图/防俯视/
-    // 防拼图约束，其余交给参考图本身和画面描述。
-    const rule = '按以上参考图生成单张电影分镜剧照：人物长相与场景环境严格对应各自参考图；只输出一张连续画面，禁止四宫格/拼图布局、俯视平面图、火柴人、剪影、文字与机位标注。\n';
-    return prefix + rule + cleanStationBody(baseText, item.ref_characters || []);
+    return prefix + '按对应参考图片保持人物和场景一致，只安排站位，单画面。\n'
+      + cleanStationBody(baseText, item.ref_characters || []);
   }
 
   const refSelectionSeen = {};
@@ -2089,9 +1963,8 @@
     const selected = refSelections[eid] || (refSelections[eid] = new Set());
     const seen = refSelectionSeen[eid] || (refSelectionSeen[eid] = new Set());
     for (const asset of refList) {
-      // 项目资产的 asset_id 常为空，用资产 id 作选中键；后端按 url 取图，不依赖素材库。
-      const id = asset.asset_id || asset.id;
-      if (!id || !referenceReady(asset)) continue;
+      const id = asset.asset_id;
+      if (!id || !assetsLibrary.some(row => row.id === id && row.url)) continue;
       if (!seen.has(id)) { selected.add(id); seen.add(id); }
     }
     return selected;
@@ -2109,16 +1982,14 @@
     const out = [];
     const seen = new Set();
     refList.forEach(ea => {
-      const refId = ea.asset_id || ea.id;
-      if (!refId || !autoSel.has(refId)) return;
-      const lib = assetsLibrary.find(la => la.id === refId);
-      const url = (ea.image_url || ea.remote_image_url || lib?.url || '');
-      if (!url || seen.has(refId)) return;
-      seen.add(refId);
+      if (!ea.asset_id || !autoSel.has(ea.asset_id)) return;
+      const lib = assetsLibrary.find(la => la.id === ea.asset_id);
+      if (!lib || seen.has(lib.id)) return;
+      seen.add(lib.id);
       const semantic = inferReferenceIdentity(ea);
       out.push({
-        id: refId, name: ea.name || lib?.name, promptName: referencePromptName(ea, lib),
-        semantic, url, manual: false, type: ea.type || '人物',
+        id: lib.id, name: ea.name || lib.name, promptName: referencePromptName(ea, lib),
+        semantic, url: lib.url, manual: false, type: ea.type || '人物',
       });
     });
     manualSel.forEach(aid => {
@@ -2132,12 +2003,6 @@
         type: lib.group || lib.type || source?.type || '人物',
       });
     });
-    // 场景参考图排第一：与后端 station_manifest、弹窗「实际参考图顺序」保持一致，
-    // 让「文件1」始终是场景，模型先锁定环境与光线再安排人物。
-    out.sort((a, b) => {
-      const w = r => (String(r.type || '') === '场景' ? 0 : (String(r.type || '') === '人物' ? 1 : 2));
-      return w(a) - w(b);
-    });
     // 保留全部选图及其顺序；超出供应商上限由后端明确报错，不静默删除参考图。
     return out;
   }
@@ -2146,7 +2011,7 @@
   function stripRefPrefix(prompt) {
     const lines = (prompt || '').split('\n');
     if (lines[0] && (/^文件\d+是/.test(lines[0]) || /^图\d+是/.test(lines[0]))) lines.shift();
-    while (lines[0] && /^(?:按参考图生成一张电影分镜画面|按以上参考图生成单张电影分镜剧照|按对应参考图片保持人物和场景一致|(?:主体|资产)身份硬约束：|场景白名单：|画面主体白名单：|固定道具白名单：|禁止项：)/.test(lines[0])) lines.shift();
+    while (lines[0] && /^(?:按参考图生成一张电影分镜画面|按对应参考图片保持人物和场景一致|(?:主体|资产)身份硬约束：|场景白名单：|画面主体白名单：|固定道具白名单：|禁止项：)/.test(lines[0])) lines.shift();
     return lines.join('\n').trimStart();
   }
 
@@ -2314,8 +2179,26 @@
   // 站位资产与 storyboard-stations.js 的过滤口径保持一致：
   // 折叠面板统计「已有分镜站位图」用的是同一张表，只是这里以前把站位排除了，
   // 导致 tab 恒为 0。不改 visibleAssets() 是为了避免站位被重复计入「全部」和手办入口。
+  // 站位资产按「第N集-站位M」数字顺序展示。数据库 created_at 只反映提取批次，
+  // 补提/重提单张站位会把旧站位顶到最前面，不能用来决定卡片顺序。
+  function stationOrderKey(item) {
+    const name = String((item && item.name) || '').normalize('NFKC').trim();
+    const m = name.match(/^(?:(?:站位图|人物站位)[ _-]+)?第\s*(\d+)\s*集\s*[-_·]?\s*站位(?:图)?\s*(\d+)/iu);
+    const finite = v => Number.isFinite(Number(v)) ? Number(v) : Number.MAX_SAFE_INTEGER;
+    const episode = m ? Number(m[1])
+      : (Array.isArray(item && item.episodes) && item.episodes.length
+        ? finite(String(item.episodes[0]).replace(/^E/i, '')) : Number.MAX_SAFE_INTEGER);
+    const station = m ? Number(m[2]) : finite(item && item.station_num);
+    return [episode, station];
+  }
+  function compareStationAssets(a, b) {
+    const ka = stationOrderKey(a), kb = stationOrderKey(b);
+    return ka[0] - kb[0] || ka[1] - kb[1]
+      || String((a && a.name) || '').localeCompare(String((b && b.name) || ''), 'zh-CN', { numeric: true });
+  }
   function visibleStationAssets() {
-    return assets.filter(a => a.type === "人物站位" && !a.obsolete && !a.sheet_index);
+    return assets.filter(a => a.type === "人物站位" && !a.obsolete && !a.sheet_index)
+      .sort(compareStationAssets);
   }
 
   // 站位图必须以同项目的人物 / 场景资产为参考；缺资产时明确告诉用户缺什么。
@@ -2449,10 +2332,8 @@
         </div>`;
     }
 
-    // "创建变体"按钮只在人物原版或无变体标记的人物上显示。
-    // 主版无图时禁用创建（服务端也会强制拦截），避免产生孤儿变体（2026-12-08 第二轮）。
+    // "创建变体"按钮只在人物原版或无变体标记的人物上显示
     const showCreateVariant = item.type === '人物' && !isDerivative;
-    const variantPrimaryReady = !!(item.image_url || item.remote_image_url);
     const displayImageUrl = item.image_url || item.remote_image_url || '';
     const imageNote = item.image_url ? '已保存至当前项目 ✓' : '远程已生成，本地保存失败';
 
@@ -2477,7 +2358,7 @@
         <span class="tag ${st.cls}" style="font-size:11px;padding:4px 8px;${item.type === '人物' ? '' : 'margin-left:auto'}">${st.label}</span>
       </div>
       ${buildTaskProgressHtml(item)}
-      ${item.type === '人物' ? `<div class="ag-aliases hint">别名：${escHtml((Array.isArray(item.aliases) ? item.aliases.filter(Boolean).join('、') : String(item.aliases || '').trim()) || '—')}</div>` : ''}
+      ${item.aliases ? `<div class="ag-aliases hint">别名：${escHtml(Array.isArray(item.aliases) ? item.aliases.join('、') : item.aliases)}</div>` : ''}
       ${item.type === '人物' ? `<div class="ag-aliases hint">性别：${escHtml(item.gender || '信息未知')}　年龄：${escHtml(item.age || '信息未知')}${item.role ? '　定位：' + escHtml(item.role) : ''}</div>` : ''}
       <!-- 集数不再展示在卡片上，仅在「编辑资产」弹窗的「出现位置」中维护 -->
       ${displayImageUrl ? `
@@ -2508,8 +2389,7 @@
         <div style="display:flex;gap:6px">
           ${item.image_url && item.asset_id ? `<button class="ghost-btn ag-save-to-charlib-btn" data-id="${escHtml(item.id)}" style="padding:6px 0;font-size:12px;flex:1">存入账号库</button>` : ''}
           ${showCreateVariant ? `<button class="ghost-btn ag-create-variant-btn" data-id="${escHtml(item.id)}"
-            style="padding:6px 0;font-size:12px;flex:1;border-color:#c4b5fd;color:#c4b5fd${variantPrimaryReady ? '' : ';opacity:.5;cursor:not-allowed'}"
-            ${variantPrimaryReady ? '' : 'disabled'} title="${variantPrimaryReady ? '基于此角色创建变体（如西装版、老年版）' : '请先生成主版图片，再创建变体'}">+ 变体</button>` : ''}
+            style="padding:6px 0;font-size:12px;flex:1;border-color:#c4b5fd;color:#c4b5fd" title="基于此角色创建变体（如西装版、老年版）">+ 变体</button>` : ''}
           ${item.status === 'generating' && item.task_id ? `<button class="ghost-btn ag-cancel-gen-btn" data-id="${escHtml(item.id)}"
             style="padding:6px 0;font-size:12px;flex:1;border-color:#f87171;color:#f87171" title="只取消当前资产的生成任务，其他任务不受影响">取消生成</button>` : ''}
           <button class="ghost-btn ag-delete-btn" data-id="${escHtml(item.id)}"
@@ -2561,34 +2441,27 @@
     const sel = syncPositionRefs(item.id, refExtracted);
     const manualSel = getManualRefSet(item.id);
 
-    // 根据当前选中参考图计算提示词前缀
+    // 站位提示词 = 纯 6 段式描述（对齐梦漫）；参考图顺序即身份对照，不写「文件N」行
     const selArray     = selectedPositionRefs(item.id, basePrompts[item.id]);
     const displayPrompt = composePositioningPromptText(item, selArray, basePrompts[item.id]);
 
     // 是否有关联资产尚未生成
-    const hasUngenerated = refExtracted.some(ea => {
-      const refId = ea.asset_id || ea.id;
-      return sel.has(refId) && !referenceReady(ea);
-    });
+    const hasUngenerated = refExtracted.some(ea => ea.asset_id && sel.has(ea.asset_id) && !assetsLibrary.find(la => la.id === ea.asset_id));
     const canGenerate    = item.status !== 'generating' && selArray.length > 0;
     const genBtnTitle    = selArray.length === 0
       ? (stationAssetHint() || '请至少选择一张已生成的参考图')
       : '任务生成中，请稍候';
 
     const thumbsHtml = refExtracted.map(ea => {
-      // 项目资产的 asset_id 常为空，选中键与 data-aid 统一用 asset_id || id；
-      // 不能用 lib.id（lib 为 null 时会抛错，导致场景/道具缩略图整张卡渲染失败）。
-      const refId = ea.asset_id || ea.id;
       const lib = ea.asset_id ? assetsLibrary.find(la => la.id === ea.asset_id) : null;
-      const thumbSrc = ea.image_url || ea.remote_image_url || lib?.url || '';
-      if (thumbSrc) {
-        const selected = sel.has(refId);
+      if (lib) {
+        const selected = sel.has(lib.id);
         return `
-          <button class="ag-ref-thumb" data-eid="${escHtml(item.id)}" data-aid="${escHtml(refId)}"
+          <button class="ag-ref-thumb" data-eid="${escHtml(item.id)}" data-aid="${escHtml(lib.id)}"
             title="${escHtml(ea.name)} — 点击${selected ? '取消选择' : '选为参考'}"
             style="border:2px solid ${selected ? '#86efac' : 'rgba(255,255,255,.12)'};
                    border-radius:6px;padding:2px;background:rgba(255,255,255,.05);cursor:pointer;flex-shrink:0">
-            <img src="${escHtml(thumbUrl(thumbSrc, 160))}" loading="lazy" decoding="async" width="52" height="52" style="width:52px;height:52px;object-fit:cover;border-radius:4px;display:block">
+            <img src="${escHtml(thumbUrl(lib.url, 160))}" loading="lazy" decoding="async" width="52" height="52" style="width:52px;height:52px;object-fit:cover;border-radius:4px;display:block">
             <div style="font-size:10px;color:var(--muted);text-align:center;width:52px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(ea.name)}</div>
           </button>`;
       } else {
@@ -3078,7 +2951,17 @@
 
     grid.innerHTML = '';
 
-    // 变体是独立卡片：不折叠、不挂到原版卡片内部，只在排序上挨着原版，靠「变体」标签识别。
+    // 分组：主体 + 变体，变体跟在主体后面可折叠
+    const derivMap = {};  // variant_of → [item, ...]
+    const primaries = [];
+    list.forEach(item => {
+      if (item.variant_type === 'derivative' && item.variant_of) {
+        (derivMap[item.variant_of] = derivMap[item.variant_of] || []).push(item);
+      } else {
+        primaries.push(item);
+      }
+    });
+
     function bindCardEvents(card) {
       card.querySelectorAll('.ag-gen-btn').forEach(btn => btn.onclick = () => generateImage(btn.dataset.id));
       card.querySelectorAll('.ag-upload-btn').forEach(btn => btn.onclick = () => uploadImage(btn.dataset.id));
@@ -3124,30 +3007,32 @@
     }
 
     const TYPE_ORDER = {'人物': 0, '场景': 1, '道具': 2, '人物站位': 3};
-    // 变体按原版名字排序，紧挨原版但作为平级卡片展示。
-    const cardBaseName = (item) => {
-      if (item.variant_type === 'derivative' && item.variant_of) {
-        const base = assets.find(a => a.id === item.variant_of);
-        if (base) return base.name;
-      }
-      return item.name;
-    };
-    const sorted = list.slice().sort((a, b) => {
+    primaries.sort((a, b) => {
+      // 全部 tab 下按类型排：人物 → 场景 → 道具 → 站位
       if (filter === '全部') {
         const ta = TYPE_ORDER[a.type] ?? 9;
         const tb = TYPE_ORDER[b.type] ?? 9;
         if (ta !== tb) return ta - tb;
       }
-      const na = cardBaseName(a), nb = cardBaseName(b);
-      const cmp = String(na || '').localeCompare(String(nb || ''), 'zh-CN');
-      if (cmp !== 0) return cmp;
-      // 同一原版下：原版在前，变体在后。
-      const da = a.variant_type === 'derivative' ? 1 : 0;
-      const db = b.variant_type === 'derivative' ? 1 : 0;
-      return da - db;
+      // 站位按「第N集-站位M」数字顺序，避免 created_at 导致 5 跑到 1 前面
+      if (a.type === '人物站位' && b.type === '人物站位') return compareStationAssets(a, b);
+      // 同类型内：有变体的排前面
+      const ha = derivMap[a.id] ? 1 : 0;
+      const hb = derivMap[b.id] ? 1 : 0;
+      return hb - ha;
     });
 
-    sorted.forEach(item => grid.appendChild(makeCard(item)));
+    primaries.forEach(item => {
+      grid.appendChild(makeCard(item));
+      const derivs = derivMap[item.id];
+      if (derivs && derivs.length && !isVariantTab) {
+        derivs.forEach(d => {
+          const card = makeCard(d);
+          card.style.borderLeft = '3px solid #8b5cf6';
+          grid.appendChild(card);
+        });
+      }
+    });
 
     updateCounts();
   }
@@ -3428,7 +3313,7 @@
     document.getElementById('generateEpisodeAssetsBtn').disabled = running.length > 0 || !!activeAssetTableTask || assetTableSubmissionInFlight;
     document.getElementById('generateAssetTableBtn').textContent = completed.length ? '查看提取结果' : '生成资产';
     document.getElementById('assetTableHistoryStatus').textContent = running.length
-      ? `有 ${running.length} 个资产提取任务正在处理：模型逐集生成，每集约 30-60 秒，多集或长剧本会更久；进度条暂不更新属正常，已有结果仍可查看。`
+      ? `有 ${running.length} 个资产提取任务正在处理，请等待；已有结果仍可查看。`
       : completed.length ? `找到 ${completed.length} 份已生成结果。可重新打开审查并合并导入，已有资产及图片会保留。`
         : '当前项目暂无已完成的资产提取结果。';
   }
@@ -3890,10 +3775,7 @@
       : (item.type === '场景' ? item.scene_parent_of : null);
     if (dependencyId) {
       const primary = assets.find(a => a.id === dependencyId);
-      if (primary && primary.image_url) {
-        // 变体必须带原版图做图生图：原版图放第一位，手动参考图排后面
-        ref_urls = [primary.image_url, ...ref_urls.filter(u => u !== primary.image_url)];
-      }
+      if (!ref_urls.length && primary && primary.image_url) ref_urls = [primary.image_url];
     }
 
     const requestBody = {
@@ -4183,8 +4065,8 @@
     }
     if (item.variant_type === 'derivative') {
       const primary = assets.find(asset => asset.id === item.variant_of);
-      if (!primary || !primary.image_url) {
-        showToast(`请先生成原版「${primary?.name || '未关联'}」的图片，变体需要在原版图上修改`, 3500);
+      if (!primary || (!primary.image_url && primary.status !== 'generating')) {
+        showToast(`请先上传或生成原版「${primary?.name || '未关联'}」的图片`, 3500);
         return;
       }
     }
@@ -5892,20 +5774,7 @@
     };
     if (payload.type === '人物') {
       payload.gender = document.getElementById('assetEditGender').value.trim() || '信息未知';
-      const ageVal = document.getElementById('assetEditAge').value.trim();
-      const normalizeStage = (v) => {
-        const str = String(v || '').trim();
-        if (['儿童','少年','青年','中年','老年'].includes(str)) return str;
-        if (/^(幼年|童年)$/.test(str)) return '儿童';
-        if (str === '中老年') return '老年';
-        const m = str.match(/^(\d{1,3})/);
-        if (m) {
-          const n = Number(m[1]);
-          return n <= 12 ? '儿童' : n <= 17 ? '少年' : n <= 35 ? '青年' : n <= 59 ? '中年' : '老年';
-        }
-        return '';
-      };
-      payload.age = normalizeStage(ageVal) || '中年';
+      payload.age = document.getElementById('assetEditAge').value.trim() || '信息未知';
     }
     if (payload.type === '人物站位') {
       payload.image_prompt = payload.description;
@@ -6549,20 +6418,10 @@
   function openCreateVariant(primaryId) {
     const primary = assets.find(a => a.id === primaryId);
     if (!primary) return;
-    // 主版无图不能建变体（与服务端强校验一致，2026-12-08 第二轮）
-    if (!(primary.image_url || primary.remote_image_url)) {
-      showToast('请先生成主版「' + primary.name + '」的图片，再创建变体', 3500);
-      return;
-    }
     const modal = document.getElementById('createVariantModal');
     document.getElementById('cvPrimaryName').textContent = primary.name;
     document.getElementById('cvNameInput').value         = primary.name;
-    const cvPrompt = document.getElementById('cvPromptInput');
-    cvPrompt.value = '';
-    const cvWardrobe = extractWardrobeText(primary.image_prompt || primary.description);
-    cvPrompt.placeholder = cvWardrobe
-      ? `写清本状态的服装差异，例如：把「${cvWardrobe}」换成……；或哪一处破损、染血、湿透（留空则按原版服装自动生成对比提示词）`
-      : '写清本状态与原版的服装差异，如：换成深色西装，肩部撕裂渗血';
+    document.getElementById('cvPromptInput').value       = '';
     document.getElementById('cvEpisodeChoices').innerHTML = episodeNums.map(ep =>
       `<label style="font-size:12px;white-space:nowrap"><input type="checkbox" value="${ep}"> 第${ep}集</label>`).join('');
     modal.dataset.primaryId = primaryId;
@@ -6604,7 +6463,7 @@
     void openAssetEpisodeDialog();
   }
 </script>
-<script src="/workflow/storyboard-stations.js?v=20261130-station-seedream55" defer></script>
+<script src="/workflow/storyboard-stations.js?v=20261209-stationorder1" defer></script>
 <script src="/workflow/station-image-settings.js?v=20261130-final-prompt" defer></script>
 
 
@@ -6613,7 +6472,6 @@
 <script src="/workflow/theme-toggle.js?v=20261204-theme1" defer></script><script src="/site-user.js?v=20261207-navfix" defer></script>
 <script src="/site-feedback.js?v=20261203" defer></script>
 <script src="/site-config.js?v=20261204" defer></script>
-<script src="/style-badge.js?v=20261205" defer></script>
 </body>
 
 </html>

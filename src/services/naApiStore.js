@@ -628,13 +628,64 @@ function createStore(db) {
     }
   } catch (_) {}
 
+  // 道具/场景变体名字必须继承原版：历史脏数据里变体 name 只写了裸状态词（「折断」），
+  // 显示、导出、参考素材都只看到状态词，看不出是哪件道具的变体。读取时统一归一为
+  // 「原版名（状态）」，用 variant_of / variant_of_name 找原版，全局生效、无需重提取。
+  const VARIANT_STATE_WORDS = /^(?:折断|断裂|碎裂|崩塌|熄灭|破损|损坏|血已干涸|受伤|湿透|染血)$/u;
+  function normalizeVariantDisplayName(asset, idToName) {
+    if (!asset || asset.variant_type !== 'derivative') return asset;
+    const name = String(asset.name || '').trim();
+    if (!VARIANT_STATE_WORDS.test(name)) return asset;
+    const state = name;
+    const baseName = String(asset.variant_of_name || '').trim()
+      || (asset.variant_of ? idToName.get(String(asset.variant_of)) : '');
+    if (!baseName) return asset;
+    return {
+      ...asset,
+      name: baseName + '（' + state + '）',
+      variant_of_name: asset.variant_of_name || baseName,
+      variant_label: asset.variant_label || state,
+      state_description: asset.state_description || state,
+    };
+  }
+  // 站位序号排序键：第N集-站位M 的数字优先，缺失时退回 station_num / episodes。
+  function stationOrderKey(a) {
+    const name = String((a && a.name) || '').normalize('NFKC').trim();
+    const m = name.match(/^(?:(?:站位图|人物站位)[ _-]+)?第\s*(\d+)\s*集\s*[-_·]?\s*站位(?:图)?\s*(\d+)/iu);
+    const finite = v => Number.isFinite(Number(v)) ? Number(v) : Number.MAX_SAFE_INTEGER;
+    const episode = m ? Number(m[1])
+      : (Array.isArray(a && a.episodes) && a.episodes.length
+        ? finite(String(a.episodes[0]).replace(/^E/i, '')) : Number.MAX_SAFE_INTEGER);
+    const station = m ? Number(m[2]) : finite(a && a.station_num);
+    return [episode, station, name.localeCompare(String((a && a.name) || ''), 'zh-CN', { numeric: true })];
+  }
   function listExtractedAssets(projectId) {
-    return all(`SELECT data FROM ${ASSET_TABLE} WHERE project_id=? ORDER BY created_at ASC`, projectId)
+    const rows = all(`SELECT data FROM ${ASSET_TABLE} WHERE project_id=? ORDER BY created_at ASC`, projectId)
       .map((r) => parse(r.data, {}));
+    const idToName = new Map(rows.filter(a => a && a.id && a.name && a.variant_type !== 'derivative')
+      .map(a => [String(a.id), String(a.name)]));
+    const normalized = rows.map(a => normalizeVariantDisplayName(a, idToName));
+    // created_at 代表提取批次，补提/重提会让编号乱序；只在站位资产内部重排，
+    // 不改变人物/场景/道具原有顺序，避免影响其它页面的引用口径。
+    const sortedStations = normalized.filter(a => a && a.type === '人物站位')
+      .sort((x, y) => {
+        const kx = stationOrderKey(x), ky = stationOrderKey(y);
+        return kx[0] - ky[0] || kx[1] - ky[1] || kx[2] - ky[2];
+      });
+    if (!sortedStations.length) return normalized;
+    let cursor = 0;
+    return normalized.map(a => (a && a.type === '人物站位') ? sortedStations[cursor++] : a);
   }
   function getExtractedAsset(id) {
     const r = get(`SELECT data FROM ${ASSET_TABLE} WHERE id=? AND account_id=?`, id, currentAccountId());
-    return r ? parse(r.data, {}) : null;
+    if (!r) return null;
+    const a = parse(r.data, {});
+    let baseName = String(a.variant_of_name || '').trim();
+    if (!baseName && a.variant_of) {
+      const base = get(`SELECT data FROM ${ASSET_TABLE} WHERE id=?`, String(a.variant_of));
+      if (base) baseName = String(parse(base.data, {}).name || '').trim();
+    }
+    return normalizeVariantDisplayName(a, new Map(baseName && a.variant_of ? [[String(a.variant_of), baseName]] : []));
   }
   function upsertExtractedAsset(projectId, asset) {
     const id = asset.id || uid('asset_');
@@ -685,6 +736,29 @@ function createStore(db) {
       item.storage || 'local', currentAccountId(), now());
     const r = get('SELECT * FROM na_asset_library WHERE id=?', id);
     return { id: r.id, name: r.name, url: r.url, group: r.group_name, category: r.category, createdAt: r.created_at };
+  }
+  // 资产图已生成但 asset_id 为空/失效时（历史任务只回写了 image_url），
+  // 资产页会误判「未生成」，站位图也不会把它作为参考图。统一在这里补建资产库
+  // 记录并回写 asset_id，所有项目、所有读取入口自动生效。
+  function ensureAssetLibraryLink(asset) {
+    if (!asset || !asset.image_url) return null;
+    const url = String(asset.image_url);
+    const libId = String(asset.asset_id || '');
+    if (libId) {
+      const linked = get('SELECT id,url FROM na_asset_library WHERE id=? AND account_id=?', libId, currentAccountId());
+      if (linked?.url) return linked.id;
+    }
+    const existing = all('SELECT id FROM na_asset_library WHERE url=? AND account_id=?', url, currentAccountId())[0];
+    const id = existing ? existing.id : uid('asset_');
+    if (!existing) {
+      addToLibrary({
+        id, name: asset.name || '未命名', url,
+        group: asset.type || '人物', category: '资产图',
+        source_asset_id: asset.id, variant: asset.variant || null,
+      });
+    }
+    if (!libId || libId !== id) patchExtractedAsset(asset.id, { asset_id: id });
+    return id;
   }
   function removeFromLibrary(id) { run('DELETE FROM na_asset_library WHERE id=? AND account_id=?', id, currentAccountId()); return { ok: true }; }
 
@@ -1050,7 +1124,7 @@ function createStore(db) {
     getStoryboard, saveStoryboard,
     getNovel, saveNovel,
     listExtractedAssets, getExtractedAsset, upsertExtractedAsset, patchExtractedAsset, deleteExtractedAsset,
-    listAssetLibrary, libraryCategories, addToLibrary, removeFromLibrary,
+    listAssetLibrary, libraryCategories, addToLibrary, ensureAssetLibraryLink, removeFromLibrary,
     addAsset, getAsset, listAssets,
     createJob, getJob, updateJob, listJobs,
     NOVEL_QUEUE_KIND, QUEUE_STATE, hasQueueCols, listQueueJobs, getQueueJob, getQueueJobRaw,

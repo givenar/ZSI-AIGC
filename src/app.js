@@ -449,6 +449,11 @@ function createApp() {
           }
           html = html.replace('</head>', apiProjectBootstrap + '</head>');
           res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          // 工作流页面经常热修复 JS/HTML，禁用强缓存：每次导航都回源校验，
+          // 避免用户普通刷新仍拿到旧的 findAssetByName 等逻辑（必须 Ctrl+F5 才生效）。
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
           res.end(html);
         } catch (e) {
           log.errorw('本地页面读取失败', { file, error: e.message });

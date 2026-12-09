@@ -2,11 +2,6 @@
   "use strict";
 
   const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
-  // 「无」/空值不算台词内容，导入视频画布时不写这一行。
-  const hasStoryboardText = (value) => {
-    const s = String(value ?? '').trim();
-    return !!s && !/^(?:无|无。|None|none|N\/A|n\/a|-+|—+)$/iu.test(s);
-  };
   const shotHeadingPattern = /^\s*(?:[【\[（(]\s*)?(?:(?:镜号|镜头|分镜)\s*(?:[：:#._-]\s*)?([零〇一二两三四五六七八九十百千\d]{1,8})|第\s*([零〇一二两三四五六七八九十百千\d]{1,8})\s*(?:镜头|分镜|镜))(?:\s*[】\]）)])?(?:\s*[：:._\-|—]\s*)?(.*)\s*$/iu;
 
 
@@ -142,7 +137,7 @@
       raw.position ? `分组位置：${raw.position}` : "",
       raw.shot_type ? `景别：${raw.shot_type}` : "",
       raw.action ? `画面与动作：${raw.action}` : "",
-      hasStoryboardText(raw.dialogue) ? `对白或旁白：${String(raw.dialogue).trim()}` : "",
+      raw.dialogue ? `对白或旁白：${raw.dialogue}` : "",
     ].filter(Boolean).join("\n");
   }
 
@@ -283,6 +278,17 @@
       .replace(/(?:设定图?|参考图?|资产|素材)$/u, "");
   }
 
+  // 实体名归一：分镜里的名字引用常写成「应愿君（信息未知，老年…）」「祈愿牌（木制…）」
+  // 这种「资产名 + 括号描述」格式。梦漫契约要求引用的是资产表原文名字，先把括号里的
+  // 补充说明整体剥离，只留括号前的名字，才能和资产名精确匹配上（否则括号内容会被
+  // 拼进名字，导致资产图挂不上）。仅用于具体的实体名比对，不用于整段文本，避免误伤。
+  function normalizeEntityName(value) {
+    let text = String(value || "").trim();
+    const paren = text.match(/^([^（(【\[]+?)[（(【\[]/u);
+    if (paren && paren[1].trim()) text = paren[1].trim();
+    return normalizeCompatibilityName(text);
+  }
+
   function shotCompatibilityRelation(shot) {
     const metadata = shot?.metadata && typeof shot.metadata === "object" ? shot.metadata : {};
     const hasImageIds = [metadata, shot].some(value => value && typeof value === "object" && (
@@ -315,16 +321,8 @@
       value.sourceKind, value.source_kind, value.assetKind, value.asset_kind,
       value.category, value.tags, value.description, value.kind, value.role, value.sourceText,
     ].filter(Boolean).join(" ");
-    // 资产分类只看显式的类型字段（sourceKind/category 等），不能让 description/image_prompt
-    // 参与判断：场景提示词里常出现“无人物/人物动作”等字样，混进 sourceText 会把场景
-    // 误判成 characters，导致场景资产在自动绑定时被当成人物、与 sceneNames 永不匹配，
-    // 画布上就只剩站位图+部分人物、场景和道具全丢。没有显式类型时才回退到文本推断。
-    const explicitKind = [
-      value.sourceKind, value.source_kind, value.assetKind, value.asset_kind, value.category,
-    ].filter(Boolean).join(" ");
-    const explicitCategory = normalizeAssetCategory(explicitKind);
     const isPositioning = Boolean(value.isPositioning || value.is_positioning || /(?:站位|位置图|position(?:ing)?|layout\s*map|构图参考)/iu.test(`${name} ${sourceText}`));
-    const category = isPositioning ? "scenes" : (explicitCategory !== "generic" ? explicitCategory : normalizeAssetCategory(sourceText));
+    const category = isPositioning ? "scenes" : normalizeAssetCategory(sourceText);
     const aliases = compatibilityStringList(
       value.aliases ?? value.entityNames ?? value.entity_names ?? value.bindNames ?? value.bind_names,
     );
@@ -784,11 +782,11 @@
 
   function entityNameMatches(asset, names) {
     const assetNames = [asset?.name, ...(Array.isArray(asset?.aliases) ? asset.aliases : [])]
-      .map(normalizeCompatibilityName)
+      .map(normalizeEntityName)
       .filter(Boolean);
     if (!assetNames.length) return false;
     return names.some(value => {
-      const name = normalizeCompatibilityName(value);
+      const name = normalizeEntityName(value);
       return Boolean(name && assetNames.some(assetName => (
         name === assetName
       )));
@@ -799,7 +797,7 @@
   // 通常只有场景本体（「青云宗·祭天台」）。去掉这些后缀后再比对，避免场景资产
   // 因一个「外 日」就匹配不上、导致镜头完全没有场景参考图。
   function sceneCanonicalName(value) {
-    return normalizeCompatibilityName(value)
+    return normalizeEntityName(value)
       .replace(/(?:室内景|室外景|内景|外景|室内|室外|清晨|黄昏|白天|夜晚|日景|夜景)+$/u, "")
       .replace(/[内外日夜晨昏]+$/u, "");
   }
@@ -1079,9 +1077,14 @@
     return (Array.isArray(tasks) ? tasks : []).map((task, index) => {
       const explicitShot = shots[index] || task;
       if (pendingReferenceSelectionReview(explicitShot)) {
-        const available = !unique.length && shots[index]
-          && String(explicitShot.id || explicitShot.shot_id || "").trim()
-          ? explicitShot.metadata.media_refs : unique;
+        // 待确认镜头的 media_refs 是用户已逐张确认的权威素材（referenceId 为 ref_xxx 体系）。
+        // 画布注入的项目资产池来自 extracted-assets（asset_xxx 体系、无 referenceId），
+        // 与之不同源：用它做 referenceId+url+assetId 三元素严格匹配会把全部已确认素材
+        // 误判为“不可用或绑定已改变”，导致整批导入失败、画布卡片拿不到任何参考素材。
+        // 始终以镜头自身已确认的 media_refs 为权威池（梦漫同源口径），确保涉及的素材全部带入。
+        const confirmed = Array.isArray(explicitShot.metadata?.media_refs)
+          ? explicitShot.metadata.media_refs : [];
+        const available = confirmed.length ? confirmed : unique;
         return reviewedShotImageRefs(explicitShot, available);
       }
       if (hasOrderedCanonicalRefs(explicitShot)) {
@@ -1295,14 +1298,7 @@
         references.filter(reference => reference.referenceId),
         primaryReference ? assetIdentity(primaryReference) : "",
       );
-      // 分镜必须有稳定 ID：单集导入、覆盖、追加都靠它判断画布上是否已有同一镜头。
-      // 工作流分镜的 source_scene_key 在同一故事板内唯一且跨保存稳定，优先采用。
-      const sourceSceneKey = String(task?.metadata?.source_scene_key || "").trim();
-      const stableId = sourceSceneKey ||
-        String(task?.id || task?.shot_id || task?.metadata?.shot_id || "").trim() ||
-        `${String(task?.metadata?.source_episode ?? task?.details?.episode ?? "")}-${index + 1}`;
       return {
-        id: stableId,
         position: index,
         title: String(task.title || `镜头 ${index + 1}`).trim().slice(0, 100),
         prompt: String(task.prompt || "").trim().slice(0, 7000),

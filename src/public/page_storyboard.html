@@ -3,7 +3,6 @@
 <html lang="zh-CN">
 
 <head>
-<script src="/workflow/theme-boot.js?v=20261205-noflash"></script>
 
 <script id="dreamman-theme-before-paint">(function(){var t;try{t=new URLSearchParams(location.search).get('appearance')||localStorage.getItem('na-theme-mode')||localStorage.getItem('dreamman-ink-theme')||'dark';}catch(e){}t=t==='light'?'light':'dark';document.documentElement.dataset.appTheme=t;document.documentElement.dataset.inkTheme=t;document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;})();</script>
 
@@ -29,7 +28,7 @@
   <link rel="stylesheet" href="/workflow/stitch-direction-1.css?v=20261207-navfix">
   <link rel="stylesheet" href="/assets/brand/brand-icon.css?v=20260903-icon1">
   <script src="/auth-shell.js?v=20261202-credit1" defer></script>
-  <script src="/workflow/bridge.js?v=20261206-autoproject"></script>
+  <script src="/workflow/bridge.js?v=20261207-navfix"></script>
 <style id="mm-no-autoedit">#canvasAutoEdit,#canvasAutoEditProjects,.canvas-tool[aria-label*="自动剪辑"],a[href^="/auto-edit-projects"]{display:none!important}</style></head>
 
 <body class="mm-forest" data-forest-page="storyboard" data-workflow-page="storyboard">
@@ -1055,7 +1054,7 @@ dialog [hidden]{display:none!important}
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
-<script src="/creation-storyboard-handoff.js?v=20261205-shot-id"></script>
+<script src="/creation-storyboard-handoff.js?v=20261129-shot-timing"></script>
 <script src="/storyboard-export-stream.js?v=20260912-range-1"></script>
 <script>
   const MIN_SECONDS = 4, MAX_SECONDS = 15, RECUT_MAX_SECONDS = 30;
@@ -1206,12 +1205,6 @@ dialog [hidden]{display:none!important}
     return estimateShotSeconds(action, dialogue, shot);
   }
   function clampShotSeconds(v) { return Math.min(3, Math.max(1, roundHalfPage(v))); }
-  // 旁白/台词为空、或只写了「无」这类占位时，不渲染该行；只有真有内容才标注。
-  function storyboardTextHasContent(v) {
-    const s = String(v == null ? '' : v).trim();
-    if (!s) return false;
-    return !/^(?:无|无。|None|none|N\/A|n\/a|-+|—+)$/iu.test(s);
-  }
   const DIRECTOR_FIELDS = ['scene_location', 'time_of_day', 'camera_angle', 'camera_movement', 'composition', 'performance', 'sound', 'narration', 'rhythm'];
   function directorFieldsFrom(row) {
     const out = {};
@@ -1353,10 +1346,32 @@ dialog [hidden]{display:none!important}
   }
   window.normalizeStoryboardEpisodesForPage = normalizeStoryboardEpisodesForPage;
 
-  function formatShotTypeLabel(shotType) {
-    const t = String(shotType || '中景').trim();
-    if (/^近景/.test(t) && !/固定镜头/.test(t)) return t + '（固定镜头）';
-    return t;
+  // 近景采用固定拍摄：景别以「近景」开头时标注固定镜头（不误伤「中近景」）。
+  function formatShotTypeLabel(value) {
+    const s = String(value || '').trim() || '中景';
+    return /^近景/u.test(s) && !/固定镜头/u.test(s) ? s + '（固定镜头）' : s;
+  }
+  window.formatShotTypeLabel = formatShotTypeLabel;
+
+  // 输出格式对齐梦漫剧本转分镜：只保留导演/视频模型真正需要的字段。
+  // 镜头角度、镜头运动、构图、节奏提示不再输出（运镜由景别与画面描述体现）；
+  // 台词、旁白为空时不写这一行，避免满屏「无」干扰视频模型。
+  function shotTextLines(shot, sc, index, seconds) {
+    const lines = [];
+    lines.push('【镜号' + String(index + 1).padStart(2, '0') + '】');
+    lines.push('场景/地点：' + (shot.scene_location || sc.scene_name || '无'));
+    lines.push('时间：' + (shot.time_of_day || '白日'));
+    lines.push('景别：' + formatShotTypeLabel(shot.shot_type || '中景'));
+    lines.push('画面描述：' + (shot.action || '无'));
+    lines.push('人物表情与肢体：' + (shot.performance || '无'));
+    lines.push('声音：' + (shot.sound || '无'));
+    const narration = String(shot.narration || '').trim();
+    if (narration && narration !== '无') lines.push('旁白：' + narration);
+    // 台词整行照抄剧本原文（含说话人（声线，情感）："台词"），不额外拆出说话人标注行。
+    const dialogue = String(shot.dialogue || '').trim();
+    if (dialogue && dialogue !== '无') lines.push('台词：' + dialogue);
+    lines.push('时长：' + seconds + 's');
+    return lines;
   }
 
   function sceneToText(sc) {
@@ -1366,21 +1381,10 @@ dialog [hidden]{display:none!important}
     if (sc.props?.length) parts.push('道具：' + sc.props.join('、'));
     if (sc.station_num != null) parts.push('站位图：' + sc.station_num);
     if (parts.length) parts.push('');
-    (sc.shots || []).forEach((shot, i) => {
-      const seconds = clampShotSeconds(shot?.duration);
-      parts.push('【镜号' + String(i + 1).padStart(2, '0') + '】');
-      parts.push('场景/地点：' + (shot.scene_location || sc.scene_name || '无'));
-      parts.push('时间：' + (shot.time_of_day || '白日'));
-      parts.push('景别：' + formatShotTypeLabel(shot.shot_type || '中景'));
-      parts.push('画面描述：' + (shot.action || '无'));
-      parts.push('人物表情与肢体：' + (shot.performance || '无'));
-      parts.push('声音：' + (shot.sound || '无'));
-      // 旁白/台词：空值或「无」都不显示该行；台词整行照抄剧本原文，不拆说话人标注行。
-      if (storyboardTextHasContent(shot.narration)) parts.push('旁白：' + String(shot.narration).trim());
-      if (storyboardTextHasContent(shot.dialogue)) parts.push('台词：' + String(shot.dialogue).trim());
-      parts.push('时长：' + seconds + 's');
-      // 节奏提示不再显示（2026-12-05 用户需求）
-      if (i < (sc.shots || []).length - 1) parts.push('');
+    const shots = sc.shots || [];
+    shots.forEach((shot, i) => {
+      parts.push(...shotTextLines(shot, sc, i, clampShotSeconds(shot?.duration)));
+      if (i < shots.length - 1) parts.push('');
     });
     return parts.join('\n');
   }
@@ -1417,11 +1421,16 @@ dialog [hidden]{display:none!important}
         composition: '', performance: '', sound: '', narration: '', rhythm: '',
         actionParts: [], dialogueParts: [], dur: null,
       };
-      const cleanField = (v) => (v === '无' ? '' : v);
+      const cleanField = (v, key) => {
+        let s = v === '无' ? '' : v;
+        // 景别展示层会给近景加「（固定镜头）」，回灌时剥离，避免重复叠加。
+        if (key === 'shot_type') s = s.replace(/（固定镜头）/gu, '').trim();
+        return s;
+      };
       const take = (label, key) => {
         const m = b.match(new RegExp('^' + label + '[：:]\\s*([\\s\\S]*)', 'i'));
         if (!m) return false;
-        f[key] = cleanField(m[1].trim());
+        f[key] = cleanField(m[1].trim(), key);
         return true;
       };
       for (const bline of b.split('\n')) {
@@ -1433,7 +1442,7 @@ dialog [hidden]{display:none!important}
           const tm = bs.match(/时长[：:]\s*(\d+(?:\.\d+)?)\s*[sS秒]?/);
           if (tm && f.dur == null) f.dur = parseFloat(tm[1]);
           const sm = bs.match(/景别(?:变化|类型)?[：:]\s*([^｜|]+)/);
-          if (sm && !f.shot_type) f.shot_type = sm[1].trim();
+          if (sm && !f.shot_type) f.shot_type = sm[1].trim().replace(/（固定镜头）/gu, '').trim();
           continue;
         }
         if (take('场景[/／]?地点', 'scene_location') || take('时间', 'time_of_day')
@@ -1452,7 +1461,6 @@ dialog [hidden]{display:none!important}
         if (dm) { f.dur = parseFloat(dm[1]); continue; }
         f.actionParts.push(bs);
       }
-      if (f.shot_type) f.shot_type = String(f.shot_type).replace(/[（(]固定镜头[)）]\s*$/, '').trim();
       if (f.__action) f.actionParts.unshift(f.__action);
       if (f.__dialogue) f.dialogueParts.unshift(f.__dialogue);
       const action = f.actionParts.join('，');
@@ -1523,6 +1531,10 @@ dialog [hidden]{display:none!important}
   let savedInheritedPrompt = inheritedPromptEl.value;
   let episodeSaveQueue = Promise.resolve();
   function saveEpisodeScenes(ep, rows, inherited) {
+    // 【指纹基准】记录"用户当前看到的页面内容"，用于请求回来后判断期间用户是否又改过。
+    // 必须用未经 clamp 的原始 rows：clamp 会把 12.5s 这类块时长 Math.round 成 13s，
+    // 若拿 clamp 后的快照当基准，就永远和页面内容对不上，误报「分镜正在编辑」。
+    const sourceFingerprint = JSON.stringify(rows);
     const snapshot = JSON.parse(JSON.stringify(rows));
     // 总时长必须等于各镜头时长之和；保存前统一回写，避免历史 scene.duration 与镜号不一致。
     snapshot.forEach((sc) => {
@@ -1531,7 +1543,7 @@ dialog [hidden]{display:none!important}
         sc.duration = clampDuration(sc.shots.reduce((sum, sh) => sum + (Number(sh.duration) || 0), 0), sc);
       }
     });
-    const pending = episodeSaveQueue.then(() => persistEpisodeScenes(ep, snapshot, inherited));
+    const pending = episodeSaveQueue.then(() => persistEpisodeScenes(ep, snapshot, inherited, sourceFingerprint));
     episodeSaveQueue = pending.catch(() => {});
     return pending;
   }
@@ -1541,7 +1553,7 @@ dialog [hidden]{display:none!important}
   // 是一份旧内容，这期间这一集已经在别处——另一个标签页、转分镜重新生成、AI整改
   // ——被存过新内容了），会拒绝这次写入并把最新内容一起返回，这里就直接刷新成
   // 服务端的最新内容，不再用这次的旧内容硬覆盖上去。
-  async function persistEpisodeScenes(ep, scenesToSave, inheritedPromptValue) {
+  async function persistEpisodeScenes(ep, scenesToSave, inheritedPromptValue, sourceFingerprint = JSON.stringify(scenesToSave)) {
     const saveFingerprint = JSON.stringify(scenesToSave);
     let res, data;
     const controller = new AbortController();
@@ -1579,9 +1591,13 @@ dialog [hidden]{display:none!important}
     }
     if (data.rev != null) episodeRev[ep] = data.rev;
     if (Array.isArray(data.scenes)) {
+      // 只判断"请求在途期间用户是否又改了分镜"：拿当前页面内容对比发起保存时的
+      // 原始内容指纹。绝不能拿 clamp 后的 scenesToSave 去比——那会把 12.5s→13s
+      // 这类规范化差异误当成用户编辑，导致改完前置提示词后再导入一直被拦。
       const current = ep === currentEpisode ? scenes : episodesData[String(ep)];
-      if (JSON.stringify(current) !== saveFingerprint) return { ok: false, error: '分镜正在编辑，请保存完成后再导入' };
-      const changed = JSON.stringify(data.scenes) !== saveFingerprint;
+      if (JSON.stringify(current) !== sourceFingerprint) return { ok: false, error: '分镜正在编辑，请保存完成后再导入' };
+      // 服务端归一化结果与页面内容有实质差异（不只是 clamp 取整）时才重渲染。
+      const changed = JSON.stringify(data.scenes) !== sourceFingerprint;
       episodesData[String(ep)] = data.scenes;
       if (ep === currentEpisode) { scenes = data.scenes; if (changed) render(); }
     }
@@ -2206,7 +2222,7 @@ dialog [hidden]{display:none!important}
         resolution: ['tianyue:wan3.0', 'wan3.0'].includes(String(modelId).trim().toLowerCase())
           ? window.DreammanStoryboardHandoff.normalizeVideoResolution(prior.resolution || shot.resolution, modelId)
           : shot.resolution,
-        id: prior.id || shot.id || key,
+        id: prior.id,
         status: prior.status || shot.status,
         output_job_id: prior.output_job_id || null,
         output_url: prior.output_url || null,
@@ -2225,7 +2241,6 @@ dialog [hidden]{display:none!important}
             } : {}),
           source: WORKFLOW_STORYBOARD_SOURCE,
           source_scene_key: key,
-          legacy_shot_id: prior.id || shot.id || key,
         },
       };
     });
@@ -2790,17 +2805,40 @@ dialog [hidden]{display:none!important}
     }
   });
 
+  // 分镜的 scene_name / characters 只应登记资产名。历史数据里混进了整段画面描述
+  // （如「山神庙檐下（破旧庙檐、青石地面、…写实电影感，纯空镜…）」、
+  // 「应愿君（崩塌状态）（【基于原版原图修改】…）」），旧逻辑按逗号拆开后把
+  // 每个描述短语都当成独立资产，全部资产弹窗里就出现大量「未找到」。
+  // 这里在读取层清洗：取第一个逗号前片段，剥离描述性括号，但保留短变体后缀
+  // （如「山神庙（崩塌）」「陆沉（血已干涸）」），确保精确匹配到变体资产。
+  function cleanEpisodeAssetName(raw) {
+    let name = String(raw || '').trim().split(/[，,、；;]+/)[0].trim();
+    if (!name) return '';
+    // 未闭合的左括号：其后全是描述，直接截断。
+    // 用最后一个左括号判断，才能处理「山神庙（崩塌）（【基于原版修改】…」这种
+    // 前一对括号已闭合、后一对未闭合的情况（截成「山神庙（崩塌）」）。
+    const open = Math.max(name.lastIndexOf('（'), name.lastIndexOf('('));
+    const close = Math.max(name.lastIndexOf('）'), name.lastIndexOf(')'));
+    if (open > close) name = name.slice(0, open).trim();
+    // 完整括号：只保留短变体后缀，描述性内容一律剥离。
+    name = name.replace(/[（(]([^）)]*)[）)]/g, (whole, inner) => {
+      const value = String(inner || '').trim();
+      const isVariant = value && value.length <= 8
+        && !/[，,、。；;：:！？!?【】]/.test(value)
+        && !/写实|电影感|空镜|环境画面|画面|人物|参考图|原图|基于原版|绝对不变|禁止|空间|结构|材质|纹理|构图|视角|细节|情绪|氛围/iu.test(value);
+      return isVariant ? whole : '';
+    });
+    return name.trim();
+  }
+
   function parseRequiredAssets(sc) {
     const required = [];
     if (sc && sc.scene_name) {
-      // 保留完整场景名（可能带变体后缀，如"南湾养殖区（暴雨翻塘夜）"），交给
-      // findAssetByName 先精确匹配，找不到再退回不带后缀的基础名——不能在这里就
-      // 把括号内容砍掉，否则永远只能匹配到原版场景。
-      sc.scene_name.split(/[，,、；;]+/).map(s => s.trim()).filter(Boolean)
-        .forEach(n => required.push({ name: n, type: '场景' }));
+      const sceneName = cleanEpisodeAssetName(sc.scene_name);
+      if (sceneName) required.push({ name: sceneName, type: '场景' });
     }
     if (sc && sc.characters?.length) {
-      sc.characters.map(n => String(n || '').trim()).filter(Boolean).forEach(n => required.push({ name: n, type: '人物' }));
+      sc.characters.map(n => cleanEpisodeAssetName(n)).filter(Boolean).forEach(n => required.push({ name: n, type: '人物' }));
     }
     if (sc && sc.props?.length) {
       // 道具名字已经是精确的最终名字（回填时就定死了），不需要再按场景/人物的规则拆分或退回基础名
@@ -2923,20 +2961,25 @@ dialog [hidden]{display:none!important}
   function findAssetByName(name, type, source = assets) {
     const normalized = normalizeEpisodeAssetName;
     const lower = normalized(name);
-    const candidates = source.filter(a => type === '站位图' || a?.type === type);
-    const exact = candidates.find(a => normalized(a?.name) === lower);
-    if (exact) return exact;
+    // 失效资产（如已下线的空镜站位）不参与匹配：历史数据里可能同时存在
+    // 「第1集-站位1」的失效空镜版与生效人物版，不排除会命中旧空镜图。
+    const candidates = source.filter(a => !a?.obsolete && (type === '站位图' || a?.type === type));
     if (type === '站位图') {
-      const direct = assets.find(asset => samePositioningSlot(asset, name) && hasGeneratedAssetMedia(asset));
+      // 同名先取有图的生效站位；legacy 兜底同样只在生效资产里找。
+      const exactStation = candidates.find(a => normalized(a?.name) === lower && hasGeneratedAssetMedia(a));
+      if (exactStation) return exactStation;
+      const direct = candidates.find(asset => samePositioningSlot(asset, name) && hasGeneratedAssetMedia(asset));
       if (direct) return direct;
       const requested = positioningCoordinates(name);
       const legacy = scenes.find(scene => Number(scene?.station_num) === requested.station)?.legacy_station_num;
       if (requested.episode === currentEpisode && legacy != null) {
         const legacyName = `第${currentEpisode}集-站位${legacy}`;
-        return assets.find(asset => samePositioningSlot(asset, legacyName) && hasGeneratedAssetMedia(asset)) || null;
+        return candidates.find(asset => samePositioningSlot(asset, legacyName) && hasGeneratedAssetMedia(asset)) || null;
       }
       return null;
     }
+    const exact = candidates.find(a => normalized(a?.name) === lower);
+    if (exact) return exact;
     const aliases = candidates.filter(a => (Array.isArray(a.aliases) ? a.aliases : [])
       .some(alias => normalized(alias) === lower));
     if (aliases.length === 1) return aliases[0];
@@ -3029,16 +3072,37 @@ dialog [hidden]{display:none!important}
     // 同名的人物、场景和道具分别显示。
     const uniqueAssets = new Map();
 
-    // 站位图：扫描本集所有分镜的「站位图：N」行，收集唯一编号
+    // 资产必须属于本集：资产 episodes 形如「第1集」/「E01」/数字，统一取其中的数字比较。
+    // 防止只绑定别集的同名资产被本集分镜块匹配上。
+    const assetBelongsToEpisode = (asset, episode) => {
+      const list = Array.isArray(asset?.episodes) ? asset.episodes : [];
+      if (!list.length || !Number.isSafeInteger(episode)) return false;
+      return list.some(value => {
+        const match = /(\d+)/u.exec(String(value || ''));
+        return match && Number(match[1]) === episode;
+      });
+    };
+
+    // 站位图：资产表是唯一数据源（对标梦漫）。直接列出本集在资产表里登记的
+    // 站位图，按「第N集-站位M」数字排序；分镜 station_num 仅作补充，避免历史
+    // 分镜没写站位编号时整块站位图从面板消失、上下两个视图对不上。
     {
-      const posNums = new Set();
+      const stationOrderKey = (name) => {
+        const m = /第(\d+)集-站位(\d+)/u.exec(String(name || ''));
+        return m ? `${m[1]}:${String(m[2]).padStart(4, '0')}` : 'zz';
+      };
+      const stationNames = new Set();
       for (const s of scenes) {
-        if (s.station_num != null) posNums.add(s.station_num);
+        if (s.station_num != null) stationNames.add(`第${currentEpisode}集-站位${s.station_num}`);
       }
-      if (!posNums.size && !scenes.some(scene => scene.recut_fixed_blocks === true)) posNums.add(1);
-      for (const num of [...posNums].sort((a, b) => a - b)) {
-        const phName = `第${currentEpisode}集-站位${num}`;
-        uniqueAssets.set(episodeAssetKey(phName, '站位图'), { name: phName, type: '站位图' });
+      for (const asset of (assets || [])) {
+        if (asset?.type !== '人物站位' || asset.obsolete) continue;
+        if (!hasGeneratedAssetMedia(asset)) continue;
+        if (!assetBelongsToEpisode(asset, currentEpisode)) continue;
+        stationNames.add(String(asset.name || '').trim());
+      }
+      for (const name of [...stationNames].sort((a, b) => stationOrderKey(a).localeCompare(stationOrderKey(b)))) {
+        uniqueAssets.set(episodeAssetKey(name, '站位图'), { name, type: '站位图' });
       }
     }
 
@@ -3062,17 +3126,6 @@ dialog [hidden]{display:none!important}
         }
       });
     }
-
-    // 资产必须属于本集：资产 episodes 形如「第1集」/「E01」/数字，统一取其中的数字比较。
-    // 防止只绑定别集的同名资产被本集分镜块匹配上。
-    const assetBelongsToEpisode = (asset, episode) => {
-      const list = Array.isArray(asset?.episodes) ? asset.episodes : [];
-      if (!list.length || !Number.isSafeInteger(episode)) return false;
-      return list.some(value => {
-        const match = /(\d+)/u.exec(String(value || ''));
-        return match && Number(match[1]) === episode;
-      });
-    };
 
     let shown = 0;
     for (const { name, type } of uniqueAssets.values()) {
@@ -4027,23 +4080,9 @@ dialog [hidden]{display:none!important}
 
     const sc = getSelectedScene();
     // 只把镜号内容发给 AI，不含 header
-    const shotsOnly = sc && sc.shots ? sc.shots.map((shot, i) => {
-      const seconds = clampShotSeconds(shot?.duration);
-      const lines = [
-        '【镜号' + String(i+1).padStart(2,'0') + '】',
-        '场景/地点：' + (shot.scene_location || sc.scene_name || '无'),
-        '时间：' + (shot.time_of_day || '白日'),
-        '景别：' + formatShotTypeLabel(shot.shot_type || '中景'),
-        '画面描述：' + (shot.action || '无'),
-        '人物表情与肢体：' + (shot.performance || '无'),
-        '声音：' + (shot.sound || '无'),
-      ];
-      // 旁白/台词：空值或「无」都不显示；节奏提示不再显示（2026-12-05 用户需求）
-      if (storyboardTextHasContent(shot.narration)) lines.push('旁白：' + String(shot.narration).trim());
-      if (storyboardTextHasContent(shot.dialogue)) lines.push('台词：' + String(shot.dialogue).trim());
-      lines.push('时长：' + seconds + 's');
-      return lines.join('\n');
-    }).join('\n\n') : removeShotHeader((sc?.prompt || '').trim());
+    const shotsOnly = sc && sc.shots ? sc.shots.map((shot, i) => (
+      shotTextLines(shot, sc, i, clampShotSeconds(shot?.duration)).join('\n')
+    )).join('\n\n') : removeShotHeader((sc?.prompt || '').trim());
     const sceneContent = shotsOnly;
 
     sbChatInput.value  = '';
@@ -4196,64 +4235,69 @@ dialog [hidden]{display:none!important}
   };
   document.getElementById('closeAllAssetsModalBtn').onclick = () => allAssetsModal.classList.add('hidden');
 
-  // 收集全部集数资产数据
+  // 收集全部资产数据。对齐梦漫：资产表是唯一数据源，所有生效资产都列出，
+  // 使用次数/使用集数只作为附加信息从分镜统计，不再反过来用分镜反推资产——
+  // 旧版从分镜反推会漏掉「分镜没引用但资产表已登记」的资产，也会把站位图
+  // 压成只有 station_num 引用到的那一张，导致和资产页数量对不上。
   function collectGlobalAssets() {
-    const groupsByUse = new Map();
-    const posList = [];
+    // 用全量 assets：episodeProjectAssets 只含人物/场景/道具三类，
+    // 不含人物站位，用它当数据源会让「全部资产」弹窗的站位图恒为 0。
+    const source = assets;
+    const visible = source.filter(a => a && a.id && !a.obsolete && !a.sheet_index);
 
+    // 从分镜统计每个资产的使用次数与集数
+    const usage = new Map();
+    const bumpUsage = (name, type, ep) => {
+      const key = episodeAssetKey(name, type);
+      if (!usage.has(key)) usage.set(key, {count: 0, episodes: new Set()});
+      const u = usage.get(key);
+      u.count += 1;
+      u.episodes.add(ep);
+    };
     for (const ep of episodeNums) {
       const epScenes = (ep === currentEpisode ? scenes : episodesData[String(ep)]) || [];
-
-      // 站位图
-      const posNums = new Set();
-      for (const sc of epScenes) {
-        if (sc.station_num != null) posNums.add(sc.station_num);
-      }
-      if (epScenes.length && !posNums.size) posNums.add(1);
-      for (const num of [...posNums].sort((a, b) => a - b)) {
-        const name = `第${ep}集-站位${num}`;
-        posList.push({name, ...resolveEpisodeAsset(name, '站位图', ep)});
-      }
-
-      // 人物 & 场景
-      const episodeUses = new Map();
       for (const sc of epScenes) {
         const seen = new Set();
-        for (const { name, type } of parseRequiredAssets(sc)) {
-          if (type !== '人物' && type !== '场景') continue;
+        for (const {name, type} of parseRequiredAssets(sc)) {
           const key = episodeAssetKey(name, type);
           if (seen.has(key)) continue;
           seen.add(key);
-          if (!episodeUses.has(key)) episodeUses.set(key, {name, type, count: 0});
-          episodeUses.get(key).count++;
+          bumpUsage(name, type, ep);
         }
-      }
-      for (const [key, use] of episodeUses) {
-        const {found, binding} = resolveEpisodeAsset(use.name, use.type, ep);
-        const matchKey = found ? `asset:${found.id || found.asset_id || found.reference_id || found.name}`
-          : binding ? `removed:${binding.asset_id}` : 'unmatched';
-        if (!groupsByUse.has(key)) groupsByUse.set(key, new Map());
-        const groups = groupsByUse.get(key);
-        if (!groups.has(matchKey)) groups.set(matchKey, {...use, count: 0, found, binding, episodes: []});
-        const group = groups.get(matchKey);
-        group.count += use.count;
-        group.episodes.push(ep);
+        if (sc.station_num != null) bumpUsage(`第${ep}集-站位${sc.station_num}`, '站位图', ep);
       }
     }
 
-    const chars = [], sceneCards = [];
-    for (const groups of groupsByUse.values()) {
-      for (const group of groups.values()) {
-        group.showEpisodes = groups.size > 1;
-        (group.type === '人物' ? chars : sceneCards).push(group);
-      }
-    }
-
-    return {
-      chars: chars.sort((a, b) => b.count - a.count),
-      scenes: sceneCards.sort((a, b) => b.count - a.count),
-      posList,
+    const toEntry = (asset, type) => {
+      const u = usage.get(episodeAssetKey(asset.name, type)) || {count: 0, episodes: new Set()};
+      return {
+        name: asset.name,
+        count: u.count,
+        found: {...asset, url: asset.image_url || asset.remote_image_url || asset.url || ''},
+        binding: null,
+        episodes: [...u.episodes].sort((a, b) => a - b),
+        showEpisodes: false,
+      };
     };
+
+    const byCount = (a, b) => b.count - a.count;
+    const chars = visible.filter(a => a.type === '人物').map(a => toEntry(a, '人物')).sort(byCount);
+    const sceneCards = visible.filter(a => a.type === '场景').map(a => toEntry(a, '场景')).sort(byCount);
+    const propsList = visible.filter(a => a.type === '道具').map(a => toEntry(a, '道具')).sort(byCount);
+    const posList = visible.filter(a => a.type === '人物站位').map(a => toEntry(a, '站位图'));
+    const stationOrder = name => {
+      const s = String(name || '');
+      const ep = Number((s.match(/第\s*(\d+)\s*集/u) || [])[1] || 0);
+      const st = Number((s.match(/站位\s*(\d+)/u) || [])[1] || 0);
+      return [ep, st];
+    };
+    posList.sort((a, b) => {
+      const [ae, ast] = stationOrder(a.name);
+      const [be, bst] = stationOrder(b.name);
+      return ae - be || ast - bst;
+    });
+
+    return {chars, scenes: sceneCards, props: propsList, posList};
   }
 
   function episodeUsageLabel(episodes) {
@@ -4276,12 +4320,13 @@ dialog [hidden]{display:none!important}
     contentEl.innerHTML = '';
     tabBarEl.innerHTML  = '';
 
-    const { chars, scenes: scenesList, posList } = collectGlobalAssets();
-    subtitleEl.textContent = `全部 ${episodeNums.length} 集 · ${chars.length} 人物 · ${scenesList.length} 场景 · ${posList.length} 站位图`;
+    const { chars, scenes: scenesList, props: propsList, posList } = collectGlobalAssets();
+    subtitleEl.textContent = `全部 ${episodeNums.length} 集 · ${chars.length} 人物 · ${scenesList.length} 场景 · ${propsList.length} 道具 · ${posList.length} 站位图`;
 
     const TABS = [
       { key: 'char',  label: '人物',   count: chars.length,      color: '#a78bfa' },
       { key: 'scene', label: '场景',   count: scenesList.length, color: '#34d399' },
+      { key: 'prop',  label: '道具',   count: propsList.length,  color: '#fbbf24' },
       { key: 'pos',   label: '站位图', count: posList.length,    color: '#94a3b8' },
     ];
 
@@ -4297,7 +4342,8 @@ dialog [hidden]{display:none!important}
 
     // 空状态
     const curTab = TABS.find(t => t.key === _allAssetsTab);
-    const items  = _allAssetsTab === 'char' ? chars : _allAssetsTab === 'scene' ? scenesList : posList;
+    const items  = _allAssetsTab === 'char' ? chars : _allAssetsTab === 'scene' ? scenesList
+      : _allAssetsTab === 'prop' ? propsList : posList;
     if (!items.length) {
       contentEl.innerHTML = `<div style="color:var(--muted);text-align:center;padding:60px 0;font-size:14px">暂无${curTab.label}数据</div>`;
       return;
@@ -4527,7 +4573,7 @@ dialog [hidden]{display:none!important}
 <script src="/workflow/storyboard-rhythm.js" defer></script><script src="/workflow/storyboard-flow.js" defer></script>
 <script src="/workflow/storyboard-recut.js?v=20261127-manual-duration-30" defer></script>
 <style>#sbChatPanel,#sbReviseBtn,#sbReviseUndoBtn,#sbReviseRawBtn,#coefficientBtn,#coeffUndoBtn,#minGreenDurationBtn,#minGreenDurationUndoBtn{display:none!important}.storyboard-page{grid-template-columns:minmax(240px,300px) minmax(0,1fr)!important}@media(max-width:900px){.storyboard-page{grid-template-columns:1fr!important}}</style>
-<script src="/workflow/storyboard-stations.js?v=20261130-station-seedream55" defer></script>
+<script src="/workflow/storyboard-stations.js?v=20261209-stationorder1" defer></script>
 <script src="/workflow/station-image-settings.js?v=20261130-final-prompt" defer></script>
 
 
@@ -4536,7 +4582,6 @@ dialog [hidden]{display:none!important}
 <script src="/workflow/theme-toggle.js?v=20261204-theme1" defer></script><script src="/site-user.js?v=20261207-navfix" defer></script>
 <script src="/site-feedback.js?v=20261203" defer></script>
 <script src="/site-config.js?v=20261204" defer></script>
-<script src="/style-badge.js?v=20261205" defer></script>
 </body>
 
 </html>

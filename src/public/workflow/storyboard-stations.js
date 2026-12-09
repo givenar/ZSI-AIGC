@@ -941,15 +941,16 @@
 
   function compareStationOrder(a,b){
     const rank=item=>{
-      const name=String(item.name||'');
-      const episode=name.match(/第\s*(\d+)\s*集/);
-      const station=name.match(/站位\s*(\d+)/);
-      const episodes=(item.episodes||[]).map(v=>Number(String(v).replace(/^E/i,''))).filter(n=>Number.isFinite(n)&&n>0);
-      return [episode?Number(episode[1]):episodes.length?Math.min(...episodes):Number.MAX_SAFE_INTEGER,
-        station?Number(station[1]):Number.MAX_SAFE_INTEGER];
+      const name=String((item&&item.name)||'').normalize('NFKC').trim();
+      const match=name.match(/^(?:(?:站位图|人物站位)[ _-]+)?第\s*(\d+)\s*集\s*[-_·]?\s*站位(?:图)?\s*(\d+)/iu);
+      const finite=v=>Number.isFinite(Number(v))?Number(v):Number.MAX_SAFE_INTEGER;
+      const episodes=(Array.isArray(item&&item.episodes)?item.episodes:[]).map(v=>Number(String(v).replace(/^E/i,''))).filter(n=>Number.isFinite(n)&&n>0);
+      const episode=match?Number(match[1]):episodes.length?Math.min(...episodes):Number.MAX_SAFE_INTEGER;
+      const station=match?Number(match[2]):finite(item&&item.station_num);
+      return [episode,station];
     };
     const left=rank(a),right=rank(b);
-    return left[0]-right[0]||left[1]-right[1]||String(a.name||'').localeCompare(String(b.name||''),'zh-CN',{numeric:true});
+    return left[0]-right[0]||left[1]-right[1]||String((a&&a.name)||'').localeCompare(String((b&&b.name)||''),'zh-CN',{numeric:true});
   }
   const cancelledStationJobs=new Map(), stationCancelStates=new Map(), stationCancelsInFlight=new Set();
   let stationControlLoader;
