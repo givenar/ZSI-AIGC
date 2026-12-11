@@ -4203,6 +4203,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + '以剧本全文为依据：叙述段和对白都要读。对白中的说话人必须提取（有台词即视为出场）；只在台词里被提到、没有出场的角色标 role="提及未出场"；对白中明确提到的地点、道具也要提取。对白只能用来判断谁出场与推断性别年龄，禁止把对白原文写进 description 或 image_prompt。\n'
           + '【人物 description 写法·唯一规范】description 是给画师的定妆说明，一段话 60–180 字，固定顺序：年龄段与性别 → 体型身高 → 发型发色发长 → 脸型与五官（眉、眼、鼻、下颌）→ 肤色与气质质感 → 服饰（上装/下装/外套/鞋，含颜色、材质、新旧）→ 标志性特征（仅限剧本明确写到的伤疤、胎记等）。\n'
           + '【服饰只写身上穿的·强制】outfit 只写该人物在主版首次出镜时实际穿在身上的衣物；被脱下、拿在手里、丢在/放在一旁、递给别人的衣物（例如刚脱下的内衣、外套、毛巾）一律不得写入描述；同一场景先裹浴巾后换裙子的，主版只写首次出镜造型，后续换装/换状态交给变体条目表达。禁止把其他角色的衣物或道具（手机、钥匙、包等）写进该角色 outfit。\n'
+          + '【整件式衣物·强制】浴巾、浴袍、浴衣、披风、斗篷等整件式穿着写成「身上只裹着一条X」或「身披X」，不得拆成上装+下装；剧本说「裹着浴巾」就是一条，不要补下装。\n'
+          + '【不堆砌套话·强制】只写剧本能确认或按身份合理补的必要信息，禁止用「体态匀称、身高中等、脸型端正、五官平和、肤色自然」这类无信息量套话凑字数；剧本没写的五官/体型宁可省略，不要编造。\n'
           + '【description 禁止项·强制】绝不写入：场景、地点、环境、陈设、天气光线；动作与事件（跪、擦、走、说话）；对白和引号内容；其他人物及人物关系；情节与情绪事件；剧本格式符号（▲、【】、"第X集"、场景头"内/外 日/夜"）；"未知、不详、信息未知、待补充"；任何给模型的指令或"【一致性】【剧情动作】"这类模板块。\n'
           + '【结构化字段·强制】人物条目除 description 外，必须同时输出以下字段，便于服务端校验与重拼：\n'
           + '  appearance: { build（体型身高）, hair（发型发色发长）, face（脸型与眉/眼/鼻/下颌）, skin（肤色与质感） }；\n'
@@ -5362,6 +5364,35 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const baseAsset = baseAssets.find(x => x.id === baseId) || existingAssets.find(x => x.id === baseId);
         const saved = upsertOne({ ...a, variant_of: baseId }, true, baseAsset);
         if (saved) assets.push(saved);
+      }
+      // 兜底补变体：直接从剧本换装句生成，不依赖模型或上游条目处理
+      {
+        const scriptFull = String((S.getScript(projectId) || {}).content || source || '');
+        const reCache = new Map();
+        for (const b of baseAssets) {
+          if (!b || b.type !== '人物') continue;
+          const nm = String(b.name || '').trim();
+          if (!nm) continue;
+          let re = reCache.get(nm);
+          if (!re) {
+            re = new RegExp(`${nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^。；\\n]{0,30}?(?:换上|换穿|换成|改穿|穿上|披上)(?:了)?(?:一[条件套双])?([^，。；\\n]{2,16})`, 'g');
+            reCache.set(nm, re);
+          }
+          let m; let hit = '';
+          while ((m = re.exec(scriptFull))) { if (m[1]) { hit = m[1].trim(); break; } }
+          if (!hit || /主版|原版/.test(hit)) continue;
+          const vName = `${nm}（换装）`;
+          if (assets.some((x) => x && x.name === vName)) continue;
+          const dup = db.prepare("SELECT id FROM na_extracted_assets_v2 WHERE project_id=? AND type='人物' AND json_extract(data,'$.name')=?").get(projectId, vName);
+          if (dup) continue;
+          const vText = assetDesc.buildVariantDescription(nm, `换穿${hit}`);
+          const vSaved = upsertOne({
+            type: '人物', name: vName, description: vText,
+            variant_type: 'derivative', variant_of_name: nm, variant_label: '换装',
+            state_description: `换穿${hit}`, gender: b.gender, age: b.age,
+          }, true, b);
+          if (vSaved) { assets.push(vSaved); log.info?.(`已按剧本换装句补建变体 ${vName}`); }
+        }
       }
       // 「生成资产」一并产出站位与场景：这两类都是剧本里写死的结构化信息，
       // 按剧本【场景N：】确定性生成，不交给 LLM（LLM 时提时不提会导致数量随机波动）。

@@ -21,7 +21,7 @@ const CATEGORY_RES = [
   ['发型', /发|辫|髻|刘海|寸头|长发|短发|卷发|束发|盘发/],
   ['五官', /脸|眼|眉|鼻|唇|嘴|下颌|颧骨|五官|面容|额头|耳/],
   ['肤色', /肤色|皮[肤色]|白|黑|蜡黄|苍白|古铜|麦色|红润/],
-  ['服饰', /穿|衣|衫|袍|裙|裤|鞋|靴|外套|披风|斗篷|甲|帽|围巾|手套|腰带|配饰|耳环|项链/],
+  ['服饰', /穿|衣|衫|袍|裙|裤|鞋|靴|外套|披风|斗篷|甲|帽|围巾|手套|腰带|配饰|耳环|项链|浴巾|毛巾|裹|身着|身披/],
 ];
 
 const OUTFIT_KEYS = ['top', 'bottom', 'outerwear', 'shoes', 'accessories'];
@@ -67,17 +67,30 @@ function buildDescription(fields) {
     clean(ap.skin),
   ]);
   const ov = (v) => dropUnknownPhrases(clean(v));
-  const CLOTH_RE = /衣|衫|袍|裙|裤|鞋|靴|外套|铠甲|短甲|软甲|皮甲|帽|斗篷|披风|大褂|衬衫|T恤|卫衣|西装|风衣|制服|背心|短袖|长袖|夹克|牛仔|浴巾|毛巾|睡衣|围裙|手套/;
+  const CLOTH_RE = /衣|衫|袍|裙|裤|鞋|靴|外套|铠甲|短甲|软甲|皮甲|帽|斗篷|披风|大褂|衬衫|T恤|卫衣|西装|风衣|制服|背心|短袖|长袖|夹克|牛仔|浴巾|毛巾|睡衣|围裙|手套|赤脚|裸足/;
   const cw = (v) => { const x = ov(v); return CLOTH_RE.test(x) ? x : ''; };
   const ACC_RE = /眼镜|耳环|耳钉|项链|手镯|手链|腰带|围巾|帽子|戒指|发簪|发带|头饰|胸针|领带|领结|手套/;
   const accText = ov(of.accessories);
-  const outfit = joinParts([
-    cw(of.top) ? `上装为${cw(of.top)}` : '',
-    cw(of.bottom) ? `下装为${cw(of.bottom)}` : '',
-    cw(of.outerwear) ? `外套为${cw(of.outerwear)}` : '',
-    cw(of.shoes) ? (/未穿|赤脚|无鞋/.test(cw(of.shoes)) ? '赤脚' : `脚穿${cw(of.shoes)}`) : '',
-    accText && ACC_RE.test(accText) ? `配饰为${accText}` : '',
-  ]);
+  const wholeText = ov(of.top) || ov(of.bottom);
+  const isWhole = /浴巾|浴袍|浴衣/.test(wholeText);
+  let outfit;
+  if (isWhole) {
+    // 浴巾/浴袍是整件式，不能拆成上装+下装
+    let w = wholeText.replace(/^(?:身上|只|裹着|一条|条|上装为|下装为)\s*/g, '').replace(/^一条/, '').trim();
+    outfit = joinParts([
+      w ? `身上只裹着一条${w}` : '',
+      cw(of.shoes) ? (/未穿|赤脚|无鞋/.test(cw(of.shoes)) ? '赤脚' : `脚穿${cw(of.shoes)}`) : '',
+      accText && ACC_RE.test(accText) ? `配饰为${accText}` : '',
+    ]);
+  } else {
+    outfit = joinParts([
+      cw(of.top) ? `上装为${cw(of.top)}` : '',
+      cw(of.bottom) ? `下装为${cw(of.bottom)}` : '',
+      cw(of.outerwear) ? `外套为${cw(of.outerwear)}` : '',
+      cw(of.shoes) ? (/未穿|赤脚|无鞋/.test(cw(of.shoes)) ? '赤脚' : `脚穿${cw(of.shoes)}`) : '',
+      accText && ACC_RE.test(accText) ? `配饰为${accText}` : '',
+    ]);
+  }
   const marks = Array.isArray(f.marks) ? f.marks.map(clean).filter(Boolean) : [];
   const text = joinParts([head, body, outfit, marks.join('，')]);
   return text ? text + '。' : '';
@@ -115,7 +128,7 @@ function parseFieldsFromText(text, gender, age) {
       skin: pick(/(?:肤色|皮肤)[^，。；]{0,12}/),
     },
     outfit: {
-      top: raw(/(?:上装|上衣|身穿|穿着|身着)[^，。；]{0,18}/),
+      top: raw(/(?:上装|上衣|身穿|穿着|身着|身上只裹着|只裹着|裹着|披着)[^，。；]{0,18}/),
       bottom: raw(/(?:下装|裤子|长裤|短裤|裙)[^，。；]{0,14}/),
       outerwear: raw(/(?:外套|外衣|斗篷|披风|大衣|夹克|甲)[^，。；]{0,14}/),
       shoes: raw(/(?:鞋|靴)[^，。；]{0,12}/),
@@ -132,7 +145,7 @@ function validateDescription(text, opts) {
   const t = clean(text);
   const reasons = [];
   if (!t) reasons.push('描述为空');
-  if (t.length < 40) reasons.push(`长度不足（${t.length}<40）`);
+  if (t.length < 12) reasons.push(`长度不足（${t.length}<12）`);
   if (t.length > 220) reasons.push(`长度超限（${t.length}>220）`);
   if (FORMAT_MARKS.test(t)) reasons.push('含剧本格式符号（▲/【】/第X集/场景头）');
   if (DIALOGUE_RE.test(t)) reasons.push('含对白或"人名（…）："格式');
@@ -146,9 +159,9 @@ function validateDescription(text, opts) {
   }
   if (t && /[，、；：]$|[,;:]$/.test(t)) reasons.push('句子在半句处被截断');
   const coverage = CATEGORY_RES.filter(([, re]) => re.test(t)).map(([k]) => k);
-  if (coverage.length < 4) reasons.push(`外貌类别覆盖不足（${coverage.length}<4：${coverage.join('/') || '无'}）`);
-  // 服饰必须落到具体部位，否则「外套为甲油」这类脏数据会溜过校验
-  if (!/上装|下装|外套|脚穿|赤脚/.test(t)) reasons.push('缺少具体服饰（上装/下装/外套/鞋）');
+  if (coverage.length < 2) reasons.push(`外貌类别覆盖不足（${coverage.length}<2：${coverage.join('/') || '无'}）`);
+  // 衣物必须落到具体描述，否则「外套为甲油」这类脏数据会溜过校验
+  if (!/上装|下装|外套|脚穿|赤脚|裹着|披着|身着|身穿/.test(t)) reasons.push('缺少具体服饰');
   if (o.gender && (o.gender === '男' || o.gender === '女') && !new RegExp(o.gender === '男' ? '男' : '女').test(t)) {
     reasons.push('与 gender 字段不一致');
   }
@@ -179,7 +192,7 @@ function validateVariantDescription(text, baseName, baseWardrobe) {
   const bw = clean(baseWardrobe);
   if (bw && clean(body) === bw) reasons.push('与主版服饰/状态完全相同');
   // 变体只写变化：不得重复主版那一套服饰（例如主版浴巾、变体又写浴巾）
-  if (bw) {
+  if (bw && !/换穿|换上|换成|改穿/.test(body)) {
     const baseNouns = (bw.match(/浴巾|浴袍|毛巾|衬衫|T恤|卫衣|外套|风衣|西装|制服|睡衣|家居服|吊带裙|连衣裙|短裙|长裙|长裤|短裤|牛仔裤|皮靴|皮鞋|布鞋|拖鞋|大衣|夹克|背心/g) || []);
     if (baseNouns.some((n) => body.includes(n))) reasons.push('变体重复了主版服饰，只写换成什么');
   }
@@ -192,26 +205,29 @@ function minimalDescription(fields) {
   const g = clean(f.gender) === '男' || clean(f.gender) === '女' ? clean(f.gender) : '';
   const a = clean(f.age_group || f.age);
   const of = f.outfit || {};
-  const CLOTH_RE2 = /衣|衫|袍|裙|裤|鞋|靴|外套|铠甲|短甲|软甲|皮甲|帽|斗篷|披风|浴巾|毛巾|睡衣|围裙|手套/;
+  const CLOTH_RE2 = /衣|衫|袍|裙|裤|鞋|靴|外套|铠甲|短甲|软甲|皮甲|帽|斗篷|披风|浴巾|毛巾|睡衣|围裙|手套|赤脚|裸足/;
   const ACC_RE2 = /眼镜|耳环|耳钉|项链|手镯|手链|腰带|围巾|帽子|戒指|发簪|发带|头饰|胸针|领带|领结|手套/;
   const cwv = (v) => { const x = dropUnknownPhrases(clean(v)); return CLOTH_RE2.test(x) ? x : ''; };
   const accv = (v) => { const x = dropUnknownPhrases(clean(v)); return ACC_RE2.test(x) ? x : ''; };
-  const outfit = joinParts([
-    cwv(of.top) ? `上装为${cwv(of.top)}` : '',
-    cwv(of.bottom) ? `下装为${cwv(of.bottom)}` : '',
-    cwv(of.outerwear) ? `外套为${cwv(of.outerwear)}` : '',
-    cwv(of.shoes) ? (/未穿|赤脚|无鞋/.test(cwv(of.shoes)) ? '赤脚' : `脚穿${cwv(of.shoes)}`) : '',
-    accv(of.accessories) ? `配饰为${accv(of.accessories)}` : '',
-  ]);
+  const whole = cwv(of.top) || cwv(of.bottom) || '';
+  const isWhole = /浴巾|浴袍|浴衣/.test(whole);
+  const outfit = isWhole
+    ? joinParts([
+      `身上只裹着一条${whole.replace(/^(?:身上|只|裹着|一条|条|上装为|下装为)\s*/g, '').replace(/^一条/, '')}`,
+      cwv(of.shoes) ? (/未穿|赤脚|无鞋/.test(cwv(of.shoes)) ? '赤脚' : `脚穿${cwv(of.shoes)}`) : '',
+      accv(of.accessories) ? `配饰为${accv(of.accessories)}` : '',
+    ])
+    : joinParts([
+      cwv(of.top) ? `上装为${cwv(of.top)}` : '',
+      cwv(of.bottom) ? `下装为${cwv(of.bottom)}` : '',
+      cwv(of.outerwear) ? `外套为${cwv(of.outerwear)}` : '',
+      cwv(of.shoes) ? (/未穿|赤脚|无鞋/.test(cwv(of.shoes)) ? '赤脚' : `脚穿${cwv(of.shoes)}`) : '',
+      accv(of.accessories) ? `配饰为${accv(of.accessories)}` : '',
+    ]);
   const head = joinParts([a, g ? g + '性' : '']);
-  const filler = joinParts([
-    '体态匀称，身高中等',
-    g === '女' ? '发型为齐肩常见发型' : '发型为常见短发',
-    '脸型端正，五官平和',
-    '肤色自然',
-  ]);
-  const cloth = outfit || '上装为素色日常上衣，下装为深色长裤，脚穿深色布鞋';
-  const text = joinParts([head, filler, cloth]);
+  // 不堆砌「体态匀称/脸型端正/五官平和/肤色自然」这类无依据套话，只写剧本可确认的服饰
+  const cloth = outfit || '身着常见日常服装';
+  const text = joinParts([head, cloth]);
   return (text || '人物外貌待补充') + '。';
 }
 
