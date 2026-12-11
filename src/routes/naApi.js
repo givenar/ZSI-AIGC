@@ -4972,7 +4972,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           const e = entries[i];
           if (e.type !== '人物' || e.variant_type !== 'derivative') continue;
           const base = mains.find((m) => assetNameKey(m.name) === assetNameKey(e.variant_of_name));
-          const baseWardrobe = base ? String(base.wardrobe || base.__descFields?.outfit?.top || '') : '';
+          const baseWardrobe = base ? String(base.description || base.wardrobe || base.__descFields?.outfit?.top || '') : '';
           const change = String(e.state_description || e.variant_label || '').trim()
             || String(e.description || '').replace(/^基于[^，,]{1,20}[，,：:]/, '').trim();
           const vd = assetDesc.validateVariantDescription(
