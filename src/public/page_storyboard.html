@@ -3320,17 +3320,20 @@ dialog [hidden]{display:none!important}
         // 前置提示词为空时用项目风格配置兜底，保证导入画布时提示词带统一前缀。
         var inherited = String(sb.inherited_prompt || '').trim();
         if (!inherited) {
+          // 风格前缀统一取项目风格（服务端下发），不再写死 3D 国风（2026-12-11）。
           var style = '';
           try {
-            var cfg = await fetch('/api/project-prompt-config?projectId=' + encodeURIComponent(workflowProjectId), {cache: 'no-store'}).then(function(r){return r.json();});
-            style = String(cfg && (cfg.style_prompt || cfg.style || '') || '').trim();
+            var st = await fetch('/api/project-asset-style?projectId=' + encodeURIComponent(workflowProjectId), {cache: 'no-store'}).then(function(r){return r.json();});
+            style = String(st && (st.asset_style_zh || st.style_name) || '').trim();
           } catch (_) {}
-          inherited = style || '3D国风动漫风格';
+          inherited = style || '';
           // 轻量持久化，不带 scenes，避免触碰分镜版本与冲突校验
-          fetch('/api/storyboard/inherited-prompt', {
-            method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({inherited_prompt: inherited}),
-          }).catch(function(){});
+          if (inherited) {
+            fetch('/api/storyboard/inherited-prompt', {
+              method: 'POST', headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({inherited_prompt: inherited}),
+            }).catch(function(){});
+          }
         }
         inheritedPromptEl.value = inherited;
         savedInheritedPrompt = inherited;

@@ -1531,9 +1531,11 @@
   const PREVIOUS_DEFAULT_PROP_PROMPT  = `道具/物品参考图，纯色空白背景，写实质感，突出材质与细节纹理，生成三视图：左侧为正面图（完整展示道具全貌），中间为45度侧视图（展现立体轮廓与厚度），右侧为局部细节特写（放大展示关键纹理、文字、磨损痕迹等标志性特征）。三视图必须保持完全一致的材质、颜色、尺寸比例和光影风格，严禁在画面中生成任何多余的文字、编号或标注。`;
   const DEFAULT_PROP_PROMPT  = `道具/物品参考图，纯色空白背景，写实质感，突出材质与细节纹理，生成三视图：左侧为正面图（完整展示道具全貌），中间为45度侧视图（展现立体轮廓与厚度），右侧为局部细节特写（放大展示关键纹理、文字、磨损痕迹等标志性特征）。三视图必须保持完全一致的材质、颜色、尺寸比例和光影风格，严禁在画面中生成任何多余的文字、编号或标注。`;
 
-  // 默认统一画风：3D 国风动漫。四种资产类型共用同一风格前缀，避免逐张随机出图导致
-  // 人物/场景/道具风格互不相同。用户可在「生图提示词配置」里改成自己的风格。
-  const DEFAULT_STYLE_PROMPT = '3D国风动漫风格';
+  // 默认统一画风：由服务端按「项目风格（style_snapshot）」下发（/api/project-asset-style），
+  // 前端不再写死 3D 国风——否则选了「仿真人」也会带上 3D 风格前缀（2026-12-11 修复）。
+  let DEFAULT_STYLE_PROMPT = '';
+  // 历史前端默认值：保存过这个值的项目视为「没自定义过风格」，统一改用项目风格。
+  const LEGACY_DEFAULT_STYLE_PROMPTS = ['3D国风动漫风格'];
   let promptConfig = {};
   function applyPromptConfigDefaults(cfg) {
     cfg['人物'] = { style_prompt: DEFAULT_STYLE_PROMPT, default_prompt: DEFAULT_CHAR_PROMPT, ...(cfg['人物'] || {}) };
@@ -1548,11 +1550,28 @@
   // renderGrid() 会用 composePrompt() 算只读展示文本，必须等这份配置真正从后端取到
   // 之后再渲染，不然会闪一下默认提示词又被换掉——所以启动时用 Promise.all 等它。
   async function loadPromptConfig() {
+    // 先取项目风格（唯一权威来源），再读项目模板配置。
+    let projectStyleZh = '';
+    try {
+      const rs = await fetch('/api/project-asset-style');
+      if (rs.ok) {
+        const d = await rs.json();
+        projectStyleZh = String(d.asset_style_zh || d.style_name || '').trim();
+      }
+    } catch (_) {}
+    DEFAULT_STYLE_PROMPT = projectStyleZh;
     try {
       const r = await fetch('/api/project-prompt-config');
       promptConfig = applyPromptConfigDefaults(r.ok ? (await r.json() || {}) : {});
     } catch {
       promptConfig = applyPromptConfigDefaults({});
+    }
+    if (projectStyleZh) {
+      for (const t of ['人物', '场景', '人物站位', '道具']) {
+        const cfg = promptConfig[t] || (promptConfig[t] = {});
+        const cur = String(cfg.style_prompt || '').trim();
+        if (!cur || LEGACY_DEFAULT_STYLE_PROMPTS.includes(cur)) cfg.style_prompt = projectStyleZh;
+      }
     }
   }
   function savePromptConfigToServer() {
@@ -1561,12 +1580,10 @@
     }).catch(() => {});
   }
 
-  function assetRenderStyle(style, item, semantic) {
-    const value = String(style || '').trim();
-    // Expand only the short Guoman preset; preserve deliberately customized styles.
-    const shortName = value.replace(/[\s，,。.!！；;、·-]/g, '').toLowerCase();
-    if (item.type !== '人物' || semantic?.nonHuman || item.variant_type === 'derivative' || !['3d国风', '3d国漫', '3d国风动漫风格', '3d国漫动漫风格'].includes(shortName)) return value;
-    return value + '\n中国3D动画电影角色设定：风格化CG建模，清晰简练的五官轮廓，动画材质与柔和棚光，皱纹以简洁雕刻形体表现，保持描述中的年龄、脸型和正常身体比例。纯白无景背景。';
+  function assetRenderStyle(style, item) {
+    // 风格文本统一来自项目风格（服务端下发），这里不再把预设展开成写死的 3D 段落。
+    // 服务端会在拼装时剔除任何历史风格段落并按项目 style_snapshot 重新加前缀。
+    return String(style || '').trim();
   }
 
   function composeNativeAssetPrompt(item) {
@@ -2306,6 +2323,18 @@
             ${!primaryReady ? `<div style="font-size:11px;color:#f87171;margin-top:2px">⚠ 请先上传或生成原版图</div>` : ''}
           </div>
         </div>`;
+    }
+
+    // 提示词清理 / 主版更新提示（后端字段，仅展示，不拦截）：
+    // prompt_cleaned=服务端已剔除场景/动作描述；desc_flagged=存量描述含场景/动作，建议核对。
+    if (item.prompt_cleaned) {
+      const removed = (item.prompt_cleaned_removed || []).join('；');
+      variantBadge += `<span class="tag" title="${escHtml(removed || '已剔除场景/动作描述')}" style="font-size:10px;padding:2px 7px;flex-shrink:0;background:rgba(96,165,250,.15);color:#60a5fa;cursor:help">已清理场景/动作</span>`;
+    } else if (item.desc_flagged) {
+      variantBadge += `<span class="tag" title="描述里出现场景/环境/动作，生图时会被服务端剔除，建议手动核对" style="font-size:10px;padding:2px 7px;flex-shrink:0;background:rgba(251,191,36,.15);color:#fbbf24;cursor:help">描述含场景/动作，建议核对</span>`;
+    }
+    if (item.base_updated) {
+      variantBadge += `<span class="tag amber" style="font-size:10px;padding:2px 7px;flex-shrink:0">主版已更新，建议重新生成</span>`;
     }
 
     // 子场景自身（不含子场景的变体，那种已经走上面 isDerivative 分支、依赖的是子场景自己的

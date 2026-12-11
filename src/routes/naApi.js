@@ -42,6 +42,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const skillPack = require('../services/skillPackService');
   const remoteConfig = require('../services/remoteConfig');
   const { inferApproxAge, normalizeAge } = require('../services/ageInfer');
+  // 资产生图提示词的唯一拼装/清洗入口（白名单 + 风格剔除 + 变体身份锁）
+  const assetPrompt = require('../services/assetPromptService.js');
+  const promptAudit = require('../services/promptAuditService.js');
 
   // ── 资产提取任务治理（2026-12-06）──────────────────────────────────────
   // PM2 重启会打断进程内所有正在跑的资产提取任务。
@@ -1663,8 +1666,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const projectId = pid(req);
     try { healStalledAssetImages(projectId); } catch (_) {}
     const rows = S.listExtractedAssets(projectId);
+    const decorated = decorateAssetsForClient(rows);
     // 列表里把 base64 图落成 /static URL，避免几十 MB 的响应导致分镜页导入画布失败。
-    res.json(rows.map((row) => {
+    res.json(decorated.map((row) => {
       const image = row?.image_url;
       if (!image || !String(image).startsWith('data:')) return row;
       return { ...row, image_url: materializeAssetImageUrl(req, image), has_image: true };
@@ -2754,10 +2758,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   router.get('/extracted-assets/:id', (req, res) => {
     const a = S.getExtractedAsset(req.params.id);
     if (!a) return fail(res, '资产不存在', 404);
+    const base = a.variant_of ? assetByIdSafe(a.variant_of) : null;
+    const decorated = decorateAssetForClient(a, base);
     if (String(req.query.station_manifest || '') === '1' || String(req.query.station_manifest || '').toLowerCase() === 'true') {
-      return res.json({ ...a, station_manifest: buildStationManifest(a), station_excluded_refs: a.station_excluded_refs || [], manual_ref_asset_ids: a.manual_ref_asset_ids || [] });
+      return res.json({ ...decorated, station_manifest: buildStationManifest(a), station_excluded_refs: a.station_excluded_refs || [], manual_ref_asset_ids: a.manual_ref_asset_ids || [] });
     }
-    res.json(a);
+    res.json(decorated);
   });
   // 补齐站位参考图：本站已能用同名人物/场景资产图作参考，无需额外生成；
   // 这里刷新清单并回写资产，让前端跳过 prepare 阶段直接进入提交。
@@ -2817,21 +2823,38 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 服装自然"没有变化"（2026-12-06 修复）。
     const clean = { ...base };
     for (const k of ['id', 'image_url', 'remote_image_url', 'task_id', 'task_phase',
-      'task_message', 'task_error', 'status', 'edited_image_prompt', 'error']) delete clean[k];
+      'task_message', 'task_error', 'status', 'edited_image_prompt', 'error',
+      // 变体只保存可变部分：身份字段（性别/年龄/五官/脸型/发型/肤色/体型/标志特征）
+      // 一律读主版，不再在变体上单独存储（2026-12-11）。
+      'identity', 'identity_text', 'identity_fields', 'age', 'gender',
+      'prompt_cleanup', 'base_updated', 'base_updated_at']) delete clean[k];
     const custom = String(req.body?.image_prompt || '').trim();
-    const wardrobe = extractWardrobeText(base.image_prompt || base.description);
+    const wardrobe = String(base.wardrobe || base.wardrobe_text || '').trim()
+      || extractWardrobeText(base.image_prompt || base.description);
     const stateText = custom || '把原版服装换成该变体应有的服装与外观，或写明哪一处破损、染血、湿透';
-    const v = S.upsertExtractedAsset(base.project_id || pid(req), {
-      ...clean,
+    const draft = {
       id: S.uid('asset_'),
+      type: base.type,
       name: req.body?.name || base.name,
       description: withVariantBasePrefix(base.name, custom || ''),
-      image_prompt: buildVariantPrompt(base.name, wardrobe, stateText, ''),
-      episodes: req.body?.episodes || base.episodes,
+      wardrobe,
       variant_type: 'derivative',
       variant_of: base.id,
+      identity_source: base.id,
+      variant_schema: 2,
       variant_label: custom ? (custom.slice(0, 12) + (custom.length > 12 ? '…' : '')) : '变体',
       state_description: stateText,
+    };
+    // 变体提示词由服务端拼装：风格前缀 + 主版身份逐字复制 + 可变服饰/状态
+    draft.image_prompt = base.type === '人物'
+      ? assetPrompt.composeVariantPrompt(base, draft, {
+        template: projectPromptTemplate(base.project_id || pid(req), '人物'),
+      }).prompt
+      : buildVariantPrompt(base.name, wardrobe, stateText, '');
+    const v = S.upsertExtractedAsset(base.project_id || pid(req), {
+      ...clean,
+      ...draft,
+      episodes: req.body?.episodes || base.episodes,
     });
     ok(res, { asset: v });
   });
@@ -3037,45 +3060,130 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // 拼提示词 → 风格注入 → 调底层生图 → 写 job.response → patch 资产。
   // job 由调用方先建好；「首次提交」与「变体等待主版完成后自动继续」共用此函数，
   // 保证两条路径的提示词约束/时代注入/参考图处理完全一致。
+  // 项目级模板（后台「生图提示词配置」按项目存储）：只取 default_prompt 作为版面模板，
+  // style_prompt 一律不用——风格只认项目 style_snapshot，避免前端写死的风格段落混入。
+  function projectPromptTemplate(projectId, type) {
+    const fallback = type === '场景' ? assetPrompt.DEFAULT_SCENE_TEMPLATE
+      : type === '道具' ? assetPrompt.DEFAULT_PROP_TEMPLATE : assetPrompt.DEFAULT_CHAR_TEMPLATE;
+    try {
+      const cfg = S.getPromptConfig(projectId) || {};
+      const t = String((cfg[type] && cfg[type].default_prompt) || '').trim();
+      if (t) return assetPrompt.stripStyleText(t).text || fallback;
+    } catch (_) {}
+    return fallback;
+  }
+  function assetByIdSafe(id) {
+    if (!id) return null;
+    try { return S.getExtractedAsset(id); } catch (_) { return null; }
+  }
+  // 读取时补「变体从主版继承身份」与「存量描述含场景/动作」标记。
+  // 只影响接口响应，不改数据库里任何已有资产内容（2026-12-11）。
+  function decorateAssetForClient(a, base) {
+    if (!a) return a;
+    const out = { ...a };
+    if (a.variant_type === 'derivative' && a.variant_of) {
+      const b = base || null;
+      if (b) {
+        out.age = a.age || b.age || '';
+        out.gender = a.gender || b.gender || '';
+        out.base_name = b.name || '';
+        out.identity_from_base = true;
+        out.identity_text = a.identity_text || b.identity_text || '';
+      }
+    }
+    if (a.type === '人物' && a.variant_type !== 'derivative') {
+      const cleaned = assetPrompt.cleanCharacterText(`${a.image_prompt || ''}\n${a.description || ''}`);
+      out.desc_flagged = !!(cleaned.changed || (a.prompt_cleanup && a.prompt_cleanup.cleaned));
+      if (out.desc_flagged) out.desc_flag_text = '描述含场景/动作，建议核对';
+      if (a.prompt_cleanup && a.prompt_cleanup.cleaned) {
+        out.prompt_cleaned = true;
+        out.prompt_cleaned_removed = a.prompt_cleanup.removed || [];
+        out.prompt_cleaned_text = '已清理场景/动作描述';
+      }
+    }
+    if (a.base_updated) out.base_updated_hint = '主版已更新，建议重新生成';
+    return out;
+  }
+  function decorateAssetsForClient(rows) {
+    const byId = new Map((rows || []).map((a) => [String(a && a.id), a]));
+    return (rows || []).map((a) => decorateAssetForClient(a, a && a.variant_of ? byId.get(String(a.variant_of)) : null));
+  }
+
   async function submitImageGeneration(b, projectId, job) {
     const storagePaths = imageStoragePaths();
+    // 文本内容以数据库资产为唯一真相；前端只允许传 id/模型/尺寸等选择项，
+    // 不再采信前端拼好的整段提示词（历史上前端会写死「3D国风动漫风格」）。
+    const dbAsset = assetByIdSafe(b.id);
+    const assetType = String((dbAsset && dbAsset.type) || b.asset_type || '');
     let refUrls = await ensureVariantBaseRef(b.id, await resolveImageRefUrls(b.ref_urls));
     // 严格对齐梦漫：站位参考图直接用资产库原图（多视图拼图），不做裁剪。
     // 一致性靠「文件N是谁」前缀 + 结构化字段绑定 + 主体数校验保证。
     // 历史 swapStationRefCrops 裁剪链路已停用（函数保留仅为不再引用的旧数据兼容）。
-    if (String(b.asset_type || '') === '人物站位' && refUrls.length > STATION_MAX_REFERENCE_IMAGES) {
+    if (assetType === '人物站位' && refUrls.length > STATION_MAX_REFERENCE_IMAGES) {
       log.errorw('站位参考图超过上限，已截断', {
         asset_id: b.id || null, count: refUrls.length, kept: STATION_MAX_REFERENCE_IMAGES,
       });
       refUrls = refUrls.slice(0, STATION_MAX_REFERENCE_IMAGES);
     }
     // 风格由服务端统一拼装：用户手写提示词只追加，不覆盖风格前缀
-    let rawPrompt = String(b.asset_type || '') === '人物站位'
-      ? stationPromptWithTemplate(b.image_prompt || b.prompt || b.asset_name || '', b.station_prompt_override)
-      : (b.image_prompt || b.prompt || b.asset_name || '');
+    let rawPrompt = '';
+    let cleanupInfo = { cleaned: false, removed: [] };
+    if (assetType === '人物站位') {
+      const src = String((dbAsset && (dbAsset.image_prompt || dbAsset.description))
+        || b.image_prompt || b.prompt || b.asset_name || '');
+      rawPrompt = stationPromptWithTemplate(assetPrompt.stripStyleText(src).text,
+        (dbAsset && dbAsset.station_prompt_override) || b.station_prompt_override);
+      const edited = String((dbAsset && dbAsset.edited_image_prompt) || '').trim();
+      if (edited) rawPrompt += '\n' + assetPrompt.stripStyleText(edited).text;
+    } else if (assetType === '人物') {
+      const template = projectPromptTemplate(projectId, '人物');
+      if (dbAsset && dbAsset.variant_type === 'derivative') {
+        // 变体：身份逐字复制主版，只允许改服饰/状态；身份字段不读变体自身。
+        const baseAsset = assetByIdSafe(dbAsset.variant_of);
+        const composed = assetPrompt.composeVariantPrompt(baseAsset, dbAsset, { template });
+        rawPrompt = composed.prompt;
+        cleanupInfo = { cleaned: composed.cleaned, removed: composed.removed };
+      } else {
+        const composed = assetPrompt.composeCharacterPrompt(dbAsset || b, { template });
+        rawPrompt = composed.prompt;
+        cleanupInfo = { cleaned: composed.cleaned, removed: composed.removed };
+      }
+    } else {
+      // 场景 / 道具 / 其它：描述保留，但剔除历史风格段与前端模板，由服务端补模板。
+      const src = String((dbAsset && (dbAsset.image_prompt || dbAsset.description))
+        || b.image_prompt || b.prompt || b.asset_name || '');
+      const edited = String((dbAsset && dbAsset.edited_image_prompt) || '').trim();
+      const template = projectPromptTemplate(projectId, assetType);
+      rawPrompt = [
+        assetPrompt.stripStyleText(src).text,
+        template,
+        edited ? assetPrompt.stripStyleText(edited).text : '',
+      ].filter(Boolean).join('\n');
+    }
     // 场景资产必须纯空镜；道具只画本体（单张/批量/自动继续三处统一）。
-    if (String(b.asset_type || '') === '场景' && !/无人物|空镜|无需人物/.test(rawPrompt)) {
+    if (assetType === '场景' && !/无人物|空镜|无需人物/.test(rawPrompt)) {
       rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，纯空镜环境画面，画面内不出现任何人物、人影、人物剪影或手部特写，只表现空间结构与陈设';
     }
-    if (String(b.asset_type || '') === '道具' && !/无人物|不出现任何人物/.test(rawPrompt)) {
+    if (assetType === '道具' && !/无人物|不出现任何人物/.test(rawPrompt)) {
       rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，画面内不出现任何人物、人影、人物剪影、手部特写或人物身体部位，只表现道具本体的结构与细节';
     }
     let eraInfo = { era: 'unknown', negative: '' };
-    if (String(b.asset_type || '') === '人物') {
+    if (assetType === '人物') {
       const eraOut = eraSafeCharacterPrompt(projectId, rawPrompt);
       rawPrompt = eraOut.prompt;
       eraInfo = eraOut;
     }
     const styledOut = styled('asset', projectId, rawPrompt);
-    if (String(b.asset_type || '') === '道具') styledOut.prompt = propSafeStylePrompt(styledOut.prompt);
-    if (String(b.asset_type || '') === '场景') styledOut.prompt = sceneSafeStylePrompt(styledOut.prompt);
+    if (assetType === '道具') styledOut.prompt = propSafeStylePrompt(styledOut.prompt);
+    if (assetType === '场景') styledOut.prompt = sceneSafeStylePrompt(styledOut.prompt);
     if (eraInfo.negative) {
       styledOut.negative_prompt = [styledOut.negative_prompt, eraInfo.negative].filter(Boolean).join(', ');
     }
+    const finalModel = pickModel(b, 'image');
     const result = await imageClient.createAndGenerateImage(db, log, {
       drama_id: 0,
       prompt: styledOut.prompt,
-      model: pickModel(b, 'image'),
+      model: finalModel,
       size: b.size || '1024x1024',
       user_negative_prompt: [styledOut.negative_prompt, b.negative_prompt || b.user_negative_prompt ||
         remoteConfig.getPrompt('image_negative_prompt', remoteConfig.getLogic('image.negative_prompt', ''))]
@@ -3085,6 +3193,21 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       storage_local_path: storagePaths.storageLocalPath,
     });
     const genId = result?.id || null;
+    // 证据链：记录这次真正发给模型的内容（仅管理员可查）
+    promptAudit.record(db, log, {
+      account_id: requestContext.currentAccountId(), project_id: projectId,
+      asset_id: b.id || '', asset_type: assetType,
+      asset_name: String((dbAsset && dbAsset.name) || b.asset_name || ''),
+      job_id: job && job.id, purpose: 'asset',
+      style_key: styledOut.meta && styledOut.meta.style_key,
+      style_name: styledOut.meta && styledOut.meta.style_name,
+      style_source: styledOut.meta && (styledOut.meta.from_snapshot ? 'snapshot' : 'project_or_config'),
+      ratio: styledOut.meta && styledOut.meta.ratio,
+      model: finalModel || '', provider: '', size: b.size || '1024x1024',
+      prompt: styledOut.prompt, negative_prompt: styledOut.negative_prompt,
+      ref_count: refUrls.length, ref_ids: refUrls, cleaned: cleanupInfo.cleaned, removed: cleanupInfo.removed,
+      config_version: `skill_asset=${remoteConfig.getPrompt('asset_extract_system', '') ? 'db' : 'default'}`,
+    });
     S.updateJob(job.id, {
       status: 'processing',
       response: {
@@ -3375,6 +3498,19 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           if (linkedAsset) {
             S.ensureAssetLibraryLink(linkedAsset);
             // 严格对齐梦漫：站位参考图用原图，不再后台生成裁剪版。
+            // 主版重新出图 → 已有变体标记「主版已更新，建议重新生成」，只打标不删不改图。
+            try {
+              if (linkedAsset.type === '人物' && linkedAsset.variant_type !== 'derivative') {
+                for (const v of S.listExtractedAssets(linkedAsset.project_id)) {
+                  if (v && v.variant_type === 'derivative' && String(v.variant_of) === String(assetId)) {
+                    S.patchExtractedAsset(v.id, { base_updated: true, base_updated_at: new Date().toISOString() });
+                  }
+                }
+              } else if (linkedAsset.variant_type === 'derivative' && linkedAsset.base_updated) {
+                // 变体自己重新生成成功，清除提示
+                S.patchExtractedAsset(assetId, { base_updated: false });
+              }
+            } catch (_) {}
           }
           // 主版生成成功 → 异步释放等待它的变体（2026-12-08 第二轮 r1-4）。
           // waitingVariantsOf 只查 status=waiting_base，释放后即转 processing，天然幂等。
@@ -3618,7 +3754,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const assetSystemPrompt = remoteConfig.getPrompt('asset_extract_system', '');
       // 专业方法包（资产提取环节）：只提升人·物·场判定与描述质量，不新增资产；后台可单独启停。
       const baseAssetSystem = assetSystemPrompt || ('你是专业的影视资产提取助手，只输出 JSON。\n' + promptContracts.ASSET_EXTRACT_SYSTEM);
-      const systemPrompt = skillPack.apply(db, 'asset', baseAssetSystem);
+      const systemPrompt = skillPack.apply(db, 'asset', baseAssetSystem)
+        // 服务端字段契约（2026-12-11）：人物描述只写外观，不写场景/动作/对白。
+        // 即使模型没照做，生图前也会被白名单剔除，这里只是减少污染源头。
+        + '\n\n【人物描述字段要求（服务端强制）】\n'
+        + '- description/image_prompt 只写人物外观：性别、年龄感、五官、脸型、发型（款式/颜色/长度）、肤色、体型、服饰、配饰、标志性特征。\n'
+        + '- 禁止在人物描述里写：场景与地点、环境与陈设、剧情动作与事件、其他人物、道具互动、情绪事件、镜头语言（景别/运镜/机位）。\n'
+        + '- 同一人物的状态变化（受伤/湿透/换装）写到独立的 state 字段，不要混进 description。';
       // 后台「场景提取」(code=code) /「道具提取」(code=co) 模板作为品类细则注入。
       // 这两条模板本身是「只提取单品类」的完整 system 提示词，直接当 system 会与三品类提取
       // 冲突，因此只取其细则部分（跳过「本次任务：只提取XX」首句），作为 user prompt 的
@@ -4688,6 +4830,24 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               return /衣|袍|服|裙|裤|衫|褙子|襦裙|西装|T恤|夹克|外套|毛衣|长裙|短袖/.test(look)
                 ? 'inferred_unconfirmed' : 'no_wardrobe';
             })(),
+            // 结构化身份（2026-12-11）：变体的唯一身份来源；人物生图走白名单拼装。
+            ...(isVariant ? {} : (() => {
+              const parsed = assetPrompt.parseIdentity(`${a.image_prompt || ''}\n${a.description || ''}`);
+              const cleanedRaw = assetPrompt.cleanCharacterText(`${a.image_prompt || ''}\n${a.description || ''}`);
+              return {
+                identity: {
+                  gender_age: parsed.gender_age, face: parsed.face, features: parsed.features,
+                  hair: parsed.hair, skin: parsed.skin, body: parsed.body, signature: parsed.signature,
+                },
+                identity_text: parsed.appearance,
+                wardrobe: parsed.wardrobe,
+                prompt_cleanup: {
+                  cleaned: !!cleanedRaw.changed,
+                  removed: cleanedRaw.dropped.slice(0, 40),
+                  at: new Date().toISOString(),
+                },
+              };
+            })()),
           } : {}),
           episodes: episodeCodes,
           status: old?.status || 'idle',
@@ -4697,6 +4857,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           next.variant_of = a.variant_of;
           next.variant_label = a.variant_label;
           next.state_description = a.state_description;
+          // 变体只保存可变部分：身份字段一律读主版（2026-12-11 新字段，仅影响今后新生成）
+          next.identity_source = baseAsset?.id || a.variant_of;
+          next.variant_schema = 2;
+          next.wardrobe = String(a.wardrobe || '').trim() || assetPrompt.wardrobeOf(a.state_description || '');
+          delete next.identity;
+          delete next.identity_text;
+          delete next.age;
+          delete next.gender;
+          delete next.prompt_cleanup;
           if (baseAsset?.is_lead) next.is_lead = true;
         } else if (a.type === '人物') {
           next.variant_type = 'primary';
