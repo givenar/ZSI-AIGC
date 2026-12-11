@@ -24,7 +24,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function api(p, { method = 'GET', body, token } = {}) {
   const res = await fetch(BASE + p, {
     method,
-    headers: { 'Content-Type': 'application/json', cookie: 'na_site_token=' + token },
+    headers: {
+      'Content-Type': 'application/json',
+      cookie: 'na_site_token=' + token,
+      'x-forwarded-host': 'northaigc.cn',
+      'x-forwarded-proto': 'https',
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
@@ -66,7 +71,7 @@ async function run() {
     tokens[a.key] = token;
   }
   const setSkill = (enabled) => {
-    db.prepare("UPDATE na_skill_pack_config SET enabled=? WHERE key='asset'").run(enabled ? 1 : 0);
+    db.prepare("UPDATE na_skill_pack_config SET enabled=? WHERE skey='asset'").run(enabled ? 1 : 0);
   };
   const out = { script_chars: SCRIPT.length, modes: {}, diff: {} };
   try {
