@@ -4872,8 +4872,11 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           if (!v.ok) { e.__descBuilt = built; needRepair.push({ entry: e, reasons: v.reasons }); }
           else { e.description = built; e.desc_audit = { version: assetDesc.DESC_SPEC_VERSION, ok: true, reasons: [], coverage: v.coverage }; }
         }
-        if (needRepair.length) {
-          const list = needRepair.map((x) => `- ${x.entry.name}（当前问题：${x.reasons.slice(0, 3).join('；')}）`).join('\n');
+        // 只为「脏内容」再调一次模型；仅长度/覆盖不足这类直接本地兜底，避免整体变慢
+        const HARD_REASON = /场景|动作|对白|其他人物|格式|未知|截断|第二套|重复/;
+        const hardPending = needRepair.filter((x) => HARD_REASON.test(x.reasons.join('|')));
+        if (hardPending.length) {
+          const list = hardPending.map((x) => `- ${x.entry.name}（当前问题：${x.reasons.slice(0, 3).join('；')}）`).join('\n');
           const repairPrompt = '下面人物的外貌描述不合格，请只补结构化外观字段，不要写场景/动作/对白。\n'
             + '严格只输出 JSON 数组，元素字段：name、gender（男|女）、age（儿童|少年|青年|中年|老年）、'
             + 'appearance{build,hair,face,skin}、outfit{top,bottom,outerwear,shoes,accessories}、marks[]、inferred_fields[]。\n'
@@ -5246,9 +5249,19 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const upsertOne = (a, isVariant, baseAsset) => {
         const old = isVariant ? existingVariantByKey.get(a.__key) : existingByKey.get(a.__key);
         // 同一资产可能跨多集出现：按单集重新生成时要在旧绑定基础上追加。
-        const episodeCodes = [...new Set([...(old?.episodes || []), ...a.episodes])]
+        const episodes = [...new Set([...(Array.isArray(old?.episodes) ? old.episodes : []), ...(Array.isArray(a.episodes) ? a.episodes : [])])]
           .sort((x, y) => episodeNumberAny(x) - episodeNumberAny(y));
-        const descText = String(isVariant ? withVariantBasePrefix(baseAsset?.name, a.description) : a.description || '');
+        const descText0 = String(isVariant ? withVariantBasePrefix(baseAsset?.name, a.description) : a.description || '');
+        // 最后一道闸：人物描述不合格绝不入库，直接用最小干净描述兜底（宁可简短，也不放剧本原文）
+        let descText = descText0;
+        if (!isVariant && a.type === '人物' && descText0) {
+          const chk0 = assetDesc.validateDescription(descText0, { name: a.name, gender: a.gender, age: a.age });
+          if (!chk0.ok) {
+            const f0 = a.__descFields || assetDesc.parseFieldsFromText(descText0, a.gender, a.age);
+            descText = assetDesc.minimalDescription(f0) || descText0;
+            log.warnw?.('描述未通过校验，已替换为最小干净描述', { name: a.name, reasons: chk0.reasons.slice(0, 3) });
+          }
+        }
         const next = {
           id: old?.id || S.uid('asset_'), type: a.type, name: a.name,
           description: descText,
@@ -5293,7 +5306,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               };
             })()),
           } : {}),
-          episodes: episodeCodes,
+          episodes,
           status: old?.status || 'idle',
         };
         if (isVariant) {
@@ -5390,6 +5403,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             type: '人物', name: vName, description: vText,
             variant_type: 'derivative', variant_of_name: nm, variant_label: '换装',
             state_description: `换穿${hit}`, gender: b.gender, age: b.age,
+            episodes: Array.isArray(b.episodes) ? b.episodes : [],
           }, true, b);
           if (vSaved) { assets.push(vSaved); log.info?.(`已按剧本换装句补建变体 ${vName}`); }
         }
