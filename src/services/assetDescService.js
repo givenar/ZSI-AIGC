@@ -11,7 +11,7 @@ const DESC_SPEC_VERSION = '2026-12-11.1';
 const SCENE_WORDS = /书房|客厅|卧室|厨房|教室|办公室|走廊|大厅|院子|街道|街口|巷子|门口|屋内|房间|窗外|沙发|书桌|椅子|床|柜子|茶几|餐桌|公交站|站牌|楼道|电梯|车内|车内饰|地板|地砖|天花|墙面|灯下|灯前/;
 const ACTION_WORDS = /坐|站|跪|躺|蹲|抱|拿|握|推门|走进|走出|跑|转身|低头|抬头|看向|盯着|擦|(?<![水干])洗(?![过旧涤得成白])|递|接|喝|吃|抬|举|抓|扯|摔|抱紧|回头|点头|摇头|说话|问道|答道|喊道|哭|笑|叹|沉默|皱眉|咬牙/;
 const FORMAT_MARKS = /[▲△●]|【|】|第\s*\d+\s*集|\b(?:内|外)\s*[日夜晨昏]/;
-const UNKNOWN_WORDS = /信息未知|未知|不详|待补充|不确定|无法判断|未明确|未有明确|为空字符串|为空|推断|推测/;
+const UNKNOWN_WORDS = /信息未知|未知|不详|待补充|不确定|无法判断|未明确|未有明确|为空字符串|为空|推断|推测|推定/;
 const DIALOGUE_RE = /[“"「『][^”"」』]{2,}[”"」』]|[\u4e00-\u9fa5A-Za-z]{1,6}\s*[（(][^）)]{1,20}[）)]\s*[：:]/;
 
 // 外貌覆盖类别：年龄性别 / 体型 / 发型 / 五官 / 肤色 / 服饰
@@ -28,7 +28,10 @@ const OUTFIT_KEYS = ['top', 'bottom', 'outerwear', 'shoes', 'accessories'];
 const APPEARANCE_KEYS = ['build', 'hair', 'face', 'skin'];
 
 function clean(v) {
-  return String(v == null ? '' : v).replace(/\s+/g, ' ').replace(/[；;]{2,}/g, '；').trim();
+  return String(v == null ? '' : v)
+    .replace(/(?:推断|推测|推定)(?:为|是|约)?/g, '')
+    .replace(/结合[^，。；]{0,8}/g, '')
+    .replace(/\s+/g, ' ').replace(/[；;]{2,}/g, '；').trim();
 }
 
 /** 「长度及颜色未说明」「为空字符串」「（颜色为推断）」这类占位短语没有信息量，拼装前剔除。 */
@@ -38,7 +41,7 @@ function dropUnknownPhrases(s) {
     .replace(/[（(][^）)]{0,12}(?:推断|推测|未知|待确认)[^）)]*[）)]/g, '')
     .split(/[，,；;]/)
     .map((x) => x.trim())
-    .filter((x) => x && !/未说明|未描述|未提及|未明确|未有明确|不明|不详|未知|无法判断|待补充|待确认|为空字符串|为空|无内容|暂无/.test(x))
+    .filter((x) => x && !/未说明|未描述|未提及|未明确|未有明确|不明|不详|未知|无法判断|待补充|待确认|为空字符串|为空|无内容|暂无|剧本|原文/.test(x))
     .join('，');
 }
 
@@ -64,14 +67,16 @@ function buildDescription(fields) {
     clean(ap.skin),
   ]);
   const ov = (v) => dropUnknownPhrases(clean(v));
+  const CLOTH_RE = /衣|衫|袍|裙|裤|鞋|靴|外套|铠甲|短甲|软甲|皮甲|帽|斗篷|披风|大褂|衬衫|T恤|卫衣|西装|风衣|制服|背心|短袖|长袖|夹克|牛仔|浴巾|毛巾|睡衣|围裙|手套/;
+  const cw = (v) => { const x = ov(v); return CLOTH_RE.test(x) ? x : ''; };
   const ACC_RE = /眼镜|耳环|耳钉|项链|手镯|手链|腰带|围巾|帽子|戒指|发簪|发带|头饰|胸针|领带|领结|手套/;
   const accText = ov(of.accessories);
   const outfit = joinParts([
-    ov(of.top) ? `上装为${ov(of.top)}` : '',
-    ov(of.bottom) ? `下装为${ov(of.bottom)}` : '',
-    ov(of.outerwear) ? `外套为${ov(of.outerwear)}` : '',
-    ov(of.shoes) ? (/未穿|赤脚|无鞋/.test(ov(of.shoes)) ? '赤脚' : `脚穿${ov(of.shoes)}`) : '',
-    ov(of.accessories) && ACC_RE.test(accText) ? `配饰为${accText}` : '',
+    cw(of.top) ? `上装为${cw(of.top)}` : '',
+    cw(of.bottom) ? `下装为${cw(of.bottom)}` : '',
+    cw(of.outerwear) ? `外套为${cw(of.outerwear)}` : '',
+    cw(of.shoes) ? (/未穿|赤脚|无鞋/.test(cw(of.shoes)) ? '赤脚' : `脚穿${cw(of.shoes)}`) : '',
+    accText && ACC_RE.test(accText) ? `配饰为${accText}` : '',
   ]);
   const marks = Array.isArray(f.marks) ? f.marks.map(clean).filter(Boolean) : [];
   const text = joinParts([head, body, outfit, marks.join('，')]);
@@ -140,6 +145,8 @@ function validateDescription(text, opts) {
   if (t && /[，、；：]$|[,;:]$/.test(t)) reasons.push('句子在半句处被截断');
   const coverage = CATEGORY_RES.filter(([, re]) => re.test(t)).map(([k]) => k);
   if (coverage.length < 4) reasons.push(`外貌类别覆盖不足（${coverage.length}<4：${coverage.join('/') || '无'}）`);
+  // 服饰必须落到具体部位，否则「外套为甲油」这类脏数据会溜过校验
+  if (!/上装|下装|外套|脚穿|赤脚/.test(t)) reasons.push('缺少具体服饰（上装/下装/外套/鞋）');
   if (o.gender && (o.gender === '男' || o.gender === '女') && !new RegExp(o.gender === '男' ? '男' : '女').test(t)) {
     reasons.push('与 gender 字段不一致');
   }
@@ -190,7 +197,7 @@ function minimalDescription(fields) {
     '脸型端正，五官平和',
     '肤色自然',
   ]);
-  const cloth = outfit || (g === '女' ? '身穿素色日常上衣与长裤' : '身穿素色日常上衣与长裤');
+  const cloth = outfit || '上装为素色日常上衣，下装为深色长裤，脚穿深色布鞋';
   const text = joinParts([head, filler, cloth]);
   return (text || '人物外貌待补充') + '。';
 }

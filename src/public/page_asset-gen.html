@@ -2350,11 +2350,8 @@
     }
 
     // 提示词清理 / 主版更新提示（后端字段，仅展示，不拦截）：
-    // prompt_cleaned=服务端已剔除场景/动作描述；desc_flagged=存量描述含场景/动作，建议核对。
-    if (item.prompt_cleaned) {
-      const removed = (item.prompt_cleaned_removed || []).join('；');
-      variantBadge += `<span class="tag" title="${escHtml(removed || '已剔除场景/动作描述')}" style="font-size:10px;padding:2px 7px;flex-shrink:0;background:rgba(96,165,250,.15);color:#60a5fa;cursor:help">已清理场景/动作</span>`;
-    } else if (item.desc_flagged) {
+    // desc_flagged=存量描述含场景/动作，建议核对。场景/动作清理标签已按需求下线。
+    if (item.desc_flagged) {
       variantBadge += `<span class="tag" title="描述里出现场景/环境/动作，生图时会被服务端剔除，建议手动核对" style="font-size:10px;padding:2px 7px;flex-shrink:0;background:rgba(251,191,36,.15);color:#fbbf24;cursor:help">描述含场景/动作，建议核对</span>`;
     }
     if (item.base_updated) {

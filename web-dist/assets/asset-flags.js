@@ -103,21 +103,13 @@
     if (!nameEl) return;
     var asset = byName[norm(nameEl.textContent)];
     if (!asset) return;
-    var needClean = !!(asset.desc_flagged || asset.prompt_cleaned_text);
+    // 「已清理场景/动作描述」标签已按需求下线，只保留「主版已更新」提示。
     var needBase = !!asset.base_updated_hint;
-    if (!needClean && !needBase) return;
+    if (!needBase) return;
 
     card.__assetFlagDone = true;
     var body = card.querySelector('.asset-body') || nameEl.parentNode;
 
-    if (needClean) {
-      var box = detailBox(asset);
-      var b1 = chip('已清理场景/动作描述', 'warn', function () {
-        box.style.display = box.style.display === 'none' ? 'block' : 'none';
-      }, '描述里曾包含场景/动作/台词，生图时已剔除，点开查看');
-      nameEl.appendChild(b1);
-      body.appendChild(box);
-    }
     if (needBase) {
       nameEl.appendChild(chip('主版已更新，建议重新生成', 'info', null, asset.base_updated_hint));
     }

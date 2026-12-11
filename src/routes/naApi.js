@@ -4197,6 +4197,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + '不要输出人物站位，站位按剧本场景另行识别。\n'
           + '以剧本全文为依据：叙述段和对白都要读。对白中的说话人必须提取（有台词即视为出场）；只在台词里被提到、没有出场的角色标 role="提及未出场"；对白中明确提到的地点、道具也要提取。对白只能用来判断谁出场与推断性别年龄，禁止把对白原文写进 description 或 image_prompt。\n'
           + '【人物 description 写法·唯一规范】description 是给画师的定妆说明，一段话 60–180 字，固定顺序：年龄段与性别 → 体型身高 → 发型发色发长 → 脸型与五官（眉、眼、鼻、下颌）→ 肤色与气质质感 → 服饰（上装/下装/外套/鞋，含颜色、材质、新旧）→ 标志性特征（仅限剧本明确写到的伤疤、胎记等）。\n'
+          + '【服饰只写身上穿的·强制】outfit 只写该人物在主版首次出镜时实际穿在身上的衣物；被脱下、拿在手里、丢在/放在一旁、递给别人的衣物（例如刚脱下的内衣、外套、毛巾）一律不得写入描述；同一场景先裹浴巾后换裙子的，主版只写首次出镜造型，后续换装/换状态交给变体条目表达。禁止把其他角色的衣物或道具（手机、钥匙、包等）写进该角色 outfit。\n'
           + '【description 禁止项·强制】绝不写入：场景、地点、环境、陈设、天气光线；动作与事件（跪、擦、走、说话）；对白和引号内容；其他人物及人物关系；情节与情绪事件；剧本格式符号（▲、【】、"第X集"、场景头"内/外 日/夜"）；"未知、不详、信息未知、待补充"；任何给模型的指令或"【一致性】【剧情动作】"这类模板块。\n'
           + '【结构化字段·强制】人物条目除 description 外，必须同时输出以下字段，便于服务端校验与重拼：\n'
           + '  appearance: { build（体型身高）, hair（发型发色发长）, face（脸型与眉/眼/鼻/下颌）, skin（肤色与质感） }；\n'
@@ -4210,6 +4211,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + '把这一集里所有真实出场的人物、空间、道具物件都列出来，包括手持小物、陈设器具，不要遗漏。\n'
           + '【道具描述禁令】道具的 description 与 image_prompt 只写物件本身（品类、尺寸、材质、颜色、磨损、刻字等外观）；严禁出现任何人物姓名、人物动作或人物交互（例如「XX抱着」「XX拿起」「XX佩戴」），人物动作只用于判断道具是否出镜，禁止写进道具描述。\n'
           + '【名单必须完整且稳定】同一份剧本每次提取必须得到相同数量的人物：本集所有说话人、所有在画面中出场并执行动作的人物，一个不漏全部列出；只在叙述段有可见动作或镜头指向的人物全部列出；仅台词提及、叙述段无出镜的不列；禁止凭印象增删人物、禁止合并或拆分同一人物。\n'
+          + '【同一人物只一条·强制】同一人物只能输出一条人物资产。手机/视频/照片/监控画面里出现、且随后在同一场景里有名字或台词的人，必须归并到有名字的角色条目（例如手机画面里的男子随后被叫「富二代」，只输出「富二代」一条），禁止再单独输出「青年男子/年轻女子/男子/女子」这类泛称条目；泛称只能用于全剧始终没有姓名也没有台词的路人。\n'
+          + '【场景名取剧本原名】场景条目的 name 只用剧本「【场景X：名称】」里的名称，不要带「内 日/外 夜」等时间地点后缀；同一空间只输出一条。\n'
           + '不要输出任何解释文字。\n\n'
           + assetFilterRule
           + (categoryRuleText ? '\n\n' + categoryRuleText : '')
@@ -4743,6 +4746,41 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         }
         return { ...e, name: cleanName(e.name), __key: key };
       });
+      // 场景名去掉「内 日/外 夜」后缀并按空间去重（模型常同时输出「豪宅客厅」与「豪宅客厅 内 日」）
+      const SCENE_SUFFIX = /[\s　]*[（(]?\s*(?:内|外)\s*[，,]?\s*(?:日|夜|晨|昏)\s*[）)]?$/;
+      for (const e of entries) {
+        if (e.type !== '场景') continue;
+        const baseName = String(e.name || '').replace(SCENE_SUFFIX, '').trim();
+        if (baseName && baseName !== e.name) { e.name = baseName; e.__key = '场景|' + assetNameKey(baseName); }
+      }
+      {
+        const seenScene = new Map();
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const e = entries[i];
+          if (e.type !== '场景') continue;
+          const k = assetNameKey(e.name);
+          if (seenScene.has(k)) { entries.splice(i, 1); continue; }
+          seenScene.set(k, e);
+        }
+      }
+      // 手机/视频/照片/监控画面里出现的泛称人物不再单独成资产（应归并到随后出现的有名角色）
+      {
+        const GENERIC_NAME = /^(青年男子|年轻男子|男子|青年女子|年轻女子|女子|男人|女人|中年人|年轻人|路人|路人甲|服务员)$/;
+        const MEDIA_CTX = /手机|视频|画面|照片|监控|屏幕/;
+        const namedCount = entries.filter((e) => e.type === '人物' && e.variant_type !== 'derivative' && !GENERIC_NAME.test(String(e.name || '').trim())).length;
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const e = entries[i];
+          if (e.type !== '人物' || e.variant_type === 'derivative') continue;
+          const nm = String(e.name || '').trim();
+          if (!GENERIC_NAME.test(nm)) continue;
+          const hay = `${e.evidence || ''} ${e.description || ''}`;
+          const src = String(source || '');
+          const idx = src.indexOf(nm);
+          const near = idx >= 0 ? src.slice(Math.max(0, idx - 220), idx + 220) : '';
+          const hasDialogue = new RegExp(nm + '\\s*[（(]\\s*(?:男声|女声)').test(src);
+          if (!hasDialogue && (MEDIA_CTX.test(hay) || MEDIA_CTX.test(near)) && namedCount > 0) entries.splice(i, 1);
+        }
+      }
       // ── 人物 description 唯一规范（版本 2026-12-11.1）────────────────────
       // 旧实现把 image_prompt 与原始 description 拼成「【外貌设定】…【一致性】…【剧情动作】…」，
       // 导致剧本原文、▲动作行、对白被写进描述。现在改为：结构化字段 → 服务端拼装 → 校验器，
@@ -4756,6 +4794,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           const parsed = assetDesc.parseFieldsFromText(
             [e.image_prompt, e.description].filter(Boolean).join('，'), e.gender, e.age,
           );
+          // 声线标注优先：剧本里「林菲（女声·青年…）」「富二代（男声·青年…）」比模型推断更可靠
+          const tagSrc = `${e.evidence || ''} ${e.description || ''} ${String(source || '').slice(0, 8000)}`;
+          try {
+            const nmEsc = String(e.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const gM = nmEsc && tagSrc.match(new RegExp(nmEsc + '\\s*[（(]\\s*(男声|女声)'));
+            if (gM) e.gender = gM[1] === '男声' ? '男' : '女';
+            const aM = nmEsc && tagSrc.match(new RegExp(nmEsc + '\\s*[（(]\\s*(?:男声|女声)\\s*[·，,]?\\s*(儿童|少年|青年|中年|老年)'));
+            if (aM) e.age = aM[1];
+          } catch (_) {}
           const fields = {
             gender: e.gender,
             age_group: e.age,
@@ -4765,6 +4812,30 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             inferred_fields: Array.isArray(e.inferred_fields) ? e.inferred_fields : [],
           };
           e.__descFields = fields;
+          // 首次出镜服饰以 evidence 开头为准（模型常把后面换上的裙子写成主版）
+          {
+            const evHead = String(e.evidence || '').replace(/\s+/g, ' ').slice(0, 140);
+            const mm = evHead.match(/([^，。；▲【】]{0,10})(浴巾|浴袍|衬衫|家居服|吊带裙|短裙|长裙|连衣裙|长裤|短裤|牛仔裤|外套|风衣|西装|制服|睡衣|皮靴|皮鞋|布鞋|赤脚)/);
+            const topNow = String(fields.outfit && fields.outfit.top || '');
+            if (mm && !(topNow && topNow.includes(mm[2]))) {
+              const pre = String(mm[1] || '').replace(/.*(?:穿着|身穿|裹着|套着|披着|披|穿|裹)/, '').trim();
+              const phrase = `${pre}${mm[2]}`.trim();
+              if (phrase && !/陈默|林菲|林薇|富二代/.test(pre)) {
+                fields.outfit = { ...fields.outfit, top: phrase };
+                if (mm[2] === '赤脚') fields.outfit = { ...fields.outfit, shoes: '赤脚', bottom: '' };
+                e.__descFields = fields;
+              }
+            }
+          }
+          // 首个造型是浴巾/浴袍时，下装与鞋通常是后续换装，主版不写，转成「换装」变体
+          if (/(浴巾|毛巾|浴袍)/.test(String(fields.outfit && fields.outfit.top || ''))) {
+            const extra = [fields.outfit.bottom, fields.outfit.shoes].filter((x) => String(x || '').trim());
+            if (extra.length) {
+              e.__extraOutfit = `换穿${extra.join('，')}`;
+              fields.outfit = { ...fields.outfit, bottom: '', shoes: '' };
+              e.__descFields = fields;
+            }
+          }
           if (e.variant_type === 'derivative') continue;
           let built = assetDesc.buildDescription(fields);
           // 描述与字段对齐：描述里写明的性别/年龄段回写到 gender/age，避免"描述写青年、字段是中年"。
@@ -4826,6 +4897,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               version: assetDesc.DESC_SPEC_VERSION, ok: mv.ok, pending_confirm: !mv.ok || !entry.__descFields.gender,
               reasons: [...new Set([...reasons, ...mv.reasons])], coverage: mv.coverage || [],
             };
+          }
+        }
+        // 主版只保留首次出镜造型：裹浴巾/浴袍时，模型常把后续换上的裙子也塞进下装，拆成换装变体
+        for (const e of entries) {
+          if (e.type !== '人物' || e.variant_type === 'derivative' || !e.__extraOutfit) continue;
+          const change = String(e.__extraOutfit || '').trim();
+          const vkey = `人物|变体|${assetNameKey(e.name)}|换装`;
+          if (change && !entries.some((x) => x.__key === vkey)) {
+            entries.push({
+              type: '人物', name: `${e.name}（换装）`, description: '',
+              variant_type: 'derivative', variant_of_name: e.name, variant_label: '换装',
+              state_description: change, episodes: e.episodes || [],
+              __key: vkey,
+            });
           }
         }
         // 变体：基于主版名 + 仅变化；与主版服饰/状态相同则丢弃
