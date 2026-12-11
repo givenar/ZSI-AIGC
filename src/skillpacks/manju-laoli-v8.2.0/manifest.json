@@ -1,0 +1,41 @@
+{
+  "pack": "manju-laoli-skill",
+  "version": "8.2.0-SLIM",
+  "vendor": "漫剧老李（Short-Drama Director Suite）",
+  "license": "MIT",
+  "source_archive": "manju-laoli-skill-V8.2.0-SLIM.zip",
+  "integrated_at": "2026-12-11",
+  "source_docs": {
+    "script": [
+      "sd-script-engine/SKILL.md",
+      "sd-script-engine/references/shootability-and-pacing-v51.md"
+    ],
+    "storyboard": [
+      "sd-storyboard-engine/SKILL.md"
+    ],
+    "asset": [
+      "sd-asset-engine/SKILL.md",
+      "sd-asset-engine/references/three-list-extraction.md"
+    ]
+  },
+  "modules": {
+    "script": {
+      "title": "剧本（小说转剧本 / 剧本编辑）",
+      "file": "script.md",
+      "default_enabled": true,
+      "token_budget": 1100
+    },
+    "storyboard": {
+      "title": "剧本转分镜 / 分镜",
+      "file": "storyboard.md",
+      "default_enabled": true,
+      "token_budget": 1300
+    },
+    "asset": {
+      "title": "人物/场景/道具资产提取",
+      "file": "asset.md",
+      "default_enabled": true,
+      "token_budget": 1300
+    }
+  }
+}
