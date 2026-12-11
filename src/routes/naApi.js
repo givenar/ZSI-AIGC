@@ -4812,6 +4812,24 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             inferred_fields: Array.isArray(e.inferred_fields) ? e.inferred_fields : [],
           };
           e.__descFields = fields;
+          // 主版服饰只保留一套：同一字段里出现第二套衣物（另有/此前/换穿/再穿…）时只取第一套
+          {
+            const CLOTH_SEG = /衣|衫|袍|裙|裤|鞋|靴|浴巾|毛巾|外套|斗篷|披风|夹克|卫衣|制服/;
+            const cut = (v) => {
+              const parts = String(v || '').split(/[，,；;]/).map((x) => x.trim()).filter(Boolean);
+              if (parts.length <= 1) return String(v || '');
+              const tailHasCloth = parts.slice(1).some((p) => CLOTH_SEG.test(p) || /另有|此前|随后|换穿|换上|再穿|后来/.test(p));
+              return tailHasCloth ? parts[0] : String(v || '');
+            };
+            fields.outfit = {
+              top: cut(fields.outfit.top),
+              bottom: cut(fields.outfit.bottom),
+              outerwear: cut(fields.outfit.outerwear),
+              shoes: cut(fields.outfit.shoes),
+              accessories: cut(fields.outfit.accessories),
+            };
+            e.__descFields = fields;
+          }
           // 首次出镜服饰以 evidence 开头为准（模型常把后面换上的裙子写成主版）
           {
             const evHead = String(e.evidence || '').replace(/\s+/g, ' ').slice(0, 140);

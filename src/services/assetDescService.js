@@ -185,10 +185,16 @@ function minimalDescription(fields) {
   const g = clean(f.gender) === '男' || clean(f.gender) === '女' ? clean(f.gender) : '';
   const a = clean(f.age_group || f.age);
   const of = f.outfit || {};
+  const CLOTH_RE2 = /衣|衫|袍|裙|裤|鞋|靴|外套|铠甲|短甲|软甲|皮甲|帽|斗篷|披风|浴巾|毛巾|睡衣|围裙|手套/;
+  const ACC_RE2 = /眼镜|耳环|耳钉|项链|手镯|手链|腰带|围巾|帽子|戒指|发簪|发带|头饰|胸针|领带|领结|手套/;
+  const cwv = (v) => { const x = dropUnknownPhrases(clean(v)); return CLOTH_RE2.test(x) ? x : ''; };
+  const accv = (v) => { const x = dropUnknownPhrases(clean(v)); return ACC_RE2.test(x) ? x : ''; };
   const outfit = joinParts([
-    of.top ? `上装为${clean(of.top)}` : '',
-    of.bottom ? `下装为${clean(of.bottom)}` : '',
-    of.outerwear ? `外套为${clean(of.outerwear)}` : '',
+    cwv(of.top) ? `上装为${cwv(of.top)}` : '',
+    cwv(of.bottom) ? `下装为${cwv(of.bottom)}` : '',
+    cwv(of.outerwear) ? `外套为${cwv(of.outerwear)}` : '',
+    cwv(of.shoes) ? (/未穿|赤脚|无鞋/.test(cwv(of.shoes)) ? '赤脚' : `脚穿${cwv(of.shoes)}`) : '',
+    accv(of.accessories) ? `配饰为${accv(of.accessories)}` : '',
   ]);
   const head = joinParts([a, g ? g + '性' : '']);
   const filler = joinParts([
