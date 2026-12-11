@@ -4903,6 +4903,22 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               }
               reasons.push(...v2.reasons);
             }
+            // 模型没给服饰时，从剧本里该人物首次出镜的句子补一套（只取紧邻出现的衣物词）
+            if (!String(entry.__descFields.outfit && entry.__descFields.outfit.top || '').trim()) {
+              const srcText = String(source || '');
+              const idx = srcText.indexOf(String(entry.name || ''));
+              if (idx >= 0) {
+                const win = srcText.slice(idx, idx + 80);
+                const mm = win.match(/(赤脚|超短白浴巾|浴巾|浴袍|毛巾|衬衫|T恤|家居服|睡袍|睡衣|吊带裙|连衣裙|短裙|长裙|裙子|长裤|短裤|牛仔裤|外套|风衣|西装|制服|夹克|卫衣|布鞋|皮鞋|拖鞋|靴)/);
+                if (mm) {
+                  if (mm[1] === '赤脚') entry.__descFields.outfit = { ...entry.__descFields.outfit, shoes: '赤脚' };
+                  else {
+                    const pre = win.slice(Math.max(0, mm.index - 6), mm.index).replace(/.*(?:穿着|身穿|裹着|套着|披着|披|穿|裹|着|的)/, '');
+                    entry.__descFields.outfit = { ...entry.__descFields.outfit, top: `${pre}${mm[1]}`.trim() };
+                  }
+                }
+              }
+            }
             let minimal = assetDesc.minimalDescription(entry.__descFields);
             let mv = assetDesc.validateDescription(minimal, { name: entry.name, gender: entry.__descFields.gender, age: entry.__descFields.age_group, otherNames });
             if (!mv.ok) {
@@ -4928,6 +4944,26 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               variant_type: 'derivative', variant_of_name: e.name, variant_label: '换装',
               state_description: change, episodes: e.episodes || [],
               __key: vkey,
+            });
+          }
+        }
+        // 确定性换装检测：剧本写明「X 换上/换穿/改穿…」时必须至少有一条换装变体，
+// 不再依赖模型是否记得输出变体条目。
+        {
+          const srcText = String(source || '');
+          for (const e of entries.filter((x) => x.type === '人物' && x.variant_type !== 'derivative')) {
+            const nm = String(e.name || '').trim();
+            if (!nm) continue;
+            const re = new RegExp(`${nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^。；\\n]{0,30}?(?:换上|换穿|换成|改穿|穿上|披上)(?:了)?(?:一[条件套双])?([^，。；\\n]{2,16})`, 'g');
+            let m; let hit = '';
+            while ((m = re.exec(srcText))) { if (m[1]) { hit = m[1].trim(); break; } }
+            if (!hit || /主版|原版/.test(hit)) continue;
+            const vkey = `人物|变体|${assetNameKey(nm)}|换装`;
+            if (entries.some((x) => x.__key === vkey)) continue;
+            entries.push({
+              type: '人物', name: `${nm}（换装）`, description: '',
+              variant_type: 'derivative', variant_of_name: nm, variant_label: '换装',
+              state_description: `换穿${hit}`, episodes: e.episodes || [], __key: vkey,
             });
           }
         }

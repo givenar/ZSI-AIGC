@@ -111,7 +111,7 @@ function cleanCharacterText(input) {
 }
 
 // 从一句里抽出「服饰/状态」部分（变体允许变化的部分）
-const WARDROBE_RE = /穿|衣|袍|裙|裤|衫|褂|鞋|靴|袜|帽|头巾|面纱|配饰|首饰|耳环|耳坠|项链|手镯|手链|戒指|围巾|腰带|外套|夹克|西装|T恤|毛衣|衬衣|衬衫|长裙|短裙|短袖|吊带|披风|斗篷|风衣|大衣|中山装|旗袍|汉服|制服|卫衣|补丁|赤脚|裸足|湿透|染血|破损|伤|疤|绷带|妆容/;
+const WARDROBE_RE = /穿|衣|袍|裙|裤|衫|褂|鞋|靴|袜|帽|头巾|面纱|配饰|首饰|耳环|耳坠|项链|手镯|手链|戒指|围巾|腰带|外套|夹克|西装|T恤|毛衣|衬衣|衬衫|长裙|短裙|短袖|吊带|披风|斗篷|风衣|大衣|中山装|旗袍|汉服|制服|卫衣|补丁|赤脚|裸足|湿透|染血|破损|伤|疤|绷带|妆容|浴巾|毛巾|浴袍|家居服|睡衣|吊带裙/;
 
 function wardrobeOf(text) {
   return splitClauses(text)
@@ -150,6 +150,9 @@ function parseIdentity(input) {
 /** 身份文本（人物提示词/变体身份锁的唯一来源） */
 function identityTextOf(asset, baseAsset) {
   const src = baseAsset || asset || {};
+  // 身份以最新 description 为准（identity_text/image_prompt 可能是旧模板产物，会与描述不一致）
+  const desc = String(src.description || '');
+  if (desc) return parseIdentity(desc).appearance || cleanCharacterText(desc).text;
   const stored = src.identity || src.identity_text;
   if (stored) {
     if (typeof stored === 'string') return stripStyleText(stored).text.trim();
@@ -158,7 +161,7 @@ function identityTextOf(asset, baseAsset) {
       .map((x) => String(x || '').trim()).filter(Boolean);
     if (parts.length) return parts.join('，');
   }
-  const raw = String(src.image_prompt || src.description || '');
+  const raw = String(src.image_prompt || '');
   // 主版没存结构化身份时，退回清洗后的外观整句，保证变体仍能逐字沿用主版描述。
   return parseIdentity(raw).appearance || cleanCharacterText(raw).text;
 }
@@ -186,12 +189,15 @@ function composeCharacterPrompt(asset, opts) {
   const opt = opts || {};
   const base = opt.baseAsset || null;
   const raw = String(
-    (asset && (asset.identity_text || asset.edited_image_prompt || asset.image_prompt || asset.description)) || ''
+    (asset && (asset.description || asset.image_prompt)) || ''
   );
-  let identity = identityTextOf(asset, base) || '';
-  // 身份文本再洗一遍并限长（模型偶尔把整段剧本塞进描述，这里兜底）
-  identity = cleanCharacterText(identity).text;
-  if (identity.length > 120) identity = identity.slice(0, 120).replace(/[，,][^，,]*$/, '');
+  const descText = String((asset && asset.description) || '').trim();
+  let identity = descText || identityTextOf(asset, base) || '';
+  if (!descText) {
+    // 仅在没有 description 时清洗+限长，避免截掉 description 里的服饰
+    identity = cleanCharacterText(identity).text;
+    if (identity.length > 120) identity = identity.slice(0, 120).replace(/[，,][^，,]*$/, '');
+  }
   const gender = String((asset && asset.gender) || '').trim();
   const age = String((asset && asset.age) || '').trim();
   const genderAge = [gender, age].filter((x) => x && x !== '信息未知').join('，');
@@ -200,9 +206,8 @@ function composeCharacterPrompt(asset, opts) {
     if (gender && gender !== '信息未知' && !/男|女/.test(identity)) identity = gender + '，' + identity;
     if (age && age !== '信息未知' && !/青年|中年|老年|少年|儿童/.test(identity)) identity = identity + '，' + age;
   }
-  let wardrobe = String(
-    (asset && (asset.wardrobe || asset.wardrobe_text || ''))
-  ).trim() || wardrobeOf(raw);
+  let wardrobe = descText ? '' : (String((asset && (asset.wardrobe || asset.wardrobe_text)) || '').trim()
+      || wardrobeOf(String((asset && asset.image_prompt) || '')));
   wardrobe = cleanCharacterText(wardrobe).text;
   if (wardrobe.length > 80) wardrobe = wardrobe.slice(0, 80).replace(/[，,][^，,]*$/, '');
   const cleaned = cleanCharacterText(raw);
@@ -233,8 +238,8 @@ function composeVariantPrompt(base, variant, opts) {
   const opt = opts || {};
   const baseName = String((base && base.name) || (variant && variant.variant_of_name) || '').trim();
   const identity = identityTextOf(null, base) || '';
-  const baseWardrobe = String((base && (base.wardrobe || base.wardrobe_text)) || '').trim()
-    || wardrobeOf(String((base && (base.image_prompt || base.description)) || ''));
+  const baseWardrobe = wardrobeOf(String((base && (base.description || base.image_prompt)) || ''))
+    || String((base && (base.wardrobe || base.wardrobe_text)) || '').trim();
   const stateRaw = String((variant && (variant.state_description || variant.variant_label)) || '');
   // 状态文本（换装/受伤/落雪等）只剔除场景标题、动作行与台词，不能用外观白名单硬过滤，
   // 否则「肩上落雪」这类合法状态会被丢掉。
