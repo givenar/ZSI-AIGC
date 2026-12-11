@@ -139,6 +139,8 @@ function validateDescription(text, opts) {
   if (UNKNOWN_WORDS.test(t)) reasons.push('含"未知/不详/待补充"');
   if (SCENE_WORDS.test(t)) reasons.push('含场景/地点/陈设');
   if (ACTION_WORDS.test(t)) reasons.push('含动作/事件动词');
+  // 主版一条造型：出现「另有/此前/随后换穿/换上/脱下」等换装叙述即为两套混写
+  if (/另有|此前(?:裹|穿|身)|随后(?:换穿|换上)|换穿|换上|再换上|脱下了?/.test(t)) reasons.push('主版混入第二套服饰或换装过程');
   for (const nm of (o.otherNames || [])) {
     if (nm && nm.length > 1 && nm !== o.name && t.includes(nm)) { reasons.push(`含其他人物名「${nm}」`); break; }
   }
@@ -176,6 +178,11 @@ function validateVariantDescription(text, baseName, baseWardrobe) {
   if (ACTION_WORDS.test(body)) reasons.push('含动作/事件');
   const bw = clean(baseWardrobe);
   if (bw && clean(body) === bw) reasons.push('与主版服饰/状态完全相同');
+  // 变体只写变化：不得重复主版那一套服饰（例如主版浴巾、变体又写浴巾）
+  if (bw) {
+    const baseNouns = (bw.match(/浴巾|浴袍|毛巾|衬衫|T恤|卫衣|外套|风衣|西装|制服|睡衣|家居服|吊带裙|连衣裙|短裙|长裙|长裤|短裤|牛仔裤|皮靴|皮鞋|布鞋|拖鞋|大衣|夹克|背心/g) || []);
+    if (baseNouns.some((n) => body.includes(n))) reasons.push('变体重复了主版服饰，只写换成什么');
+  }
   return { ok: reasons.length === 0, reasons };
 }
 
