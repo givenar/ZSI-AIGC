@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  // NorthAIGC 云端配置：后台「提示词 / 主题 / 风格 / 生成逻辑」在此落地到页面。
+  // 宙斯AIGC 云端配置：后台「提示词 / 主题 / 风格 / 生成逻辑」在此落地到页面。
   var CLOUD_API = "/config/public";
   var CACHE_KEY = 'na_site_config_v3';
   var cssVarMap = {

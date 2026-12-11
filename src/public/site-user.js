@@ -256,7 +256,7 @@
 
   function openAuth(mode) {
     state.mode = mode;
-    var html = '<h3>' + (mode === 'login' ? '登录 NorthAIGC' : '注册 NorthAIGC 账号') + '</h3>' +
+    var html = '<h3>' + (mode === 'login' ? '登录 宙斯AIGC' : '注册 宙斯AIGC 账号') + '</h3>' +
       '<div class="su-tabs"><button data-tab="login" class="' + (mode === 'login' ? 'on' : '') + '">登录</button>' +
       '<button data-tab="register" class="' + (mode === 'register' ? 'on' : '') + '">注册</button></div>' +
       '<form id="suAuthForm">' +

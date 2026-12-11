@@ -1,4 +1,4 @@
-// NorthAIGC 自有 API 数据层：替代原站 /api/*，全部落在本地 SQLite。
+// 宙斯AIGC 自有 API 数据层：替代原站 /api/*，全部落在本地 SQLite。
 // 字段命名与原站前端保持一致，做到前端零改动 1:1。
 const crypto = require('crypto');
 const styleService = require('./styleService.js');

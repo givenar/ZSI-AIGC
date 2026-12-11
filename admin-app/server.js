@@ -65,7 +65,7 @@ function superadminOnly(req, res, next) {
   next();
 }
 
-// ---------- 积分账本：同时更新 na_wallet（NorthAIGC 使用的表）与流水 ----------
+// ---------- 积分账本：同时更新 na_wallet（宙斯AIGC 使用的表）与流水 ----------
 function adjustCredits(accountId, delta, meta = {}) {
   const amount = Number(delta);
   if (!Number.isFinite(amount) || amount === 0) throw new Error('积分变动值无效');
@@ -348,7 +348,7 @@ app.delete('/api/admins/:id', superadminOnly, (req, res) => {
   ok(res);
 });
 
-// ---------- AI 模型通道（直接管理 NorthAIGC 的 ai_service_configs） ----------
+// ---------- AI 模型通道（直接管理 宙斯AIGC 的 ai_service_configs） ----------
 const MODEL_FIELDS = ['service_type', 'provider', 'name', 'base_url', 'api_key', 'model', 'default_model',
   'endpoint', 'query_endpoint', 'priority', 'is_default', 'is_active', 'api_protocol', 'settings'];
 
@@ -581,7 +581,7 @@ app.post('/api/users/:id/points', (req, res) => {
 app.delete('/api/users/:id', (req, res) => {
   const u = get('SELECT * FROM app_users WHERE id=?', req.params.id);
   if (!u) return fail(res, '用户不存在', 404);
-  if (u.account_id === 'acc_northaigc_local') return fail(res, '不能删除 NorthAIGC 原始本地账户');
+  if (u.account_id === 'acc_northaigc_local') return fail(res, '不能删除 宙斯AIGC 原始本地账户');
   run('DELETE FROM app_users WHERE id=?', u.id);
   ok(res);
 });

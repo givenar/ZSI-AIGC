@@ -1,0 +1,20 @@
+{
+  "id": "job_ab8e82a188c5cc1bb4a0",
+  "status": "done",
+  "state": "done",
+  "phase": "done",
+  "progress_percent": 100,
+  "message": "生成完成",
+  "error": null,
+  "elapsed_seconds": 35,
+  "meta": {
+    "phase": "done",
+    "status": "done",
+    "progress_percent": 100,
+    "image_url": "/static/library/images/ig_bd3d61af.png",
+    "remote_image_url": "/static/library/images/ig_bd3d61af.png",
+    "asset_id": "asset_scene_eb573fce6a482e34",
+    "message": "生成完成",
+    "elapsed_seconds": 35
+  }
+}

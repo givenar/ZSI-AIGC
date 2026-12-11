@@ -10,7 +10,7 @@
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-  <title>NorthAIGC · 分镜制作</title>
+  <title>宙斯AIGC · 分镜制作</title>
 
   <link rel="stylesheet" href="/workflow/source.css?v=20260830-workflow2">
 
@@ -23,10 +23,10 @@
   <meta name="workflow-account-id" content="account_2ffe3102a15d41d384ea313d8c0d69b0">
   <meta name="workflow-project-id" content="__PROJECT_ID__">
   <meta name="workflow-source-mode" content="false">
-  <link rel="icon" href="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20260903-icon1" type="image/png">
+  <link rel="icon" href="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20261210-icon1" type="image/png">
   <link rel="stylesheet" href="/workflow/brand.css?v=20260902-logo-preview1">
   <link rel="stylesheet" href="/workflow/stitch-direction-1.css?v=20261207-navfix">
-  <link rel="stylesheet" href="/assets/brand/brand-icon.css?v=20260903-icon1">
+  <link rel="stylesheet" href="/assets/brand/brand-icon.css?v=20261210-icon1">
   <script src="/auth-shell.js?v=20261202-credit1" defer></script>
   <script src="/workflow/bridge.js?v=20261207-navfix"></script>
 <style id="mm-no-autoedit">#canvasAutoEdit,#canvasAutoEditProjects,.canvas-tool[aria-label*="自动剪辑"],a[href^="/auto-edit-projects"]{display:none!important}</style></head>
@@ -35,9 +35,9 @@
 
   <nav class="top-nav">
 
-    <a href="/?projectId=__PROJECT_ID__" class="nav-brand"><img class="brand-logo" src="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20260903-icon1" alt="NorthAIGC · STORY TO SCREEN"><span class="brand-wordmark">NorthAIGC</span><span class="nav-version" title="当前版本">v1.0.0</span></a>
+    <a href="/?projectId=__PROJECT_ID__" class="nav-brand"><img class="brand-logo" src="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20261210-icon1" alt="宙斯AIGC · STORY TO SCREEN"><span class="brand-wordmark">宙斯AIGC</span><span class="nav-version" title="当前版本">v1.0.0</span></a>
 
-    <a href="/" class="nav-home" title="回到NorthAIGC 主页">回到主页</a>
+    <a href="/" class="nav-home" title="回到宙斯AIGC 主页">回到主页</a>
 
     <a href="/projects-local.html?view=novel&amp;from=workflow" class="nav-project " title="项目管理">
 
@@ -2043,7 +2043,7 @@ dialog [hidden]{display:none!important}
       name: String(asset.name || `项目资产${index + 1}`).slice(0, 48),
       media_type: 'image',
       description: `${asset.type || '图片资产'}｜${asset.description || asset.image_prompt || ''}`.slice(0, 2000),
-      tags: ['NorthAIGC', String(asset.type || '图片资产').slice(0, 32), workflowProjectId],
+      tags: ['宙斯AIGC', String(asset.type || '图片资产').slice(0, 32), workflowProjectId],
       auto_rename: true,
       project_id: workflowProjectId,
       idempotency_key: `${workflowReferenceKey(asset, index).slice(0, 165)}:${fingerprint}`,
@@ -4453,13 +4453,13 @@ dialog [hidden]{display:none!important}
       try { return decodeURIComponent(utf8[1]); } catch (_) {}
     }
     const plain = disposition.match(/filename="?([^";]+)"?/i);
-    return plain ? plain[1] : 'NorthAIGC_分镜工程.zip';
+    return plain ? plain[1] : '宙斯AIGC_分镜工程.zip';
   }
 
   function downloadExportFile(url, filename) {
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = filename || 'NorthAIGC_分镜工程.zip';
+    anchor.download = filename || '宙斯AIGC_分镜工程.zip';
     anchor.style.display = 'none';
     document.body.appendChild(anchor);
     anchor.click();
@@ -4470,7 +4470,7 @@ dialog [hidden]{display:none!important}
     const link = document.createElement('a');
     link.className = 'ghost-btn';
     link.href = url;
-    link.download = filename || 'NorthAIGC_分镜工程.zip';
+    link.download = filename || '宙斯AIGC_分镜工程.zip';
     link.textContent = '下载已生成的工程 ZIP（无需重新打包）';
     link.style.cssText = 'display:inline-flex;margin-top:10px;white-space:normal';
     exportDownloadState.append(document.createElement('br'), link);
@@ -4482,7 +4482,7 @@ dialog [hidden]{display:none!important}
   }
 
   async function writeExportDirectory(response, filename, directoryHandle) {
-    const baseName = safeExportPathSegment(String(filename || '').replace(/\.zip$/i, ''), 'NorthAIGC_分镜工程');
+    const baseName = safeExportPathSegment(String(filename || '').replace(/\.zip$/i, ''), '宙斯AIGC_分镜工程');
     const rootName = `${baseName}_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
     const root = await directoryHandle.getDirectoryHandle(rootName, {create:true});
     const result = await MengmanExportStream.writeStoredZip(response.body, root, state => {
@@ -4532,7 +4532,7 @@ dialog [hidden]{display:none!important}
       exportDownloadState.textContent = '工程文件已生成，正在下载…';
       const downloadUrl = job.download_url || `/api/storyboard/export-jobs/${encodeURIComponent(jobId)}/download`;
       const exported = Number(job.exported || 0);
-      const filename = String(job.filename || 'NorthAIGC_分镜工程.zip');
+      const filename = String(job.filename || '宙斯AIGC_分镜工程.zip');
       readyDownloadUrl = downloadUrl; readyFilename = filename;
       let locationHint = '';
       const useZipForLargeExport = Number(job.files_total || job.files_written || 0) >= 500 || Number(job.size_bytes || 0) >= 256 * 1048576;

@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "pending": true,
+  "task_id": "job_ab8e82a188c5cc1bb4a0",
+  "id": "job_ab8e82a188c5cc1bb4a0",
+  "image_url": null,
+  "asset_id": "asset_scene_eb573fce6a482e34",
+  "phase": "processing",
+  "message": "任务已提交，正在生成图片",
+  "progress_percent": 5
+}

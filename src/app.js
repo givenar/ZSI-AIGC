@@ -58,12 +58,12 @@ function createApp() {
   const app = express();
 
   // 品牌统一：原站页面（小说/剧本/资产/分镜/画布）走代理时，把品牌文字与 logo
-  // 替换为 NorthAIGC，保持原站 1:1 布局与真实功能不变。JS/CSS 无品牌文字，仅需处理 HTML。
+  // 替换为 宙斯AIGC，保持原站 1:1 布局与真实功能不变。JS/CSS 无品牌文字，仅需处理 HTML。
   const NORTH_LOGO_PATH = path.join(__dirname, 'public', 'assets', 'northaigc-app-icon-1024.png');
   function rebrandHtml(text) {
     return String(text)
-      .replace(/梦漫\s*AI/gi, 'NorthAIGC')   // 梦漫 AI / 梦漫AI / 梦漫ai
-      .replace(/梦漫/g, 'NorthAIGC')          // 兜底：单独的"梦漫"字样
+      .replace(/梦漫\s*AI/gi, '宙斯AIGC')   // 梦漫 AI / 梦漫AI / 梦漫ai
+      .replace(/梦漫/g, '宙斯AIGC')          // 兜底：单独的"梦漫"字样
       .replace(/v2\.1\.0/g, 'v1.0.0');        // 统一版本号
   }
 
@@ -71,7 +71,7 @@ function createApp() {
   app.use((req, res, next) => {
     if (!shouldProxyCanvas(req.originalUrl)) return next();
 
-    // 原站品牌图标 → 本地 NorthAIGC 图标（保留原 src 路径，CSS 选择器才生效）
+    // 原站品牌图标 → 本地 宙斯AIGC 图标（保留原 src 路径，CSS 选择器才生效）
     const purePath = String(req.originalUrl || '').split('?')[0];
     if (purePath.includes('mengman-ai-app-icon')) {
       res.setHeader('Content-Type', 'image/png');
@@ -490,8 +490,8 @@ function createApp() {
   } else {
     app.get('/', (req, res) => {
       res.send(
-        '<!DOCTYPE html><html><head><meta charset="utf-8"><title>NorthAIGC</title></head><body>' +
-          '<h1>NorthAIGC API</h1><p>后端已启动。请先构建前端：</p>' +
+        '<!DOCTYPE html><html><head><meta charset="utf-8"><title>宙斯AIGC</title></head><body>' +
+          '<h1>宙斯AIGC API</h1><p>后端已启动。请先构建前端：</p>' +
           '<pre>cd web &amp;&amp; pnpm install &amp;&amp; pnpm build</pre>' +
           '<p>然后将 <code>web/dist</code> 放到与 backend-node 同级的 <code>web/dist</code>，或访问 <a href="/health">/health</a> 检查接口。</p></body></html>'
       );

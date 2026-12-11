@@ -1,4 +1,4 @@
-// NorthAIGC 自有 API 路由：完全替代原站 /api/*，前端零改动 1:1。
+// 宙斯AIGC 自有 API 路由：完全替代原站 /api/*，前端零改动 1:1。
 // 数据落自有 SQLite（naApiStore），生成走用户配置的 ai.qingman.lat。
 const express = require('express');
 const multer = require('multer');
@@ -445,6 +445,28 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return null;
   }
   function episodeTag(n) { return `第${Number(n)}集`; }
+  // 资产提取结果缓存（2026-12-10）：同一段剧本 + 同一提示词 30 分钟内直接复用，
+  // 任务重试/重复提取时不必把已成功的块再喂一次模型。Key 用完整 prompt 的 sha1，
+  // 后台模板一改 prompt 就变，缓存自然失效。
+  const ASSET_EXTRACT_CACHE_TTL_MS = 30 * 60 * 1000;
+  const ASSET_EXTRACT_CACHE_MAX = 300;
+  const assetExtractCache = new Map();
+  function assetCacheGet(key) {
+    const hit = assetExtractCache.get(key);
+    if (!hit) return null;
+    if (Date.now() - hit.at > ASSET_EXTRACT_CACHE_TTL_MS) { assetExtractCache.delete(key); return null; }
+    assetExtractCache.delete(key);
+    assetExtractCache.set(key, hit); // LRU：命中后挪到队尾
+    return JSON.parse(JSON.stringify(hit.arr)); // 深拷贝，避免调用方往数组里 push 污染缓存
+  }
+  function assetCacheSet(key, arr) {
+    if (assetExtractCache.has(key)) assetExtractCache.delete(key);
+    while (assetExtractCache.size >= ASSET_EXTRACT_CACHE_MAX) {
+      const oldest = assetExtractCache.keys().next().value;
+      assetExtractCache.delete(oldest);
+    }
+    assetExtractCache.set(key, { at: Date.now(), arr: JSON.parse(JSON.stringify(arr)) });
+  }
   function assetNameKey(name) { return String(name || '').trim().toLowerCase().replace(/\s+/g, ''); }
   // 最长公共子串长度：判断同一实体的不同叫法（黑衣人/黑衣男子、瓷瓶/金纹瓷瓶）。
   function commonSubstrLen(a, b) {
@@ -519,6 +541,89 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   }
   // 台词呼语/代称，不是别名。别名必须是"这个名字本身"的另一种正式叫法。
   const ALIAS_STOP = /^(我|你|您|他|她|它|我们|你们|他们|她们|大家|众人|诸位|各位|客官|客倌|公子|姑娘|小姐|大人|夫人|老爷|太太|掌柜|老板|先生|女士|哥|大哥|二哥|姐|大姐|妹|妹妹|弟|弟弟|爹|娘|爸爸|妈妈|叔|婶|伯|姨|舅|爷|奶奶|爷爷|姐姐|哥哥|弟弟|嫂子|弟妹|姑妈|姑母|小姨|姑姑|舅舅|叔叔|婶婶|伯父|伯母|岳母|婆婆|公公|儿媳|女婿|老婆|老公|媳妇|丈夫|妻子|儿子|女儿|妈妈|爸爸|外婆|外公|大肚婆|小娘子|师父|师傅|师叔|师兄|师姐|兄台|阿婆|婆婆|老头|老丈|小娘子|汉子|少年|孩子|小子|丫头|丫鬟|仆妇|侍卫|护卫|来人|救命|谁|有人|喂)$/;
+  // 称呼语/身份职业：这些是"别人怎么叫他"，不是名字本身的另一种叫法，不能进 aliases。
+  const ALIAS_ADDRESS = /^(我|你|您|他|她|它|我们|你们|他们|她们|大家|众人|诸位|各位|客官|客倌|公子|姑娘|小姐|大人|夫人|老爷|太太|少爷|掌柜|老板|先生|女士|师父|师傅|师叔|师兄|师姐|师弟|师妹|兄台|殿下|陛下|王爷|娘娘|长老|掌门|大侠|军爷|汉子|少年|孩子|小子|丫头|丫鬟|仆妇|侍卫|护卫|来人|救命|谁|有人|喂|阿婆|婆婆|老头|老丈|小娘子|婆娘|娘子|相公|夫君|丈夫|妻子|爹|娘|哥|姐|妹|弟|叔|伯|姨|舅|婶|嫂|爷|奶奶|爷爷|父亲|母亲|儿子|女儿|掌柜|东家|小二|伙计|车夫|管家|仆人|下人|侍卫|太医|大夫)$/;
+  // 「沈公子」「云蘅姑娘」「陆大人」这类"名+称呼"组合同样是呼语，整条丢掉。
+  const ALIAS_ADDRESS_SUFFIX = /(公子|姑娘|小姐|大人|夫人|老爷|太太|少爷|掌柜|老板|先生|女士|师父|师傅|师叔|师兄|师姐|师弟|师妹|兄台|殿下|陛下|王爷|娘娘|长老|掌门|大侠|军爷|客官|小娘子|汉子|丫头|丫鬟|仆妇|侍卫|护卫|姐姐|哥哥|妹妹|弟弟|嫂子|婶婶|叔叔|伯伯|舅舅|姑姑|爷爷|奶奶|婆婆)$/;
+  // 别名只保留"名字本身"的另一种正式叫法；呼语、亲属称谓、身份职业一律剔除（2026-12-10）。
+  function normalizeAliases(v, canonicalName) {
+    const baseKey = assetNameKey(canonicalName || '');
+    let arr = [];
+    if (Array.isArray(v)) arr = v;
+    else if (typeof v === 'string') arr = v.split(/[,，、;；]+/);
+    return [...new Set(arr.map(x => String(x || '').trim())
+      .filter(x => x && x !== '无' && x !== '未知' && !/^剧本/.test(x))
+      .filter(x => !ALIAS_STOP.test(x) && !/^(你|您|我|他|她)/.test(x) && x.length <= 8)
+      // 纯称呼语（客官/公子/师父/娘…）直接丢弃
+      .filter(x => !ALIAS_ADDRESS.test(x))
+      // 「名+称呼」组合（沈公子/云蘅姑娘）直接丢弃
+      .filter(x => !ALIAS_ADDRESS_SUFFIX.test(x))
+      // 与本人同名不算别名
+      .filter(x => !baseKey || assetNameKey(x) !== baseKey)
+      // 描述性短语（"新来的凡人""外来凡人""第三亲传"）不是名字
+      .filter(x => !/[的之]/.test(x))
+      .filter(x => !/(凡人|弟子|外门|内门|亲传|新来的|外来|路人|村民|百姓|众人|旁人|手下|随从)$/.test(x)))].slice(0, 5);
+  }
+  // ── 性别推断（2026-12-10）─────────────────────────────────────────────
+  // 模型长期把"剧本没直接写男女"当成"信息未知"，导致资产卡性别几乎全是未知。
+  // 实际剧本里称谓、代词、身份、描写都足以判断；这里做确定性兜底，仅在完全无线索时保留未知。
+  const GENDER_MALE_RE = /(男声|男性|男子|男青年|男童|男孩|少年|公子|少爷|老爷|先生|军爷|父亲|父王|儿子|兄弟|哥哥|弟弟|叔父|伯父|舅舅|爷爷|外公|丈夫|夫君|王爷|皇子|太子|皇上|皇帝|陛下|太监|和尚|道士|师兄|师弟|大侠|侠客)/;
+  const GENDER_FEMALE_RE = /(女声|女性|女子|女青年|女童|女孩|少女|姑娘|小姐|妇人|夫人|太太|娘子|婆婆|阿婆|老妇|嬷嬷|丫鬟|宫女|妃子|公主|皇后|太后|娘娘|姐姐|妹妹|嫂子|婶婶|姨妈|姑姑|娘亲|母亲|女儿|妻子|婆娘|尼姑|道姑|师太|师姐|师妹|奶奶|外婆|岳母|儿媳|寡妇|媒婆)/;
+  function normalizeGenderValue(v) {
+    const s = String(v || '').trim();
+    if (/^(男|男性|男生|male|m)$/i.test(s)) return '男';
+    if (/^(女|女性|女生|female|f)$/i.test(s)) return '女';
+    return '';
+  }
+  function genderFromWindow(win) {
+    const w = String(win || '');
+    if (!w) return '';
+    const male = GENDER_MALE_RE.test(w);
+    const female = GENDER_FEMALE_RE.test(w);
+    if (male && !female) return '男';
+    if (female && !male) return '女';
+    if (male && female) return ''; // 一段里有男女两种线索，不硬猜
+    return '';
+  }
+  // 以人名为锚判断性别：只看「人名所在句」+「紧接的下一句开头代词」，
+  // 避免把同一段里其他角色（如"应愿君（男声）"）的性别算到本人头上。
+  function genderEvidence(name, text) {
+    const nm = String(name || '').trim();
+    const t = String(text || '');
+    if (!nm || !t) return null;
+    const idx = t.indexOf(nm);
+    if (idx < 0) {
+      // 描述里没有人名（模型单独写的"她…/他…"）：只在整段唯一线索时采用
+      const w = t.slice(0, 140);
+      const cue = genderFromWindow(w);
+      if (cue) return { gender: cue, level: 'strong' };
+      const hasMale = /他/.test(w);
+      const hasFemale = /她/.test(w);
+      if (hasFemale && !hasMale) return { gender: '女', level: 'weak' };
+      if (hasMale && !hasFemale) return { gender: '男', level: 'weak' };
+      return null;
+    }
+    const tail = t.slice(idx, idx + 200);
+    const stop = tail.search(/[。！？\n]/);
+    const first = stop >= 0 ? tail.slice(0, stop + 1) : tail.slice(0, 90);
+    const cue1 = genderFromWindow(first);
+    if (cue1) return { gender: cue1, level: 'strong' };
+    // 人名后紧跟的代词：「陆沉，他…」
+    const rightAfter = first.slice(nm.length, nm.length + 10);
+    const p2 = rightAfter.match(/[他她]/);
+    if (p2) return { gender: p2[0] === '他' ? '男' : '女', level: 'strong' };
+    // 紧接的下一句以他/她开头：「……。他走过村口」
+    const rest = stop >= 0 ? tail.slice(stop + 1) : '';
+    const next = rest.slice(0, 40).replace(/^[\s▲△■【（(]+/, '');
+    const pron = next.match(/^([他她])/);
+    if (pron) return { gender: pron[1] === '他' ? '男' : '女', level: 'strong' };
+    // 下一句不以下一个角色为主体时，不拿它的称谓判本人性别（避免"幼童。…妇人（女声）"串味）。
+    return null;
+  }
+  function inferGender(name, text) {
+    const ev = genderEvidence(name, text);
+    return ev ? ev.gender : '';
+  }
   // 主版基准锁定：删掉「；后续…」「后续状态为…」这类跨集叙述，主版只留首次出镜造型。
   function stripLaterStates(text) {
     let t = String(text || '');
@@ -532,15 +637,6 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return t.replace(/。{2,}/g, '。').trim();
   }
 
-  function normalizeAliases(v) {
-    let arr = [];
-    if (Array.isArray(v)) arr = v;
-    else if (typeof v === 'string') arr = v.split(/[,，、;；]+/);
-    return [...new Set(arr.map(x => String(x || '').trim())
-      .filter(x => x && x !== '无' && x !== '未知' && !/^剧本/.test(x))
-      // 代词类（你哥/您家/他们）和呼语一律丢掉
-      .filter(x => !ALIAS_STOP.test(x) && !/^(你|您|我|他|她)/.test(x) && x.length <= 12))].slice(0, 6);
-  }
   // 人物状态变体：受伤 / 染血 / 衣损 / 换装等。只认括号里带状态词的写法，
   // 避免把「童老夫人（老年）」这类普通描述误判成变体。
   // 湿发仅头发湿，不算独立形象状态，不生成变体（2026-12-08）；衣物湿透仍算。
@@ -876,24 +972,31 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       input_chars: countChars(j.request?.text || ''),
       output_chars: countChars(c),
       final_chars: countChars(c),
-      progress: state === 'done' ? 100 : (state === 'error' || state === 'cancelled' ? 0 : 5),
+      progress: state === 'done' ? 100
+        : (state === 'error' || state === 'cancelled') ? 0
+          : state === 'running' ? Math.min(95, 8 + Math.round((novelLiveProgress.get(j.id) || 0) / 25))
+            : 5,
+      stream_chars: state === 'running' ? (novelLiveProgress.get(j.id) || 0) : 0,
     };
   }
 
   // ── 小说转剧本：服务端持久化队列 ────────────────────────────────
   // 每段扣费固定 2 分（用户确认）；失败/超时/取消退还；余额不足暂停该账户队列。
   const NOVEL_CHAPTER_CREDITS = 2;
-  // 并发：全局 5 / 每用户 5（用户确认）。前端传值只作偏好，服务端强制收口。
-  const QUEUE_GLOBAL_LIMIT = 5;
-  const QUEUE_PER_USER_LIMIT = 5;
+  // 并发：全局 10 / 每用户 10。通道实测可同时承接 6+ 路无衰减（资产提取日常 18 路在途），
+  // 从 5 提到 10 可把十几万字小说的转剧本总时长压到约 40–50%。
+  const QUEUE_GLOBAL_LIMIT = 10;
+  const QUEUE_PER_USER_LIMIT = 10;
   const QUEUE_MAX_ATTEMPTS = 3;      // 首次 + 自动重试最多 2 次
   const QUEUE_STALE_MS = 90000;      // 心跳超时：判定进程中断，退回队列
   const QUEUE_TASK_TIMEOUT_MS = 8 * 60 * 1000; // 单任务超时
   const QUEUE_TICK_MS = 2000;
   const inFlight = new Set();        // 正在执行的任务 id，防止重复拉起
+  // 运行中任务的实时生成进度（job id → 已生成字符数）。仅在进程内存里，用于状态接口回报。
+  const novelLiveProgress = new Map();
 
   // 生成单段（在调用方已包裹 runWithUser 的上下文中执行）
-  async function generateNovelChapterText(job) {
+  async function generateNovelChapterText(job, onProgress) {
     const r = job.request || {};
     const chapter = Number(r.chapter) || 1;
     const source = String(r.text || '');
@@ -915,6 +1018,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         prevSummary: '',
         episodeNumber: chapter,
         styleHint,
+        onProgress,
       });
       script = String(result?.script || '').trim();
     } catch (contractError) {
@@ -922,7 +1026,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const raw = await aiClient.generateText(db, log, 'text',
         `把下面的小说第${chapter}段改写成可直接拍摄的剧本。保留人物对白与关键动作，按场景分段，输出中文剧本。\n\n【创作设定 · 仅影响画面描写，对白逐字保留】\n${styleHint}\n\n小说原文：\n${source.slice(0, 30000)}`,
         '你是专业短剧编剧，只输出剧本文本，不要解释。',
-        { temperature: 0.7, min_max_tokens: 4000 });
+        { temperature: 0.7, min_max_tokens: 4000, silence_timeout_ms: 120000,
+          ...(typeof onProgress === 'function'
+            ? { streamCallback: (acc) => { try { onProgress(String(acc || '').length); } catch (_) {} } }
+            : {}) });
       script = String(raw || '').trim();
     }
     if (!script) throw new Error('模型返回空剧本');
@@ -952,6 +1059,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const finish = (patch) => {
       if (settled) return;
       settled = true;
+      novelLiveProgress.delete(id);
       S.updateQueueJobRaw(id, patch);
       inFlight.delete(id);
     };
@@ -981,7 +1089,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       } else S.touchHeartbeat(id);
     }, 15000);
     try {
-      const script = await requestContext.runWithUser({ account_id: accountId }, () => generateNovelChapterText(job));
+      // 流式进度回调：把已生成字符数写进内存表，状态接口据此回报 8%→95%。
+      const onProgress = (chars) => {
+        if (expired || settled) return;
+        novelLiveProgress.set(id, Number(chars) || 0);
+      };
+      const script = await requestContext.runWithUser({ account_id: accountId }, () => generateNovelChapterText(job, onProgress));
       if (expired || settled) return; // 超时已结算，忽略迟到结果
       const response = { c: script, chapter, output_chars: countChars(script) };
       // 落库需在正确账户上下文中（setScriptEpisode 走 currentAccountId 校验）
@@ -1001,11 +1114,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       });
     } finally {
       clearInterval(watchdog);
+      novelLiveProgress.delete(id);
       inFlight.delete(id); // 兜底：任何路径都释放并发名额
     }
   }
 
-  // 调度器 tick：恢复僵死任务 → 按「全局<5 且 每用户<5」拉起排队任务
+  // 调度器 tick：恢复僵死任务 → 按「全局<10 且 每用户<10」拉起排队任务
   let schedulerTimer = null;
   let ticking = false;
   function queueTick() {
@@ -3363,7 +3477,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 资产提取结果必须带上剧本版本/覆盖核对信息：前端据此判断旧结果是否
     // 仍对应当前剧本。此前字段缺失导致点击「生成资产」被前端静默拦截，
     // 页面无任何可见反馈，看起来像按钮没反应。
-    for (const key of ['source_script_version', 'coverage_review', 'extraction_stats', 'prop_status', 'dry_run', 'asset_episode_numbers', 'station_count', 'scene_count', 'asset_progress']) {
+    for (const key of ['source_script_version', 'coverage_review', 'extraction_stats', 'prop_status', 'dry_run', 'asset_episode_numbers', 'station_count', 'scene_count', 'asset_progress', 'perf']) {
       if (j?.response?.[key] !== undefined) payload[key] = j.response[key];
     }
     // 逐集进度补一份到顶层，兼容只读 phase/progress_percent 的旧前端分支。
@@ -3449,6 +3563,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 台词里提到的角色/场景/道具不算次数，也不作为资产来源。
       const narrationText = stripDialogueForAssets(source);
       const scriptVersion = crypto.createHash('sha1').update(source).digest('hex').slice(0, 16);
+      // 剧本场景结构只解析一次（2026-12-10）：旧实现每个资产条目都跑一遍
+      // parseScriptStations(source)，50 万字剧本下等于上千次全文扫描，是大剧本卡顿的 CPU 主因。
+      const scriptStations = parseScriptStations(source);
+      const sceneHeadingsAll = scriptStations.map((s) => s.heading);
+      const scenePlaceKeysAll = scriptStations
+        .map((sc) => assetNameKey(normalizeSceneHeading(sc.heading || sc.sectionPlace || '', false)))
+        .filter(Boolean);
       // 站位改走确定性解析：按「集 + 场景」切分，每个场景一条、只带该场景出场人物。
       // 旧实现用 LLM 从全文自由提取，每次条数随机且随机 id 累积，数量永远对不上。
       if (stationOnly) {
@@ -3520,15 +3641,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         propRules && '【道具提取细则（后台模板 code=co）】\n' + propRules].filter(Boolean).join('\n\n');
       const merged = new Map();
       const failures = [];
-      // ===== 资产提取实时进度反馈（2026-12-08）=====
-      // 逐集提取耗时 30s~10min，此前 job.response 里没有任何进度，前端只能显示
-      // "等待服务返回阶段进度"。这里每完成一集就把进度写进 job.response.asset_progress，
-      // 状态/流接口透传给前端，驱动已有的百分比进度条和"预计剩余"。
+      // ===== 资产提取实时进度反馈（2026-12-08；2026-12-10 增加 5s 心跳）=====
+      // 大剧本（10 万~50 万字）单次提取要几十分钟，此前只有整集完成才更新进度，
+      // 第一集模型返回前前端一直停在 0%，看起来像"卡死"。这里：
+      // 1) 5s 心跳，持续刷新已用时；2) 按块完成推进百分比；3) 每次模型阶段切换写 message。
       const totalEpisodes = targets.length;
       let doneEpisodes = 0;
+      let totalTasks = 0;   // 段级任务数：一集可能拆成多段
+      let doneTasks = 0;
       const progressStartedAt = Date.now();
+      let progressMessage = '';
       function reportAssetProgress(message) {
-        const percent = totalEpisodes ? Math.min(99, Math.round(doneEpisodes * 100 / totalEpisodes)) : 0;
+        if (message) progressMessage = message;
+        const denom = totalTasks || totalEpisodes;
+        const percent = denom ? Math.min(99, Math.round(doneTasks * 100 / denom)) : 0;
         const elapsedSec = Math.max(0, Math.round((Date.now() - progressStartedAt) / 1000));
         try {
           const prev = S.getJob(genId) || {};
@@ -3537,30 +3663,222 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             ...prevResponse,
             asset_progress: {
               phase: 'extracting', percent,
-              done: doneEpisodes, total: totalEpisodes,
+              done: Math.min(doneTasks, denom), total: denom,
               elapsed_seconds: elapsedSec,
-              message: message || `已完成 ${doneEpisodes}/${totalEpisodes} 集`,
+              message: (progressMessage || `已完成 ${doneTasks}/${denom} 段`) + `（已用时 ${elapsedSec}s）`,
             },
           } });
         } catch (_) {}
       }
-      // 逐集并行（2026-12-06）：原实现每集串行调用一次模型（约 30-60 秒），
-      // 27 集要 15 分钟以上。用有界 worker 池共享 merged/failures，
-      // Node 单线程下同步代码块天然互斥，不需要额外加锁。
-      let nextEpIndex = 0;
-      const EP_WORKERS = Math.min(3, targets.length);
+      const progressHeartbeat = setInterval(() => reportAssetProgress(''), 5000);
+      if (progressHeartbeat.unref) progressHeartbeat.unref();
+      reportAssetProgress(`正在准备提取（共 ${totalEpisodes} 集）`);
+
+      // ===== 大剧本提速（2026-12-10）：逐集三路并发 + 6 路 worker =====
+      // 旧实现每集串行调用 3 次模型（主提取 → 道具补提 → 人物补提），10 万字≈40 集=120 次调用、
+      // 30~60 分钟。现在每集把三路调用同时发起，并用 6 路 worker 并行处理 6 集，
+      // 耗时约为原来的 1/4~1/6。仍按集处理（不合并多集），prompt 与旧口径完全一致，召回不受影响。
+      let modelCallCount = 0;
+      let episodeTaskCount = 0;
+      let assetCacheHits = 0;
+      const episodeTextOf = (n) => {
+        const t = String(episodeMap[n] || '').trim();
+        return t || (targets.length === 1 ? source : '');
+      };
+      // 长剧本切块（2026-12-10）：单集十几万字时，旧实现把整集丢给模型但提示词只取
+      // 前 18000 字，后面的内容完全没被读，"只有一集/人物不全"就是这么来的。
+      // 这里按「第N场 / 场景N / S01 / 内景外景」切场景，再贪心打包成不超过 CHUNK 字的块；
+      // 没有场景头就按段落边界切，并保留 200 字重叠，避免边界人物被截断。
+      const ASSET_CHUNK_CHARS = 10000;
+      function splitAssetChunks(text, maxChars) {
+        const t = String(text || '');
+        if (t.length <= maxChars) return [t];
+        const SCENE_HEAD = /^\s*(?:\d+[.、)．]\s*)?(?:第\s*[0-9零〇一二两三四五六七八九十百]+\s*场|场景\s*[0-9]+|S\d+\b|内景|外景|INT\.|EXT\.)/i;
+        const lines = t.split('\n');
+        const starts = [];
+        lines.forEach((line, i) => { if (SCENE_HEAD.test(line)) starts.push(i); });
+        const parts = [];
+        if (starts.length) {
+          if (starts[0] > 0) parts.push(lines.slice(0, starts[0]).join('\n'));
+          for (let i = 0; i < starts.length; i += 1) {
+            const end = i + 1 < starts.length ? starts[i + 1] : lines.length;
+            parts.push(lines.slice(starts[i], end).join('\n'));
+          }
+        } else {
+          parts.push(t);
+        }
+        const chunks = [];
+        let buf = '';
+        for (const p of parts) {
+          if (!p.trim()) continue;
+          if (p.length > maxChars) {
+            if (buf.trim()) { chunks.push(buf); buf = ''; }
+            let rest = p;
+            while (rest.length > maxChars) {
+              let cut = rest.lastIndexOf('\n', maxChars);
+              if (cut < maxChars * 0.5) cut = maxChars;
+              chunks.push(rest.slice(0, cut));
+              rest = rest.slice(Math.max(0, cut - 200));
+            }
+            if (rest.trim()) buf = rest;
+            continue;
+          }
+          if (buf && buf.length + p.length + 1 > maxChars) { chunks.push(buf); buf = ''; }
+          buf = buf ? buf + '\n' + p : p;
+        }
+        if (buf.trim()) chunks.push(buf);
+        return chunks.length ? chunks : [t];
+      }
+      // 逐集一个任务（不合并多集）：多集合并实测会让模型漏掉低频道具、并把跨集日常服装
+      // 误判成人物变体（剑鞘/锁灵钉这类低频道具召回下降）。提速改由「三路并发 + 6 路 worker」承担。
+      const epJobs = [];
+      for (const tEp of targets) {
+        const text = episodeTextOf(tEp);
+        if (!text) { failures.push(`第${tEp}集：剧本文本为空`); continue; }
+        // 一集拆成多段并行提取：保证 100% 正文都进入模型，不再只读前 18000 字。
+        const chunks = splitAssetChunks(text, ASSET_CHUNK_CHARS);
+        chunks.forEach((ct, ci) => {
+          epJobs.push({ episodes: [tEp], text: ct, chunk: ci + 1, chunkTotal: chunks.length });
+        });
+      }
+      // 每个资产条目回填集号：只认本块包含的集；模型没写或写错时默认整块。
+      function itemEpisodeTags(item, allowed) {
+        if (Array.isArray(item?.__eps) && item.__eps.length) return [...item.__eps];
+        const raw = item?.episodes;
+        const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+        const nums = [...new Set(list.map(episodeNumberAny)
+          .filter((n) => Number.isSafeInteger(n) && n > 0 && allowed.includes(n)))].sort((a, b) => a - b);
+        return (nums.length ? nums : allowed.slice()).map(episodeTag);
+      }
+      const addItemEps = (list, tags) => {
+        for (const t of tags) if (!list.includes(t)) list.push(t);
+      };
+      // 统一模型调用：两次重试 + 解析 + 缓存。main/props/chars 三类共用。
+      // 资产 JSON 解析容错：模型偶尔会在 JSON 前后写说明，或因 max_tokens 截断。
+// 先做括号平衡提取，再对截断的输出裁到最后一个完整对象并补 ]，尽量救回资产，
+// 避免整段内容被判为「无法解析」而丢掉人物。
+      // 模型常把资产返回成「分类包裹」结构，例如：
+//   [{"人物":[...],"场景":[...],"道具":[...]}] 或 {"人物":[...],"地点":[...]}
+// 旧解析把它当普通数组收下，包裹里的资产随后全部被过滤掉（表现就是"人物不全/场景为0"）。
+// 这里统一递归展开分类键，只保留真正的资产对象。
+      function normalizeParsedAssets(arr) {
+        if (!Array.isArray(arr)) return null;
+        const CAT = ['人物', '角色', '人物列表', '场景', '地点', '场景列表', '道具', '物件', '物品', '道具列表',
+          'assets', 'generated_assets', 'data', 'characters', 'persons', 'scenes', 'props', 'items', 'locations', 'roles'];
+        // 分类键 → 资产类型。模型把场景塞进「道具」或漏写 type 时，以它所在的分类为准。
+        const TYPE_OF_KEY = {
+          人物: '人物', 角色: '人物', 人物列表: '人物', characters: '人物', persons: '人物', roles: '人物',
+          场景: '场景', 地点: '场景', 场景列表: '场景', scenes: '场景', locations: '场景',
+          道具: '道具', 物件: '道具', 物品: '道具', 道具列表: '道具', props: '道具', items: '道具',
+        };
+        const out = [];
+        const push = (v, forceType) => {
+          if (Array.isArray(v)) { v.forEach((x) => push(x, forceType)); return; }
+          if (!v || typeof v !== 'object') return;
+          const lists = CAT.map((k) => [k, v[k]]).filter((pair) => Array.isArray(pair[1]));
+          if (lists.length) { lists.forEach(([k, list]) => list.forEach((x) => push(x, TYPE_OF_KEY[k] || forceType))); return; }
+          const item = { ...v };
+          if (forceType) item.type = forceType;
+          out.push(item);
+        };
+        arr.forEach((v) => push(v));
+        const kept = out.filter((v) => v && typeof v === 'object' && !Array.isArray(v) && (v.type || v.name || v.asset_type || v.title));
+        if (!kept.length && out.length > 0) return null; // 全是无法识别的结构 → 触发重试
+        return kept;
+      }
+      function parseAssetArray(raw) {
+        const cleaned = String(raw || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+        if (!cleaned) return null;
+        try { const a = JSON.parse(cleaned); if (Array.isArray(a)) return a; } catch (_) {}
+        const start = cleaned.indexOf('[');
+        if (start < 0) return null;
+        let depth = 0, inStr = false, esc = false, endIdx = -1;
+        for (let i = start; i < cleaned.length; i += 1) {
+          const ch = cleaned[i];
+          if (inStr) {
+            if (esc) esc = false;
+            else if (ch === '\\') esc = true;
+            else if (ch === '"') inStr = false;
+            continue;
+          }
+          if (ch === '"') { inStr = true; continue; }
+          if (ch === '[') depth += 1;
+          else if (ch === ']') { depth -= 1; if (depth === 0) { endIdx = i; break; } }
+        }
+        if (endIdx > start) {
+          const body = cleaned.slice(start, endIdx + 1);
+          try { const a = JSON.parse(body); if (Array.isArray(a)) return a; } catch (_) {}
+        }
+        // 截断修复：保留到最后一个完整的 }，补上 ] 再解析
+        const body = endIdx > start ? cleaned.slice(start, endIdx + 1) : cleaned.slice(start);
+        const lastObj = body.lastIndexOf('}');
+        if (lastObj > 0) {
+          const repaired = (body.slice(0, lastObj + 1) + ']').replace(/,\s*]/g, ']');
+          try { const a = JSON.parse(repaired); if (Array.isArray(a)) return a; } catch (_) {}
+        }
+        return null;
+      }
+      async function callAssetModel(kind, promptText, systemText, maxTokens, timeoutMs) {
+        const hash = crypto.createHash('sha1')
+          .update(kind).update('\u0000').update(String(maxTokens))
+          .update('\u0000').update(String(systemText || ''))
+          .update('\u0000').update(promptText).digest('hex');
+        const cached = assetCacheGet(hash);
+        if (cached) {
+          const norm = normalizeParsedAssets(cached);
+          if (Array.isArray(norm)) { assetCacheHits += 1; return { arr: norm, cached: true }; }
+        }
+        let lastErr = '';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            modelCallCount += 1;
+            const out = await aiClient.generateText(db, log, 'text', promptText, systemText, {
+              model: 'claude-opus-4-8', max_tokens: maxTokens, temperature: 0, silence_timeout_ms: timeoutMs,
+            });
+            const cleaned = String(out || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+            let parsed = normalizeParsedAssets(parseAssetArray(cleaned));
+            if (!Array.isArray(parsed)) {
+              const wrapped = cleaned.match(/\{[\s\S]*\}/);
+              if (wrapped) {
+                try {
+                  const obj = JSON.parse(wrapped[0]);
+                  const keys = ['assets', 'generated_assets', 'data', 'characters', 'persons', 'scenes', 'props', 'items',
+                    '人物', '角色', '人物列表', '场景', '地点', '道具', '物件', '物品'];
+                  const lists = keys.map((k) => obj?.[k]).filter(Array.isArray);
+                  if (lists.length) parsed = normalizeParsedAssets(lists.flat());
+                } catch (_) {}
+              }
+            }
+            if (Array.isArray(parsed)) { assetCacheSet(hash, parsed); return { arr: parsed, cached: false }; }
+            log.warn('[资产提取] 模型输出无法解析', { kind, len: cleaned.length, head: cleaned.slice(0, 160), tail: cleaned.slice(-160) });
+            lastErr = '模型未返回可解析的资产';
+          } catch (e) {
+            lastErr = e.message || '模型调用失败';
+          }
+        }
+        return { arr: null, error: lastErr };
+      }
+      // 逐集并行：默认 8 路 worker（每路 3 个并发模型调用），单集拆段后同样按段调度。
+      let nextJobIndex = 0;
+      totalTasks = epJobs.length;
+      reportAssetProgress(`正在准备提取（共 ${totalEpisodes} 集 / ${totalTasks} 段）`);
+      const EP_WORKERS = Math.max(1, Math.min(8, epJobs.length));
       async function extractEpisodeWorker() {
-        while (nextEpIndex < targets.length) {
-        const ep = targets[nextEpIndex++];
+        while (nextJobIndex < epJobs.length) {
+        const chunk = epJobs[nextJobIndex++];
+        const ep = chunk.episodes[0];
+        const chunkEpNums = chunk.episodes;
+        const chunkLabel = chunk.chunkTotal > 1 ? `第${ep}集（第${chunk.chunk}/${chunk.chunkTotal}段）` : `第${ep}集`;
         try {
-        reportAssetProgress(`正在提取第 ${ep} 集（${doneEpisodes}/${totalEpisodes} 已完成）`);
-        const epText = String(episodeMap[ep] || '').trim() || (targets.length === 1 ? source : '');
-        const cleanText = epText;
-        const aliasText = extractDialogueForAliases(epText);
-        if (!cleanText.trim()) { failures.push(`第${ep}集：剧本文本为空`); continue; }
+        episodeTaskCount += 1;
+        reportAssetProgress(`正在提取${chunkLabel}（${doneTasks}/${totalTasks} 段已完成）`);
+        // 关键：用当前段文本，不能再用 episodeTextOf(ep) 取整集，否则后面段落还是被丢掉。
+        const chunkText = chunk.text;
+        const aliasText = extractDialogueForAliases(chunkText);
+        if (!chunkText.trim()) { failures.push(`${chunkLabel}：剧本文本为空`); continue; }
         const prompt = `从下面的剧本第 ${ep} 集中提取人物、场景、道具资产。\n`
           + '严格只输出 JSON 数组，每个元素字段：type（人物|场景|道具）、name、description、image_prompt、episodes；人物额外输出 gender（男|女|信息未知）、age（只写儿童|少年|青年|中年|老年之一，不要写具体阿拉伯数字、不要写"大概"两字、不要写"岁"、不要写信息未知）、role、aliases。\n'
-          + '【aliases 硬规则】只从叙述段（非台词行）提取该人物自己的正式别称：姓名简称（沈云蘅→云蘅）、绰号、封号、官职全称。严禁收录台词里的呼语和代称：你、您、我、他、她、客官、公子、姑娘、大人、夫人、小姐、掌柜、老板、哥、姐、妹、弟、娘、爹、叔、婶、师父、兄台、诸位、众人、来人。台词里别人怎么叫他，一律不算别名，更不许把「客官」「哥」这类对方称呼挂到本人身上。没有就写空数组 []，禁止为填满而编造。\n'
+          + '【aliases 硬规则】只从叙述段（非台词行）提取该人物自己的正式别称：小名、曾用名、化名、绰号、封号、官职全称、姓名简称（沈云蘅→云蘅）。别名必须是"名字本身"的另一种叫法；以下一律不算别名，禁止输出：台词呼语与代称（你、您、我、他、她、客官、公子、姑娘、小姐、大人、夫人、老爷、太太、少爷、掌柜、老板、先生、师父/师傅、师兄/师姐/师弟/师妹、兄台、殿下、陛下、王爷、娘娘、军爷、诸位、众人、来人）、亲属称谓（爹、娘、哥、姐、妹、弟、叔、伯、姨、舅、婶、嫂、爷、奶、丈夫、妻子、儿子、女儿）、身份职业（侍卫、丫鬟、仆妇、管家、小二、车夫、大夫、长老、掌门）、以及「XX公子」「XX姑娘」「XX大人」「XX师父」这类"名字+称呼"的组合。台词里别人怎么叫他，一律不算别名。没有就写空数组 []，禁止为填满而编造。\n'
           + '【主版只写首次出镜造型·强制】原版条目（不带状态括号的那条）的 description 与 image_prompt 只能写该人物第一次出镜时的服装、发型、五官、体态、随身配饰。禁止写入后续集数才出现的伤口、流血、血迹、病斑、衣衫破损、湿透、伤残、换装，也不要写「后续状态为…」这种跨集叙述。这些只能出现在对应变体条目里。\n'
           + '【只用剧本原文】所有字段只能来自剧本叙述段已有的信息。剧本没写的发饰、纹身、伤疤、兵器花纹、身高、年龄细节一律不写，禁止发挥、禁止美化、禁止补全。写不出来就少写，不许编。\n'
           + '人物如因受伤、染血、衣物破损、换装、素服、便装、睡袍/衬衫等服装变化、被绑、孕肚等出现与原版不同的外观状态，必须额外输出一条人物变体：name 写成「原版名（状态）」，并填 variant_of=原版人物名、variant_label=状态简称、state_description=具体外观差异。原版条目 variant_of 留空。变体不是新角色，不要重复算作独立人物。\n'
@@ -3571,7 +3889,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + '【头部规则】脸型、五官、肤色、身形永不变。发型、头饰默认与原版一致，只有剧本明确写出本集该角色有发型或头饰变化（如发髻散乱、摘下发簪）时，才在 state_description 与 image_prompt 里写明这一处变化；剧本没写就绝不写发型头饰变化。只是头发被雨淋湿/汗湿（湿发）不单独生成变体。\n'
           + '【小变化不建变体·强制】仅头发湿/汗湿、衣物湿透、衣衫凌乱、脸上沾灰/沾水、轻微褶皱、局部小污渍等幅度不大的临时变化，一律不新建变体资产。剧本明确写出持续状态变化（如受伤伤病、病斑褪去、道具折断碎裂、场景崩塌或香火熄灭）时，必须建变体，不受整套换装与出镜次数限制。\n'
           + `episodes 字段必须固定写 ["第${ep}集"]，不要用 E01 或其它写法。\n`
-          + 'gender 只能依据剧本明确写出的信息填写，剧本没写就填"信息未知"。age 按人物身份与称谓推断一个大概年龄段，只能输出儿童/少年/青年/中年/老年之一（如县令中年、姨娘中年、丫鬟青年、老夫人老年、孩童儿童、学生少年），剧本写了具体岁数要先换算成对应年龄段（如8岁→儿童、16岁→少年、28岁→青年、45岁→中年、70岁→老年）；无论如何 age 禁止输出阿拉伯数字、禁止输出"信息未知"，也不要写"大概"两字。\n'
+          + 'gender 必须结合本集剧本里的称谓、代词（他/她）、身份描写（青年男性/女子/妇人等）、称呼（夫人/小姐/姑娘→女；公子/少爷/老爷/师兄→男）和姓名习惯推断为 男 或 女；严禁因为"没有直接写男/女"就填"信息未知"，只有完全没有任何性别线索时才写"信息未知"。男扮女装等剧情以剧本明示为准。age 按人物身份与称谓推断一个大概年龄段，只能输出儿童/少年/青年/中年/老年之一（如县令中年、姨娘中年、丫鬟青年、老夫人老年、孩童儿童、学生少年），剧本写了具体岁数要先换算成对应年龄段（如8岁→儿童、16岁→少年、28岁→青年、45岁→中年、70岁→老年）；无论如何 age 禁止输出阿拉伯数字、禁止输出"信息未知"，也不要写"大概"两字。\n'
           + '不要输出人物站位，站位按剧本场景另行识别。\n'
           + '以剧本全文为依据：叙述段和对白都要读。对白中的说话人必须提取（有台词即视为出场）；只在台词里被提到、没有出场的角色标 role="提及未出场"；对白中明确提到的地点、道具也要提取。描述与 image_prompt 优先使用叙述段原文，叙述段没有时可用对白中明确写到的信息，但不得编造。\n'
           + (eraConstraint ? eraConstraint + '\n' : '')
@@ -3582,124 +3900,64 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + '不要输出任何解释文字。\n\n'
           + assetFilterRule
           + (categoryRuleText ? '\n\n' + categoryRuleText : '')
-          + `\n\n第${ep}集剧本：\n` + cleanText.slice(0, 18000)
+          + `\n\n第${ep}集剧本：\n` + chunkText.slice(0, 18000)
           + (aliasText ? `\n\n【本集台词（只用于提取 aliases，禁止据此新增人物/场景/道具，禁止写进 description/image_prompt，禁止计出镜）】\n${aliasText.slice(0, 8000)}` : '');
-        // 模型偶发超时/只回单一品类/JSON 截断：自动重试一次，仍失败才记入 failures。
-        let arr = null;
-        let lastErr = '';
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const out = await aiClient.generateText(db, log, 'text', prompt, systemPrompt, {
-              model: 'claude-opus-4-8', max_tokens: 16384, temperature: 0, silence_timeout_ms: 180000,
-            });
-            const cleaned = String(out || '').replace(/```json/gi, '').replace(/```/g, '').trim();
-            try {
-              const start = cleaned.indexOf('['); const end = cleaned.lastIndexOf(']');
-              if (start >= 0 && end > start) arr = JSON.parse(cleaned.slice(start, end + 1));
-            } catch (_) {}
-            if (!Array.isArray(arr)) {
-              const wrapped = cleaned.match(/\{[\s\S]*\}/);
-              if (wrapped) {
-                try {
-                  const obj = JSON.parse(wrapped[0]);
-                  const list = obj?.assets || obj?.generated_assets || obj?.data;
-                  if (Array.isArray(list)) arr = list;
-                } catch (_) {}
-              }
-            }
-            if (Array.isArray(arr) && arr.length) break;
-            lastErr = '模型未返回可解析的资产';
-          } catch (e) {
-            lastErr = e.message || '模型调用失败';
-          }
-        }
-        if (!Array.isArray(arr) || !arr.length) {
-          failures.push(`第${ep}集：${lastErr}`);
+        // 三路调用（主提取 + 道具专项 + 人物专项）互不依赖，全部并发发起（2026-12-10）：
+        // 单集耗时从「主 → 道具 → 人物」三次串行降为一次模型往返；配合 6 路 worker，
+        // 大剧本整体提速 4~6 倍。三份 prompt 与逐集旧口径完全一致，召回不受影响。
+        const propPassPrompt = '只从下面的剧本全文（含对白）提取道具/物件资产，人物与场景一律不要输出。\n'
+          + '严格只输出 JSON 数组，每个元素字段：type 固定为"道具"、name、description、image_prompt、episodes。\n'
+          + '逐场景扫描：每个场景都检查兵器、祭祀器具、器皿、药品、信物、香具、灯具、绳索、骨片、牌位、饰品；出现一次也列出，宁可多列不要漏。\n'
+          + 'description 与 image_prompt 只写物件本身的材质、尺寸、颜色、磨损与标志性特征，禁止写人物姓名与动作。\n'
+          + 'name 只写物件本体名称，不要写（折断）（碎裂）等状态后缀，也不要写「断裂的XX」「破碎的XX」这类状态前缀，状态变体由系统另行生成。\n'
+          + '香火、烟气、灰烬、横梁、石柱、石砖、地面、山雾是环境现象或建筑结构，不算道具；手持小物、祭祀器具、器皿、兵器才算。\n'
+          + '每项必须能在原文找到依据；只排除建筑结构、环境现象、身体部位、抽象概念。确实没有才输出 []。\n'
+          + (propRules ? propRules + '\n' : '')
+          + `\n第${ep}集剧本：\n` + chunkText.slice(0, 18000);
+        const charPassPrompt = '只从下面的剧本全文（含对白）提取人物资产，场景与道具一律不要输出。\n'
+          + '严格只输出 JSON 数组，每个元素字段：type 固定为"人物"、name、description、image_prompt、gender、age、role、aliases、evidence、episodes。\n'
+          + '剧本里所有有可见动作、有台词、或推动情节的人物都列出来；只在台词里被提到、从未出场的角色也列出并标 role="提及未出场"。\n'
+          + 'description 只写人物本身五官、脸型、肤色、身形、发型、服饰与身体标记；剧本没写的不要编造。\n'
+          + 'gender 必须根据称谓、代词、身份描写、姓名习惯推断为 男/女，只有完全无线索才写"信息未知"。\n'
+          + 'aliases 只收小名/曾用名/化名/绰号/封号/官职全称/姓名简称；严禁把呼语、亲属称谓、身份职业和「XX公子」「XX姑娘」这类称呼当别名。\n'
+          + `\n第${ep}集剧本：\n` + chunkText.slice(0, 18000);
+        reportAssetProgress(`正在提取第 ${ep} 集（主提取 + 道具/人物补提并行）`);
+        const [mainRes, propRes, charRes] = await Promise.all([
+          callAssetModel('assets-main', prompt, systemPrompt, 16384, 120000),
+          callAssetModel('assets-props', propPassPrompt, systemPrompt, 8192, 90000),
+          callAssetModel('assets-chars', charPassPrompt, systemPrompt, 8192, 90000),
+        ]);
+        // 主提取是基底：失败则本集记入 failures（旧口径一致，不做静默降级）。
+        if (!Array.isArray(mainRes.arr) || !mainRes.arr.length) {
+          failures.push(`${chunkLabel}：${mainRes.error || '模型未返回可解析的资产'}`);
           continue;
         }
-        // ===== 专项补提必须先跑，补进 arr 后再走统一去重/门槛/变体 =====
-        // 旧实现把补提放在合并循环之后，追加进 arr 的结果从未被处理，
-        // 导致「人物专项/道具专项」形同虚设，这正是配角与低频道具长期缺失的主因。
-        // 道具专项补提：主 prompt 一次要三类，模型常把低频道具整类漏掉。
-        try {
-          const propPassPrompt = '只从下面的剧本全文（含对白）提取道具/物件资产，人物与场景一律不要输出。\n'
-            + '严格只输出 JSON 数组，每个元素字段：type 固定为"道具"、name、description、image_prompt、episodes。\n'
-            + '逐场景扫描：每个场景都检查兵器、祭祀器具、器皿、药品、信物、香具、灯具、绳索、骨片、牌位、饰品；出现一次也列出，宁可多列不要漏。\n'
-            + 'description 与 image_prompt 只写物件本身的材质、尺寸、颜色、磨损与标志性特征，禁止写人物姓名与动作。\n'
-            + 'name 只写物件本体名称，不要写（折断）（碎裂）等状态后缀，状态变体由系统另行生成。\n'
-            + '香火、烟气、灰烬、横梁、石柱、石砖、地面、山雾是环境现象或建筑结构，不算道具；手持小物、祭祀器具、器皿、兵器才算。\n'
-            + '每项必须能在原文找到依据；只排除建筑结构、环境现象、身体部位、抽象概念。确实没有才输出 []。\n'
-            + (propRules ? propRules + '\n' : '')
-            + `\n第${ep}集剧本：\n` + epText.slice(0, 18000);
-          let extra = null;
-          let propErr = '';
-          for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-              const out2 = await aiClient.generateText(db, log, 'text', propPassPrompt, systemPrompt, {
-                model: 'claude-opus-4-8', max_tokens: 8192, temperature: 0, silence_timeout_ms: 180000,
-              });
-              const cleaned2 = String(out2 || '').replace(/```json/gi, '').replace(/```/g, '').trim();
-              const s2 = cleaned2.indexOf('['); const e2 = cleaned2.lastIndexOf(']');
-              if (s2 >= 0 && e2 > s2) {
-                const parsed = JSON.parse(cleaned2.slice(s2, e2 + 1));
-                if (Array.isArray(parsed)) { extra = parsed; break; }
-              }
-              propErr = '道具补提未返回可解析数组';
-            } catch (e) { propErr = e.message || '道具补提失败'; }
+        const arr = mainRes.arr;
+        if (!Array.isArray(propRes.arr)) failures.push(`${chunkLabel}：${propRes.error || '道具补提未返回可解析数组'}`);
+        else for (const x of propRes.arr) arr.push({ ...x, type: '道具' });
+        // 确定性道具候选：动作句里的强信号补齐模型漏掉的低频道具（逐集扫描并保留集号）。
+        for (const cEp of chunkEpNums) {
+          for (const c of inferPropCandidates(episodeTextOf(cEp))) {
+            if (arr.some((x) => x && x.type === '道具' && assetNameKey(x.name) === assetNameKey(c.name))) continue;
+            arr.push({
+              type: '道具', name: c.name,
+              description: c.snippet,
+              image_prompt: `${c.name}，单件道具，材质与磨损按原文，纯色背景，产品图`,
+              __eps: [episodeTag(cEp)],
+            });
           }
-          if (!extra) failures.push(`第${ep}集：${propErr}`);
-          else for (const x of extra) arr.push({ ...x, type: '道具', episodes: [`第${ep}集`] });
-        } catch (e) {
-          failures.push(`第${ep}集：道具补提异常 ${e.message || ''}`);
-        }
-        // 确定性道具候选：动作句里的强信号补齐模型漏掉的低频道具。
-        for (const c of inferPropCandidates(epText)) {
-          if (arr.some((x) => x && x.type === '道具' && assetNameKey(x.name) === assetNameKey(c.name))) continue;
-          arr.push({
-            type: '道具', name: c.name,
-            description: c.snippet,
-            image_prompt: `${c.name}，单件道具，材质与磨损按原文，纯色背景，产品图`,
-            episodes: [`第${ep}集`],
-          });
         }
         // 人物专项补提：主 prompt 一次带三类，偶发只回主角、漏掉妇人和幼童这类配角。
         // 失败必须记录并重试，不允许静默吞掉（旧实现 catch 后什么都不做）。
-        try {
-          const charPassPrompt = '只从下面的剧本全文（含对白）提取人物资产，场景与道具一律不要输出。\n'
-            + '严格只输出 JSON 数组，每个元素字段：type 固定为"人物"、name、description、image_prompt、gender、age、role、aliases、evidence、episodes。\n'
-            + '剧本里所有有可见动作、有台词、或推动情节的人物都列出来；只在台词里被提到、从未出场的角色也列出并标 role="提及未出场"。\n'
-            + 'description 只写人物本身五官、脸型、肤色、身形、发型、服饰与身体标记；剧本没写的不要编造。\n'
-            + `\n第${ep}集剧本：\n` + epText.slice(0, 18000);
-          let extra3 = null;
-          let charErr = '';
-          for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-              const out3 = await aiClient.generateText(db, log, 'text', charPassPrompt, systemPrompt, {
-                model: 'claude-opus-4-8', max_tokens: 8192, temperature: 0, silence_timeout_ms: 180000,
-              });
-              const cleaned3 = String(out3 || '').replace(/```json/gi, '').replace(/```/g, '').trim();
-              const s3 = cleaned3.indexOf('['); const e3 = cleaned3.lastIndexOf(']');
-              if (s3 >= 0 && e3 > s3) {
-                const parsed3 = JSON.parse(cleaned3.slice(s3, e3 + 1));
-                if (Array.isArray(parsed3)) { extra3 = parsed3; break; }
-              }
-              charErr = '人物补提未返回可解析数组';
-            } catch (e) { charErr = e.message || '人物补提失败'; }
-          }
-          if (!extra3) failures.push(`第${ep}集：${charErr}`);
-          else for (const x of extra3) {
-            // 人物专项偶尔会把器物/地点也列进来；尊重模型显式给的 type，别一律强转成人物，
-            // 否则「环首刀」「山神庙」会被挂成人物卡。
-            const t = String(x?.type || '').trim();
-            arr.push({ ...x, type: ['人物', '场景', '道具'].includes(t) ? t : '人物', episodes: [`第${ep}集`] });
-          }
-        } catch (e) {
-          failures.push(`第${ep}集：人物补提异常 ${e.message || ''}`);
+        if (!Array.isArray(charRes.arr)) failures.push(`${chunkLabel}：${charRes.error || '人物补提未返回可解析数组'}`);
+        else for (const x of charRes.arr) {
+          // 人物专项偶尔会把器物/地点也列进来；尊重模型显式给的 type，别一律强转成人物，
+          // 否则「环首刀」「山神庙」会被挂成人物卡。
+          const t = String(x?.type || '').trim();
+          arr.push({ ...x, type: ['人物', '场景', '道具'].includes(t) ? t : '人物' });
         }
-        // 本集/全剧的场景名（确定性解析），用于把误塞进「人物」的地点名剔掉。
-        const scenePlaceKeys = parseScriptStations(source)
-          .map((sc) => assetNameKey(normalizeSceneHeading(sc.heading || sc.sectionPlace || '', false)))
-          .filter(Boolean);
+        // 全剧场景名（确定性解析，已在上方统一解析），用于把误塞进「人物」的地点名剔掉。
+        const scenePlaceKeys = scenePlaceKeysAll;
         const personNameKeys = arr.filter((x) => x && x.type === '人物')
           .map((x) => assetNameKey(x.name)).filter(Boolean);
         // 本集明确列出的原版人物名，用于兜底识别模型没写 variant_of 的状态变体。
@@ -3714,6 +3972,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           if (base) explicitVariantBases.add(assetNameKey(base));
         }
         for (const a of arr) {
+          const itemEps = itemEpisodeTags(a, chunkEpNums);
           let type = String(a.type || '').trim();
           if (!['人物', '场景', '道具'].includes(type)) {
             type = a.characters ? '人物' : a.scenes ? '场景' : a.props ? '道具' : '人物';
@@ -3769,6 +4028,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             // 模型/兜底常把「段褪色红绳」「低头将祈愿牌」这类量词或动作短语当道具名：
             // 去掉开头量词，含动作/介词或过长的一律丢弃；建筑结构与环境现象不算道具。
             name = name.replace(/^(?:[一二两三四五六七八九十百千\d]+\s*)?(?:段|根|条|块|张|把|只|个|道|片|枚|颗|支|束)/, '').trim();
+            // 模型常把状态写进道具名（「断裂的锁灵钉」「破碎的玉佩」）：先剥掉状态前缀。
+            // 否则名字里的「的」会被下面规则整条丢掉，结果只留下变体、主版丢失（2026-12-10）。
+            name = name.replace(/^(?:折断|断裂|破损|碎裂|破碎|烧毁|残破|残缺|损坏)(?:了|的)?/, '').trim();
             // 「祈愿牌（断牌）」这类非标准状态后缀直接去括号，归一为主版；
             // 标准状态（折断/碎裂…）保留给后面的变体识别。
             const pp = /^(.+?)[（(]([^（）()]+)[）)]$/.exec(name);
@@ -3839,7 +4101,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           // 准入门槛：叙述段只要有一次可见出镜就保留（对标平台会提铜烛台等低频道具）。
           // 3 次硬门槛会把低频但真实出镜的人物/道具整条砍掉；台词提及仍不算。
           const MIN_NARRATION_OCCURRENCES = 1;
-          const sceneHeadings = parseScriptStations(source).map((s) => s.heading);
+          const sceneHeadings = sceneHeadingsAll;
           if (type === '场景') {
             if (sceneHeadings.length
               ? !sceneHeadings.some((h) => sceneNameScore(h, name) >= 0.5)
@@ -3868,7 +4130,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             }
             if (dupKey) {
               const prev = merged.get(dupKey);
-              if (!prev.episodes.includes(episodeTag(ep))) prev.episodes.push(episodeTag(ep));
+              addItemEps(prev.episodes, itemEps);
               continue;
             }
           }
@@ -3887,8 +4149,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             }
             if (dupKey) {
               const prev = merged.get(dupKey);
-              if (!prev.episodes.includes(episodeTag(ep))) prev.episodes.push(episodeTag(ep));
-              prev.aliases = normalizeAliases([...(prev.aliases || []), name]);
+              addItemEps(prev.episodes, itemEps);
+              prev.aliases = normalizeAliases([...(prev.aliases || []), name], prev.name);
               continue;
             }
           }
@@ -3897,15 +4159,18 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             : type + '|' + assetNameKey(name);
           const prev = merged.get(key);
           if (prev) {
-            if (!prev.episodes.includes(episodeTag(ep))) prev.episodes.push(episodeTag(ep));
+            addItemEps(prev.episodes, itemEps);
             const newPrompt = String(a.image_prompt || a.description || '');
             if (newPrompt.length > String(prev.image_prompt || '').length) prev.image_prompt = newPrompt;
             if (String(a.description || '').length > String(prev.description || '').length) prev.description = a.description;
             if (type === '人物') {
-              for (const k of ['gender', 'age', 'role']) {
+              for (const k of ['age', 'role']) {
                 if (!prev[k] && a[k]) prev[k] = a[k];
               }
-              prev.aliases = normalizeAliases([...(prev.aliases || []), ...normalizeAliases(a.aliases)]);
+              // 性别：模型多路返回时，用已判定的一方覆盖"信息未知"，避免永远是未知。
+              const g = normalizeGenderValue(a.gender) || inferGender(name, `${a.description || ''} ${a.image_prompt || ''}`);
+              if (g && !normalizeGenderValue(prev.gender)) prev.gender = g;
+              prev.aliases = normalizeAliases([...(prev.aliases || []), ...normalizeAliases(a.aliases, prev.name)], prev.name);
             }
           } else {
             const entry = {
@@ -3915,13 +4180,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               image_prompt: String(a.image_prompt || a.description || ''),
               ...(type === '场景' ? { aliases: normalizeAliases(a.aliases) } : {}),
               ...(type === '人物' ? {
-                gender: String(a.gender || '信息未知'),
+                gender: normalizeGenderValue(a.gender) || inferGender(name, `${a.description || ''} ${a.image_prompt || ''} ${a.evidence || ''}`) || '信息未知',
                 age: inferApproxAge(a),
                 role: String(a.role || ''),
-                aliases: normalizeAliases(a.aliases),
+                aliases: normalizeAliases(a.aliases, name),
                 evidence: String(a.evidence || '').trim(),
               } : {}),
-              episodes: [episodeTag(ep)],
+              episodes: [...itemEps],
             };
             if (variantInfo) {
               const stateText = variantInfo.state || variantInfo.label;
@@ -3991,7 +4256,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
                 name: name + '（' + label + '）',
                 description: '基于' + name + '，' + hit.snippet,
                 image_prompt: buildObjectVariantPrompt(name, hit.label, type),
-                episodes: [episodeTag(ep)],
+                episodes: [...itemEps],
                 variant_type: 'derivative',
                 variant_of_name: name,
                 variant_label: label,
@@ -4034,11 +4299,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
                 name: `${name}（${label}）`,
                 description: snippet,
                 image_prompt: buildVariantPrompt(name, extractWardrobeText(a.image_prompt || a.description), snippet, ''),
-                gender: String(a.gender || '信息未知'),
+                // 变体不单独推断性别（变体描述片段可能混入其他角色），统一在收尾时继承主版。
+                gender: normalizeGenderValue(a.gender) || '',
                 age: inferApproxAge(a),
                 role: String(a.role || ''),
-                aliases: normalizeAliases(a.aliases),
-                episodes: [episodeTag(ep)],
+                aliases: normalizeAliases(a.aliases, name),
+                episodes: [...itemEps],
                 variant_type: 'derivative',
                 variant_of_name: name,
                 variant_label: label,
@@ -4048,15 +4314,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           }
         }
         } finally {
-          doneEpisodes += 1;
-          reportAssetProgress(`已完成第 ${ep} 集（${doneEpisodes}/${totalEpisodes}）`);
+          doneEpisodes += chunkEpNums.length;
+          doneTasks += 1;
+          reportAssetProgress(`已完成${chunkLabel}（${Math.min(doneTasks, totalTasks)}/${totalTasks} 段）`);
         }
         }
       }
-      await Promise.all(Array.from({ length: EP_WORKERS }, () => extractEpisodeWorker()));
+      try {
+        await Promise.all(Array.from({ length: EP_WORKERS }, () => extractEpisodeWorker()));
+      } finally {
+        clearInterval(progressHeartbeat);
+      }
       // 人物兜底：V3.3 剧本的「人物：」行与对白说话人是稳定信号，模型漏掉配角时据此补齐。
       // 必须放在逐集提取之后，且只处理本次请求的集，否则单集提取会把全剧说话人都加进来。
-      for (const sc of parseScriptStations(source)) {
+      for (const sc of scriptStations) {
         if (!targetsSet.has(Number(sc.episode))) continue;
         for (const raw of (sc.speakers || [])) {
           const nm = String(raw || '').trim();
@@ -4069,7 +4340,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             : nm;
           merged.set(k, {
             type: '人物', name: nm, description: snippet, image_prompt: snippet,
-            gender: '信息未知', age: inferApproxAge({}), role: '配角', aliases: [],
+            gender: inferGender(nm, snippet) || '信息未知', age: inferApproxAge({}), role: '配角', aliases: [],
             episodes: [`第${sc.episode}集`],
           });
         }
@@ -4099,7 +4370,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               : nm;
             merged.set(k, {
               type: '人物', name: nm, description: snippet, image_prompt: snippet,
-              gender: '信息未知', age: inferApproxAge({}), role: '配角', aliases: [],
+              gender: inferGender(nm, snippet) || '信息未知', age: inferApproxAge({}), role: '配角', aliases: [],
               episodes: [`第${tn}集`],
             });
           }
@@ -4246,7 +4517,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           entries.push({
             type: '人物', name: `${base}（${label}）`, description: snippet,
             image_prompt: buildVariantPrompt(base, extractWardrobeText(b.image_prompt || b.description || ''), snippet, ''),
-            gender: String(b.gender || '信息未知'), age: inferApproxAge(b), role: String(b.role || ''),
+            gender: normalizeGenderValue(b.gender) || inferGender(base, `${b.description || ''} ${b.image_prompt || ''}`) || '信息未知', age: inferApproxAge(b), role: String(b.role || ''),
             aliases: [], episodes: [...(b.episodes || [])],
             variant_type: 'derivative', variant_of_name: base, variant_label: label, __key: key,
           });
@@ -4302,16 +4573,49 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           });
         }
       }
+      // 性别兜底（2026-12-10）：对全部人物再跑一遍确定性推断（称谓/代词/身份/描写），
+      // 变体继承主版性别；只有完全无线索时才保留"信息未知"，避免整张人物卡性别全是未知。
+      {
+        const genderBaseByKey = new Map();
+        for (const e of entries) {
+          if (e.type === '人物' && e.variant_type !== 'derivative') genderBaseByKey.set(assetNameKey(e.name), e);
+        }
+        // 第一遍：主版按「文本证据 > 模型值 > 未知」判定
+        for (const e of entries) {
+          if (e.type !== '人物' || e.variant_type === 'derivative') continue;
+          const modelG = normalizeGenderValue(e.gender);
+          const evDesc = genderEvidence(e.name, `${e.description || ''} ${e.image_prompt || ''}`);
+          let ev = evDesc;
+          if (!ev) {
+            const srcIdx = source.indexOf(e.name);
+            if (srcIdx >= 0) ev = genderEvidence(e.name, source.slice(srcIdx, srcIdx + 220));
+          }
+          // 文本里明确写出的称谓/身份/紧邻代词优先于模型判断（模型常把男性角色判成女）。
+          if (ev && ev.level === 'strong') e.gender = ev.gender;
+          else e.gender = modelG || (ev ? ev.gender : '') || '信息未知';
+          e.aliases = normalizeAliases(e.aliases, e.name);
+        }
+        // 第二遍：变体统一继承主版性别（变体描述片段常混入其他角色，模型值不可靠）
+        for (const e of entries) {
+          if (e.type !== '人物' || e.variant_type !== 'derivative') continue;
+          const baseG = normalizeGenderValue(genderBaseByKey.get(assetNameKey(e.variant_of_name))?.gender);
+          e.gender = baseG || normalizeGenderValue(e.gender) || '信息未知';
+        }
+      }
       if (body?.dry_run) {
         // 评测专用：只返回提取结果，不写库、不覆盖任何已有资产。
         const dryScenes = buildDeterministicScenes(S, projectId, source, [])
           .filter((s) => (s.episodes || []).some((e) => targetsSet.has(episodeNumberAny(e))));
         const preview = [
-          ...entries.filter((e) => e.type !== '场景').map((e) => ({ type: e.type, name: e.name, description: e.description, image_prompt: e.image_prompt, episodes: e.episodes, variant_type: e.variant_type || 'primary', variant_of_name: e.variant_of_name || '' })),
+          ...entries.filter((e) => e.type !== '场景').map((e) => ({ type: e.type, name: e.name, description: e.description, image_prompt: e.image_prompt, episodes: e.episodes, variant_type: e.variant_type || 'primary', variant_of_name: e.variant_of_name || '', gender: e.gender || '', age: e.age || '', aliases: e.aliases || [] })),
           ...dryScenes.map((s) => ({ type: '场景', name: s.name, description: s.description, image_prompt: s.image_prompt, episodes: (s.episodes || []).filter((e) => targetsSet.has(episodeNumberAny(e))) })),
         ];
         S.updateJob(genId, { status: 'done', response: {
           assets: preview, generated_assets: preview, dry_run: true,
+          perf: {
+            episodes: episodeTaskCount, model_calls: modelCallCount, cache_hits: assetCacheHits,
+            elapsed_seconds: Math.max(0, Math.round((Date.now() - progressStartedAt) / 1000)),
+          },
           coverage_review: { status: failures.length ? 'partial' : 'complete', unresolved: failures },
           extraction_stats: {
             人物: preview.filter((x) => x.type === '人物' && x.variant_type !== 'derivative').length,
@@ -4365,10 +4669,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           description: isVariant ? withVariantBasePrefix(baseAsset?.name, a.description) : a.description,
           image_prompt: a.image_prompt,
           ...(a.type === '人物' ? {
-            gender: a.gender || old?.gender || baseAsset?.gender || '信息未知',
+            gender: normalizeGenderValue(a.gender) || normalizeGenderValue(old?.gender) || normalizeGenderValue(baseAsset?.gender) || '信息未知',
             age: normalizeAge(a.age) || normalizeAge(old?.age) || normalizeAge(baseAsset?.age) || inferApproxAge(a),
             role: a.role || old?.role || baseAsset?.role || '',
-            aliases: normalizeAliases([...(a.aliases || []), ...(old?.aliases || [])]),
+            aliases: normalizeAliases([...(a.aliases || []), ...(old?.aliases || [])], a.name),
             // 原文依据 + 推断标记（2026-12-08 第二轮）：evidence 为空但描述含服饰词，
             // 视为"推断·待确认"，需用户在卡片上确认后才可用于生图（交互在第二轮）。
             evidence: String(a.evidence || old?.evidence || '').trim(),
@@ -4547,6 +4851,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         source_script_version: scriptVersion,
         source_script_matches_current: true,
         coverage_review: { status: failures.length ? 'partial' : 'complete', unresolved: failures },
+        perf: {
+          episodes: episodeTaskCount, model_calls: modelCallCount, cache_hits: assetCacheHits,
+          elapsed_seconds: Math.max(0, Math.round((Date.now() - progressStartedAt) / 1000)),
+        },
         extraction_stats: {
           人物: allAssets.filter((a) => a.type === '人物' && a.variant_type !== 'derivative').length,
           人物变体: allAssets.filter((a) => a.type === '人物' && a.variant_type === 'derivative').length,

@@ -299,7 +299,7 @@ async function renderModels(c) {
      <td>${statusBadge(m.is_active ? 'active' : 'disabled')}${m.is_default ? ' <span class="badge blue">默认</span>' : ''}</td>
      <td><div class="actions"><button class="btn sm" data-edit="${m.id}">编辑</button><button class="btn sm" data-test="${m.id}">测试</button><button class="btn sm danger" data-del="${m.id}">删除</button></div></td></tr>`,
     '还没有模型通道');
-  c.innerHTML = `<div class="card"><div class="card-head"><div><h3>模型通道</h3><span class="hint">直接管理 NorthAIGC 使用的模型配置</span></div>
+  c.innerHTML = `<div class="card"><div class="card-head"><div><h3>模型通道</h3><span class="hint">直接管理 宙斯AIGC 使用的模型配置</span></div>
     <button class="btn primary" id="addModel">+ 新增通道</button></div>${rows}</div>`;
   $('addModel').onclick = () => openForm('新增模型通道', modelFields(), { is_active: '1', is_default: '0', priority: 0, settings: '{}' },
     async v => { await api('/models', 'POST', { ...v, model: v.model.split(',').map(s => s.trim()).filter(Boolean) }); toast('通道已添加'); });
@@ -398,7 +398,7 @@ async function renderUsers(c) {
     { key: 'initial_credits', label: '初始积分', type: 'number', default: 0 },
     { key: 'note', label: '备注', full: true },
   ];
-  c.innerHTML = `<div class="card"><div class="card-head"><div><h3>平台用户</h3><span class="hint">与 NorthAIGC 钱包实时同步 · 前台新注册账号会实时出现在这里</span></div>
+  c.innerHTML = `<div class="card"><div class="card-head"><div><h3>平台用户</h3><span class="hint">与 宙斯AIGC 钱包实时同步 · 前台新注册账号会实时出现在这里</span></div>
     <div style="display:flex;gap:8px"><button class="btn sm" id="refreshUsers">↻ 刷新</button><button class="btn primary" id="addUser">+ 新增用户</button></div></div>${rows}</div>`;
   $('refreshUsers').onclick = () => renderUsers(c);
   $('addUser').onclick = () => openForm('新增用户', fields, {}, async v => {
@@ -444,7 +444,7 @@ async function renderLedger(c) {
      <td>${fmt(l.balance_after)}</td><td>${esc(l.type)}</td><td class="mono">${esc(l.reference || '-')}</td>
      <td>${esc(l.note || '-')}</td><td>${esc(l.operator || '-')}</td></tr>`,
     '暂无积分流水');
-  c.innerHTML = `<div class="card"><div class="card-head"><h3>积分流水</h3><span class="hint">最近 500 条，与 NorthAIGC 钱包同步</span></div>${rows}</div>`;
+  c.innerHTML = `<div class="card"><div class="card-head"><h3>积分流水</h3><span class="hint">最近 500 条，与 宙斯AIGC 钱包同步</span></div>${rows}</div>`;
 }
 
 async function renderLogs(c) {

@@ -1,7 +1,7 @@
 {
   "name": "northaigc",
   "version": "1.2.10",
-  "description": "NorthAIGC - self-hosted AI video creation workbench",
+  "description": "宙斯AIGC - self-hosted AI video creation workbench",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",

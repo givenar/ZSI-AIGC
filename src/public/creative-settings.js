@@ -1,4 +1,4 @@
-/* NorthAIGC 创作设定弹窗（新建项目）· 共享组件
+/* 宙斯AIGC 创作设定弹窗（新建项目）· 共享组件
  * 用法：CreativeSettings.open({ onCreate: async (creative, name) => projectId })
  * - 视觉沿用 --hb-* 紫青品牌变量，深浅主题自适应；不写死橙金色。
  * - 风格档案从 /api/style-presets 读取（可配置，不写死）。

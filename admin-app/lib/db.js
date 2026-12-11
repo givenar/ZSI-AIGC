@@ -5,7 +5,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const Database = require('better-sqlite3');
 
-// 本地运行时与 NorthAIGC 共用同一个 SQLite 文件（backend-node/data/drama_generator.db）。
+// 本地运行时与 宙斯AIGC 共用同一个 SQLite 文件（backend-node/data/drama_generator.db）。
 // 部署到沙箱时通过 NA_DB_PATH 指向 CFS 上的库；两者都不可用时明确报错退出。
 const SHARED_DB = path.resolve(__dirname, '..', '..', 'data', 'drama_generator.db');
 const LOCAL_DB = path.resolve(__dirname, '..', 'data', 'drama_generator.db');
@@ -19,7 +19,7 @@ if (!fs.existsSync(DB_PATH)) {
   process.exit(1);
 }
 console.log('[NorthAdmin] 使用数据库：' + DB_PATH +
-  (DB_PATH === SHARED_DB ? '（与本地 NorthAIGC 实时共享）' : '（随项目打包的独立副本）'));
+  (DB_PATH === SHARED_DB ? '（与本地 宙斯AIGC 实时共享）' : '（随项目打包的独立副本）'));
 
 const db = new Database(DB_PATH);
 // 后台与主站是两个进程，开启 WAL 并等待锁，避免互相阻塞。
@@ -228,14 +228,14 @@ function initSchema() {
     console.log('[NorthAdmin] 已创建默认管理员 admin / Admin@123456（首次登录需修改密码）');
   }
 
-  // 把 NorthAIGC 原有本地账户登记为平台用户，钱包数据不改动。
+  // 把 宙斯AIGC 原有本地账户登记为平台用户，钱包数据不改动。
   const localWallet = db.prepare('SELECT account_id FROM na_wallet LIMIT 1').get();
   if (localWallet && !db.prepare('SELECT 1 FROM app_users WHERE account_id=?').get(localWallet.account_id)) {
     db.prepare(`INSERT INTO app_users
       (id, username, display_name, email, phone, status, account_id, note, created_at, updated_at)
       VALUES (?, ?, ?, '', '', 'active', ?, ?, ?, ?)`)
-      .run(uid('usr_'), 'local', 'NorthAIGC 本地账户', localWallet.account_id,
-        '由 NorthAIGC 原本地钱包自动导入', now(), now());
+      .run(uid('usr_'), 'local', '宙斯AIGC 本地账户', localWallet.account_id,
+        '由 宙斯AIGC 原本地钱包自动导入', now(), now());
   }
 
   for (const provider of ['wechat', 'alipay']) {

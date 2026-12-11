@@ -1,5 +1,5 @@
 (() => {
-  const brandFavicon = '/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20260903-icon1';
+  const brandFavicon = '/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20261210-icon1';
   const faviconLinks = [...document.head.querySelectorAll('link[rel~="icon"]')];
   const favicon = faviconLinks.shift() || document.createElement('link');
   favicon.rel = 'icon';

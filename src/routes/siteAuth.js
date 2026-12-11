@@ -1,6 +1,6 @@
 'use strict';
 
-// NorthAIGC 前端用户体系：注册 / 登录 / 积分余额 / 充值下单。
+// 宙斯AIGC 前端用户体系：注册 / 登录 / 积分余额 / 充值下单。
 // 与 NorthAdmin 共用 app_users、na_wallet、recharge_packages、recharge_orders、credit_ledger。
 const express = require('express');
 const crypto = require('crypto');
@@ -159,13 +159,13 @@ function initSiteAuth(db, log) {
       if (owner) {
         // 本地账户已被其他用户名占用：改用 north 登录，保留原有项目与积分；已有密码时不覆盖。
         const ownerPass = (forceReset || !owner.password_hash) ? defaultPass : owner.password_hash;
-        db.prepare("UPDATE app_users SET username='north', display_name=CASE WHEN display_name='' THEN 'NorthAIGC 管理员' ELSE display_name END, password_hash=?, status='active', updated_at=? WHERE id=?")
+        db.prepare("UPDATE app_users SET username='north', display_name=CASE WHEN display_name='' THEN '宙斯AIGC 管理员' ELSE display_name END, password_hash=?, status='active', updated_at=? WHERE id=?")
           .run(ownerPass, now(), owner.id);
         if (log) log.info?.(`[siteAuth] 已将本地账户登录名调整为 north（原 ${owner.username}）`);
       } else {
         db.prepare(`INSERT INTO app_users(id,username,display_name,email,phone,status,account_id,note,password_hash,created_at,updated_at)
           VALUES (?,?,?,?,?,'active',?,?,?,?,?)`).run(
-          uid('usr_'), 'north', 'NorthAIGC 管理员', '', '', localAccount, '系统初始账号',
+          uid('usr_'), 'north', '宙斯AIGC 管理员', '', '', localAccount, '系统初始账号',
           defaultPass, now(), now(),
         );
       }
