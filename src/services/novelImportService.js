@@ -19,6 +19,7 @@ const remoteConfig = require('./remoteConfig');
 const scriptContract = require('./scriptContract');
 const segment = require('./novelSegmentService');
 const voiceTag = require('./voiceTag');
+const skillPack = require('./skillPackService');
 const { safeParseAIJSON } = require('../utils/safeJson');
 
 /**
@@ -177,10 +178,14 @@ async function summarizeEpisodeToScript(db, log, {
     userPrompt += `\n\n【创作设定 · 仅影响画面描写，不影响对白】\n${styleHint}\n- 对白必须逐字保留原文，不因风格改变措辞。`;
   }
 
+  // 专业方法包（剧本环节）：后台可单独启停，停用即回滚到接入前提示词。
+  const scriptSystemPrompt = skillPack.apply(db, 'script',
+    remoteConfig.getPrompt('script_write_system', promptContracts.SCRIPT_WRITE_SYSTEM));
+
   // 透传流式进度（已生成字符数），供队列把「静默 5%」变成可见的实时进度。
   // silence_timeout 提到 120s：该通道首字延迟实测可达 77s，60s 会误判超时触发重试。
   const result = await aiClient.generateText(db, log, 'text', userPrompt,
-    remoteConfig.getPrompt('script_write_system', promptContracts.SCRIPT_WRITE_SYSTEM), {
+    scriptSystemPrompt, {
     scene_key: 'novel_import',
     temperature: 0.7,
     min_max_tokens: 4000,

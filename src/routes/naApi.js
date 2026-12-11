@@ -39,6 +39,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const safeJson = require('../utils/safeJson');
   const novelImportService = require('../services/novelImportService');
   const promptContracts = require('../services/promptContracts');
+  const skillPack = require('../services/skillPackService');
   const remoteConfig = require('../services/remoteConfig');
   const { inferApproxAge, normalizeAge } = require('../services/ageInfer');
 
@@ -3615,7 +3616,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 后台模板 asset_extract_system 为资产提取的唯一系统提示词来源（含性别/年龄字段要求）。
       // 未配置时回退内置常量，保证后台改模板立即影响抽取结果。
       const assetSystemPrompt = remoteConfig.getPrompt('asset_extract_system', '');
-      const systemPrompt = assetSystemPrompt || ('你是专业的影视资产提取助手，只输出 JSON。\n' + promptContracts.ASSET_EXTRACT_SYSTEM);
+      // 专业方法包（资产提取环节）：只提升人·物·场判定与描述质量，不新增资产；后台可单独启停。
+      const baseAssetSystem = assetSystemPrompt || ('你是专业的影视资产提取助手，只输出 JSON。\n' + promptContracts.ASSET_EXTRACT_SYSTEM);
+      const systemPrompt = skillPack.apply(db, 'asset', baseAssetSystem);
       // 后台「场景提取」(code=code) /「道具提取」(code=co) 模板作为品类细则注入。
       // 这两条模板本身是「只提取单品类」的完整 system 提示词，直接当 system 会与三品类提取
       // 冲突，因此只取其细则部分（跳过「本次任务：只提取XX」首句），作为 user prompt 的
@@ -5953,6 +5956,8 @@ ${String(text).slice(0, 30000)}`;
         + '」，可用景别限定为：' + sbStyle.shots.join('、') + '。' : '';
       const bgVal = (S.getProjectSettings(projectId) || {}).story_background || '遵循原文';
       prompt += `\n\n【创作设定 · 必须遵守】\n- 画面风格：${sbStyle.style.name}。${sbStyle.hint || ''}\n- 风格画面前缀（供后续生图使用，写入分镜的 image_prompt 倾向）：${sbStyle.prefix}\n- 故事背景：${bgVal}（原文明确写出的时代/地域优先于此设置）。\n${layoutHint}\n- 特别注意：以上风格只影响画面描写（description/performance/composition），dialogue 字段的对白必须逐字照抄原文，一字不改，不受风格影响。`;
+      // 专业方法包（分镜环节）：镜头衔接/表演/防怪检查清单；项目设定与既有硬规则优先，后台可单独启停。
+      prompt = skillPack.apply(db, 'storyboard', prompt);
       // 分镜 prompt 长达 3 万字 + 资产表，gpt-6.1-sol 首 token 常 30~70s，
       // 全局 60s 静默窗口会误杀；这里放宽到 180s，并对超时/网络抖动自动重试一次。
       const SB_SILENCE_MS = 180000;
