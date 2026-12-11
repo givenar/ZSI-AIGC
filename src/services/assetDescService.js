@@ -9,7 +9,7 @@
 const DESC_SPEC_VERSION = '2026-12-11.1';
 
 const SCENE_WORDS = /书房|客厅|卧室|厨房|教室|办公室|走廊|大厅|院子|街道|街口|巷子|门口|屋内|房间|窗外|沙发|书桌|椅子|床|柜子|茶几|餐桌|公交站|站牌|楼道|电梯|车内|车内饰|地板|地砖|天花|墙面|灯下|灯前/;
-const ACTION_WORDS = /坐|站|跪|躺|蹲|抱|拿|握|推门|走进|走出|跑|转身|低头|抬头|看向|盯着|擦|洗|递|接|喝|吃|抬|举|抓|扯|摔|抱紧|回头|点头|摇头|说话|问道|答道|喊道|哭|笑|叹|沉默|皱眉|咬牙/;
+const ACTION_WORDS = /坐|站|跪|躺|蹲|抱|拿|握|推门|走进|走出|跑|转身|低头|抬头|看向|盯着|擦|(?<![水干])洗(?![过旧涤得成白])|递|接|喝|吃|抬|举|抓|扯|摔|抱紧|回头|点头|摇头|说话|问道|答道|喊道|哭|笑|叹|沉默|皱眉|咬牙/;
 const FORMAT_MARKS = /[▲△●]|【|】|第\s*\d+\s*集|\b(?:内|外)\s*[日夜晨昏]/;
 const UNKNOWN_WORDS = /信息未知|未知|不详|待补充|不确定|无法判断/;
 const DIALOGUE_RE = /[“"「『][^”"」』]{2,}[”"」』]|[\u4e00-\u9fa5A-Za-z]{1,6}\s*[（(][^）)]{1,20}[）)]\s*[：:]/;
@@ -61,12 +61,13 @@ function buildDescription(fields) {
     clean(ap.face),
     clean(ap.skin),
   ]);
+  const ov = (v) => dropUnknownPhrases(clean(v));
   const outfit = joinParts([
-    of.top ? `上装为${clean(of.top)}` : '',
-    of.bottom ? `下装为${clean(of.bottom)}` : '',
-    of.outerwear ? `外套为${clean(of.outerwear)}` : '',
-    of.shoes ? `脚穿${clean(of.shoes)}` : '',
-    of.accessories ? `配饰为${clean(of.accessories)}` : '',
+    ov(of.top) ? `上装为${ov(of.top)}` : '',
+    ov(of.bottom) ? `下装为${ov(of.bottom)}` : '',
+    ov(of.outerwear) ? `外套为${ov(of.outerwear)}` : '',
+    ov(of.shoes) ? (/未穿|赤脚|无鞋/.test(ov(of.shoes)) ? '赤脚' : `脚穿${ov(of.shoes)}`) : '',
+    ov(of.accessories) ? `配饰为${ov(of.accessories)}` : '',
   ]);
   const marks = Array.isArray(f.marks) ? f.marks.map(clean).filter(Boolean) : [];
   const text = joinParts([head, body, outfit, marks.join('，')]);
@@ -75,15 +76,25 @@ function buildDescription(fields) {
 
 /** 从已有自由文本里尽量抽出结构化字段（用于存量资产和模型没给结构的情况）。 */
 function parseFieldsFromText(text, gender, age) {
-  const t = clean(text);
+  const t = clean(text)
+    // 旧描述里的模板块先整段丢掉，否则会把「五官、脸型…在本剧全部镜头中固定不变」当成外貌
+    .replace(/【一致性】[\s\S]*?(?=【|$)/g, '')
+    .replace(/【剧情动作】[\s\S]*?(?=【|$)/g, '')
+    .replace(/【外貌设定】/g, '')
+    .split(/[，,；;。]/)
+    .filter((x) => !/本剧|全部镜头|禁止|固定不变|一致|统一|参考图|不得|严禁/.test(x))
+    .join('，');
   const pick = (re) => {
     const m = t.match(re);
     return m ? clean(m[0]) : '';
   };
   const stripPrefix = (s) => clean(s).replace(/^(?:上装|下装|上衣|裤子|外套|鞋|配饰)(?:为|是)?/, '').replace(/^(?:身穿|穿着|身着|脚穿)/, '');
+  const GARMENT = /衣|衫|袍|裙|裤|鞋|靴|外套|甲|帽|斗篷|披风|大褂|衬衫|T恤|卫衣|西装|风衣|制服|背心|短袖|长袖|夹克|牛仔|围巾|腰带|眼镜|耳环|项链|手镯|戒指|发簪/;
   const raw = (re) => {
     const m = t.match(re);
-    return m ? stripPrefix(m[0]) : '';
+    const v = m ? stripPrefix(m[0]) : '';
+    // 正则容易把「从口袋里摸出」这类动作片段当成服饰，必须含服饰词才接受
+    return GARMENT.test(v) ? v : '';
   };
   return {
     gender: gender || '',
@@ -99,7 +110,7 @@ function parseFieldsFromText(text, gender, age) {
       bottom: raw(/(?:下装|裤子|长裤|短裤|裙)[^，。；]{0,14}/),
       outerwear: raw(/(?:外套|外衣|斗篷|披风|大衣|夹克|甲)[^，。；]{0,14}/),
       shoes: raw(/(?:鞋|靴)[^，。；]{0,12}/),
-      accessories: raw(/(?:眼镜|耳环|项链|手镯|腰带|围巾|帽)[^，。；]{0,10}/),
+      accessories: raw(/(?:眼镜|耳环|项链|手镯|腰带|围巾|帽子|戒指|发簪)/),
     },
     marks: (t.match(/(?:伤疤|疤痕|刀疤|胎记|痣|纹身|划伤|伤口|病斑|残疾|断臂|瞎)[^，。；]{0,8}/g) || []).slice(0, 3),
     inferred_fields: [],
@@ -146,6 +157,8 @@ function validateVariantDescription(text, baseName, baseWardrobe) {
   if (!t.startsWith(`基于${baseName}`)) reasons.push('缺少「基于主版名」前缀');
   const body = t.replace(new RegExp(`^基于${baseName}[，,：:]?`), '');
   if (!body || body.length < 4) reasons.push('变体变化描述为空');
+  // 「叙述另有…」「未作为独立资产」这类是说明文字，不是可见变化
+  if (/叙述|原文|另见|未作为|无独立|同上|没有变化|与主版相同/.test(body)) reasons.push('变体只写相对主版的变化（说明性文字不算）');
   if (FORMAT_MARKS.test(t)) reasons.push('含剧本格式符号');
   if (DIALOGUE_RE.test(t)) reasons.push('含对白');
   if (SCENE_WORDS.test(t)) reasons.push('含场景/地点');

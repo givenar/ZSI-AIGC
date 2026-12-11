@@ -44,6 +44,8 @@ function fixtures() {
   if (fs.existsSync(p1)) list.push({ key: 'chenmo', text: fs.readFileSync(p1, 'utf8') });
   const duan = db.prepare("select s.content from na_scripts s join na_projects p on p.id=s.project_id where p.name like '%duanxiang%' or p.name like '%断香%' order by s.rowid desc limit 1").get();
   if (duan && duan.content) list.push({ key: 'duanxiang', text: String(duan.content) });
+  const p4 = '/opt/northaigc/app/tests/fixtures/modern_multi.txt';
+  if (fs.existsSync(p4)) list.push({ key: 'modern', text: fs.readFileSync(p4, 'utf8') });
   const f3 = ['/opt/northaigc/app/tests/asset-extract-eval/fixtures/modern_multi.txt',
     '/opt/northaigc/app/tests/asset-extract-eval/fixtures/modern_multi.md'];
   const hit = f3.find((p) => fs.existsSync(p));

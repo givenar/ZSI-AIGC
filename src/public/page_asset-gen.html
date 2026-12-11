@@ -344,8 +344,31 @@
       <datalist id="assetAgeOptions"><option value="幼年"></option><option value="少年"></option><option value="青年"></option><option value="中年"></option><option value="老年"></option><option value="信息未知"></option></datalist>
     </div>
     <div>
-      <div class="hint" style="margin-bottom:6px">描述</div>
+      <div class="hint" style="margin-bottom:6px">描述 <span style="font-weight:400;font-size:11px">（只写长什么样、穿什么；改这里，出图提示词会同步）</span></div>
       <textarea id="assetEditDescription" rows="4" style="width:100%;box-sizing:border-box;resize:vertical;padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)"></textarea>
+    </div>
+    <div id="assetEditDescParts" style="display:none;flex-direction:column;gap:10px">
+      <div class="hint" style="font-size:12px">外貌</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <input id="assetEditApBuild" type="text" placeholder="体型身高" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+        <input id="assetEditApHair" type="text" placeholder="发型发色发长" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+        <input id="assetEditApFace" type="text" placeholder="脸型与五官" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+        <input id="assetEditApSkin" type="text" placeholder="肤色与质感" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+      </div>
+      <div class="hint" style="font-size:12px">服饰</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <input id="assetEditOfTop" type="text" placeholder="上装" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+        <input id="assetEditOfBottom" type="text" placeholder="下装" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+        <input id="assetEditOfOuter" type="text" placeholder="外套" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+        <input id="assetEditOfShoes" type="text" placeholder="鞋" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+        <input id="assetEditOfAcc" type="text" placeholder="配饰" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+      </div>
+      <div class="hint" style="font-size:12px">特征 <span style="font-weight:400;font-size:11px">（逗号分隔；只写剧本明确写到的伤疤、胎记等）</span></div>
+      <input id="assetEditMarks" type="text" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+      <div id="assetEditEvidenceWrap" style="display:none">
+        <div class="hint" style="margin-bottom:4px">原文依据 <span style="font-weight:400;font-size:11px">（只读，仅用于核对，不会进入描述和出图提示词）</span></div>
+        <div id="assetEditEvidence" style="max-height:90px;overflow:auto;font-size:12px;line-height:1.6;color:var(--muted,#94a3b8);white-space:pre-wrap;background:rgba(255,255,255,.03);border:1px dashed var(--line);border-radius:8px;padding:8px 10px"></div>
+      </div>
     </div>
     <div id="assetEditEpisodesSection">
       <div class="hint" style="margin-bottom:6px">出现位置（默认只显示已涉及的集数；点“显示全部集数”可展开未涉及的集数）</div>
@@ -4850,6 +4873,16 @@
     return [...new Set(codes)];
   }
 
+  function collectPersonDescParts() {
+    const val = (id) => document.getElementById(id).value.trim();
+    return {
+      desc: document.getElementById('assetEditDescription').value,
+      ap: { build: val('assetEditApBuild'), hair: val('assetEditApHair'), face: val('assetEditApFace'), skin: val('assetEditApSkin') },
+      of: { top: val('assetEditOfTop'), bottom: val('assetEditOfBottom'), outerwear: val('assetEditOfOuter'), shoes: val('assetEditOfShoes'), accessories: val('assetEditOfAcc') },
+      mk: val('assetEditMarks'),
+    };
+  }
+
   async function openAssetEdit(id) {
     await loadProjectEpisodes(true);
     assetEditShowAllEpisodes = false;
@@ -4865,6 +4898,23 @@
     document.getElementById('assetEditDescription').value = item?.type === '人物站位'
       ? cleanStationBody(stripRefPrefix(item.description || item.image_prompt || ''), item.ref_characters || [])
       : item?.description || '';
+    // 外貌 / 服饰 / 特征三块可编辑；原文依据只读
+    const ap = item?.appearance || {};
+    const of = item?.outfit || {};
+    document.getElementById('assetEditApBuild').value = ap.build || '';
+    document.getElementById('assetEditApHair').value = ap.hair || '';
+    document.getElementById('assetEditApFace').value = ap.face || '';
+    document.getElementById('assetEditApSkin').value = ap.skin || '';
+    document.getElementById('assetEditOfTop').value = of.top || '';
+    document.getElementById('assetEditOfBottom').value = of.bottom || '';
+    document.getElementById('assetEditOfOuter').value = of.outerwear || '';
+    document.getElementById('assetEditOfShoes').value = of.shoes || '';
+    document.getElementById('assetEditOfAcc').value = of.accessories || '';
+    document.getElementById('assetEditMarks').value = Array.isArray(item?.marks) ? item.marks.join('，') : '';
+    document.getElementById('assetEditEvidence').textContent = item?.evidence || '';
+    document.getElementById('assetEditEvidenceWrap').style.display = item?.evidence ? '' : 'none';
+    document.getElementById('assetEditDescParts').style.display = (item?.type || '人物') === '人物' ? 'flex' : 'none';
+    assetEditModal.dataset.orig = JSON.stringify(collectPersonDescParts());
 
     assetEditEpisodeRows.innerHTML = '';
     assetEditEpisodesSec.style.display = (item?.type || '人物') === '人物站位' ? 'none' : '';
@@ -4879,6 +4929,7 @@
   document.getElementById('assetEditType').addEventListener('change', e => {
     assetEditEpisodesSec.style.display = e.target.value === '人物站位' ? 'none' : '';
     document.getElementById('assetEditPersonFields').style.display = e.target.value === '人物' ? 'grid' : 'none';
+    document.getElementById('assetEditDescParts').style.display = e.target.value === '人物' ? 'flex' : 'none';
     const current = collectEpisodesFromRows(assetEditEpisodeRows);
     assetEditEpisodeRows.innerHTML = '';
     const grouped = groupEpisodesField(current);
@@ -5823,6 +5874,20 @@
     if (payload.type === '人物') {
       payload.gender = document.getElementById('assetEditGender').value.trim() || '信息未知';
       payload.age = document.getElementById('assetEditAge').value.trim() || '信息未知';
+      // 三块字段有改动时提交结构化字段；描述没手改就交给服务端重拼，避免两处不一致
+      const cur = collectPersonDescParts();
+      let orig = {};
+      try { orig = JSON.parse(assetEditModal.dataset.orig || '{}'); } catch (_) { orig = {}; }
+      const apChanged = JSON.stringify(cur.ap) !== JSON.stringify(orig.ap || {});
+      const ofChanged = JSON.stringify(cur.of) !== JSON.stringify(orig.of || {});
+      const mkChanged = cur.mk !== (orig.mk || '');
+      const descChanged = cur.desc !== (orig.desc || '');
+      if (apChanged || ofChanged || mkChanged) {
+        payload.appearance = cur.ap;
+        payload.outfit = cur.of;
+        payload.marks = cur.mk ? cur.mk.split(/[，,]/).map(s => s.trim()).filter(Boolean) : [];
+        if (!descChanged) delete payload.description;
+      }
     }
     if (payload.type === '人物站位') {
       payload.image_prompt = payload.description;
@@ -5843,7 +5908,7 @@
     if (!r.ok || !d.ok) throw new Error(d.error || '保存失败');
     if (id) {
       const idx = assets.findIndex(a => a.id === id);
-      if (idx >= 0) assets[idx] = {...assets[idx], ...payload};
+      if (idx >= 0) assets[idx] = {...assets[idx], ...payload, ...(d.asset || {})};
     } else {
       assets.push(d.asset);
     }

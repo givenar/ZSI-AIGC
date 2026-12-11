@@ -2812,31 +2812,86 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (current && current.type === '人物' && typeof b.age === 'string') {
       b.age = normalizeAge(b.age) || inferApproxAge({ ...current, age: '' });
     }
+    // 编辑弹窗按「外貌 / 服饰 / 特征」三块改字段时，由服务端重拼 description，
+    // 保证描述与字段同源（出图提示词随后从描述生成）；用户直接改描述时不覆盖。
+    if (current && current.type === '人物' && typeof b.description === 'undefined') {
+      const hasFields = b.appearance || b.outfit || Array.isArray(b.marks);
+      if (hasFields) {
+        const gender = normalizeGenderValue(b.gender || current.gender);
+        const age = normalizeAge(b.age || current.age) || '';
+        const built = assetDesc.buildDescription({
+          gender,
+          age_group: age,
+          appearance: b.appearance || current.appearance,
+          outfit: b.outfit || current.outfit,
+          marks: Array.isArray(b.marks) ? b.marks : current.marks,
+        });
+        if (built) {
+          const v = assetDesc.validateDescription(built, { name: b.name || current.name, gender, age });
+          b.description = built;
+          b.desc_audit = { version: assetDesc.DESC_SPEC_VERSION, ok: v.ok, reasons: v.reasons, manual: true, fields_edit: true };
+        }
+      }
+    }
     const a = S.patchExtractedAsset(req.params.id, b);
     if (!a) return fail(res, '资产不存在', 404);
     ok(res, { asset: a, station_manifest: buildStationManifest(a) });
   });
   // ── 「重新整理描述」（只改文字，不重新生图；旧描述保留可回退）────────────
   function proposeCleanDescription(a) {
-    const parsed = assetDesc.parseFieldsFromText(
-      [a.description, a.image_prompt].filter(Boolean).join('，'), a.gender, a.age,
-    );
+    const dtext = `${a.description || ''} ${a.evidence || ''}`;
+    const name = String(a.name || '');
+    const useStruct = (obj) => obj && typeof obj === 'object' && Object.values(obj).some((v) => String(v || '').trim());
+    // 变体：只写「基于主版，+ 变化」，身份字段一律读主版（与提取链路一致）
+    if (a.variant_type === 'derivative' && a.variant_of) {
+      const base = S.getExtractedAsset(a.variant_of);
+      const baseName = base?.name || '';
+      const parsedV = assetDesc.parseFieldsFromText(a.description || '', '', '');
+      const outfit = useStruct(a.outfit) ? a.outfit : parsedV.outfit;
+      const marks = Array.isArray(a.marks) ? a.marks : parsedV.marks;
+      const changes = assetDesc.buildDescription({ outfit, marks }).replace(/。$/, '');
+      if (!baseName || !changes) {
+        return { text: '', ok: false, reasons: ['与主版无可见差异，不能自动生成变体描述'], fallback: false, pending_confirm: false };
+      }
+      const text = `基于${baseName}，${changes}`;
+      const vv = assetDesc.validateVariantDescription(text, baseName, base.wardrobe || base.wardrobe_text || base.description || '');
+      return { text, ok: vv.ok, reasons: vv.reasons, fallback: false, pending_confirm: false, variant: true };
+    }
+    // 角色自带标注最可靠：陈默（男声·青年，…）——优先于「他/她」和其他人的标注
+    const own = name ? (dtext.match(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*[（(]([^）)]{1,30})[）)]', 'g')) || []) : [];
+    const ownText = own.join(' ');
+    const ownGender = /女声/.test(ownText) ? '女' : (/男声/.test(ownText) ? '男' : '');
+    const ownAge = (ownText.match(/儿童|少年|青年|中年|老年/) || [])[0] || '';
+    // 没有自带标注时，退回字段值，再退回全文中出现次数最多的声线/年龄段
+    const genderFromField = a.gender === '男' || a.gender === '女' ? a.gender : '';
+    const genderCount = (w) => (dtext.match(new RegExp(w, 'g')) || []).length;
+    const gender = ownGender || genderFromField || (genderCount('女声') > genderCount('男声') ? '女' : (genderCount('男声') > genderCount('女声') ? '男' : ''));
+    const ageCount = (w) => (dtext.match(new RegExp(w, 'g')) || []).length;
+    const ageWords = ['儿童', '少年', '青年', '中年', '老年'];
+    let ageGroup = ownAge;
+    if (!ageGroup) {
+      const best = ageWords.map((w) => [w, ageCount(w)]).sort((x, y) => y[1] - x[1])[0];
+      if (best && best[1] > 0) ageGroup = best[0];
+    }
+    if (!ageGroup && /儿童|少年|青年|中年|老年/.test(String(a.age || ''))) ageGroup = a.age;
+    // 存量描述里混着剧本原文，直接解析会抽出「口袋」这类伪服饰；只信已有结构化字段
+    const parsed = assetDesc.parseFieldsFromText(a.description || '', gender, ageGroup);
     const fields = {
-      gender: a.gender,
-      age_group: a.age,
-      appearance: a.appearance && Object.keys(a.appearance).length ? a.appearance : parsed.appearance,
-      outfit: a.outfit && Object.keys(a.outfit).length ? a.outfit : parsed.outfit,
-      marks: Array.isArray(a.marks) && a.marks.length ? a.marks : parsed.marks,
+      gender,
+      age_group: ageGroup,
+      appearance: useStruct(a.appearance) ? a.appearance : {},
+      outfit: useStruct(a.outfit) ? a.outfit : parsed.outfit,
+      marks: Array.isArray(a.marks) && a.marks.length ? a.marks : [],
     };
     let text = assetDesc.buildDescription(fields);
-    let v = assetDesc.validateDescription(text, { name: a.name, gender: a.gender, age: a.age });
+    let v = assetDesc.validateDescription(text, { name, gender, age: ageGroup });
     let fallback = false;
     if (!v.ok) {
       text = assetDesc.minimalDescription(fields);
-      v = assetDesc.validateDescription(text, { name: a.name, gender: a.gender, age: a.age });
+      v = assetDesc.validateDescription(text, { name, gender, age: ageGroup });
       fallback = true;
     }
-    return { text, ok: v.ok, reasons: v.reasons, fallback, pending_confirm: a.pending_confirm || !a.gender };
+    return { text, ok: v.ok, reasons: v.reasons, fallback, pending_confirm: !gender, gender, age_group: ageGroup };
   }
   router.post('/extracted-assets/:id/redescribe', (req, res) => {
     const a = S.getExtractedAsset(req.params.id);
@@ -2846,10 +2901,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (!req.body || !req.body.apply) {
       return ok(res, { preview: true, before: a.description || '', after: p.text, issues: p.reasons, fallback: p.fallback, pending_confirm: p.pending_confirm });
     }
+    if (!p.ok) return fail(res, '自动整理未通过校验，请手动补充：' + p.reasons.join('；'), 409);
     const updated = S.patchExtractedAsset(a.id, {
       description: p.text,
       description_prev: a.description || '',
-      desc_audit: { version: assetDesc.DESC_SPEC_VERSION, ok: p.ok, reasons: p.reasons, manual: true, fallback: p.fallback },
+      gender: p.gender || a.gender,
+      age: p.age_group || a.age,
+      desc_audit: { version: assetDesc.DESC_SPEC_VERSION, ok: p.ok, reasons: p.reasons, manual: true, fallback: p.fallback, pending_confirm: p.pending_confirm },
     });
     ok(res, { applied: true, asset: updated, before: a.description || '', after: p.text });
   });
@@ -4756,11 +4814,17 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               }
               reasons.push(...v2.reasons);
             }
-            const minimal = assetDesc.minimalDescription(entry.__descFields);
+            let minimal = assetDesc.minimalDescription(entry.__descFields);
+            let mv = assetDesc.validateDescription(minimal, { name: entry.name, gender: entry.__descFields.gender, age: entry.__descFields.age_group, otherNames });
+            if (!mv.ok) {
+              // 兜底描述仍不合格（多半是服饰里带了动作/场景词）：保留性别年龄，丢掉服饰与特征再来一次
+              minimal = assetDesc.minimalDescription({ ...entry.__descFields, outfit: {}, marks: [] });
+              mv = assetDesc.validateDescription(minimal, { name: entry.name, gender: entry.__descFields.gender, age: entry.__descFields.age_group, otherNames });
+            }
             entry.description = minimal;
             entry.desc_audit = {
-              version: assetDesc.DESC_SPEC_VERSION, ok: false, pending_confirm: true,
-              reasons: [...new Set(reasons)], coverage: [],
+              version: assetDesc.DESC_SPEC_VERSION, ok: mv.ok, pending_confirm: !mv.ok || !entry.__descFields.gender,
+              reasons: [...new Set([...reasons, ...mv.reasons])], coverage: mv.coverage || [],
             };
           }
         }
@@ -5111,6 +5175,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           const fixAge = (s) => String(s || '').replace(/信息未知年龄(?=[，,。；;]|$)/g, resolvedAge);
           next.description = fixAge(next.description);
           next.image_prompt = fixAge(next.image_prompt);
+        }
+        // gender 可能来自声线标注/主版继承，而模型生成的描述里没写性别；
+        // 不补齐会出现「字段=女、描述无性别」的不一致（2026-12-11 评测发现）。
+        if (!isVariant && a.type === '人物' && (next.gender === '男' || next.gender === '女')
+          && !new RegExp(next.gender).test(String(next.description || ''))) {
+          const t = String(next.description || '');
+          const m = t.match(/^(儿童|少年|青年|中年|老年)[，,]\s*/);
+          next.description = m ? `${m[1]}，${next.gender}性，${t.slice(m[0].length)}` : `${next.gender}性，${t}`;
         }
         for (const key of ['image_url', 'remote_image_url', 'task_id', 'task_phase', 'task_message']) {
           if (old && old[key] !== undefined) next[key] = old[key];
