@@ -19,6 +19,8 @@ function withVariantBasePrefix(baseName, description) {
   const base = String(baseName == null ? '' : baseName).trim();
   let desc = String(description == null ? '' : description).trim();
   if (!base) return desc;
+  // 新格式「基于X，仅变化」已经是最终形态，原样返回，避免被旧逻辑截成只剩前缀。
+  if (/^基于[^，,]{1,20}[，,]/.test(desc)) return desc;
   const prefix = `基于${base}：`;
   if (desc.startsWith('基于')) {
     // 兼容旧格式「基于原版「XX」创建的变体；实际描述」，只保留实际描述
@@ -44,6 +46,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const { inferApproxAge, normalizeAge } = require('../services/ageInfer');
   // 资产生图提示词的唯一拼装/清洗入口（白名单 + 风格剔除 + 变体身份锁）
   const assetPrompt = require('../services/assetPromptService.js');
+  const assetDesc = require('../services/assetDescService.js');
   const promptAudit = require('../services/promptAuditService.js');
 
   // ── 资产提取任务治理（2026-12-06）──────────────────────────────────────
@@ -2813,6 +2816,73 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (!a) return fail(res, '资产不存在', 404);
     ok(res, { asset: a, station_manifest: buildStationManifest(a) });
   });
+  // ── 「重新整理描述」（只改文字，不重新生图；旧描述保留可回退）────────────
+  function proposeCleanDescription(a) {
+    const parsed = assetDesc.parseFieldsFromText(
+      [a.description, a.image_prompt].filter(Boolean).join('，'), a.gender, a.age,
+    );
+    const fields = {
+      gender: a.gender,
+      age_group: a.age,
+      appearance: a.appearance && Object.keys(a.appearance).length ? a.appearance : parsed.appearance,
+      outfit: a.outfit && Object.keys(a.outfit).length ? a.outfit : parsed.outfit,
+      marks: Array.isArray(a.marks) && a.marks.length ? a.marks : parsed.marks,
+    };
+    let text = assetDesc.buildDescription(fields);
+    let v = assetDesc.validateDescription(text, { name: a.name, gender: a.gender, age: a.age });
+    let fallback = false;
+    if (!v.ok) {
+      text = assetDesc.minimalDescription(fields);
+      v = assetDesc.validateDescription(text, { name: a.name, gender: a.gender, age: a.age });
+      fallback = true;
+    }
+    return { text, ok: v.ok, reasons: v.reasons, fallback, pending_confirm: a.pending_confirm || !a.gender };
+  }
+  router.post('/extracted-assets/:id/redescribe', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.type !== '人物') return fail(res, '只有人物资产支持重新整理描述', 400);
+    const p = proposeCleanDescription(a);
+    if (!req.body || !req.body.apply) {
+      return ok(res, { preview: true, before: a.description || '', after: p.text, issues: p.reasons, fallback: p.fallback, pending_confirm: p.pending_confirm });
+    }
+    const updated = S.patchExtractedAsset(a.id, {
+      description: p.text,
+      description_prev: a.description || '',
+      desc_audit: { version: assetDesc.DESC_SPEC_VERSION, ok: p.ok, reasons: p.reasons, manual: true, fallback: p.fallback },
+    });
+    ok(res, { applied: true, asset: updated, before: a.description || '', after: p.text });
+  });
+  router.post('/extracted-assets/redescribe-batch', (req, res) => {
+    const b = req.body || {};
+    const ids = Array.isArray(b.ids) ? b.ids.map(String) : [];
+    const projectId = b.projectId ? String(b.projectId) : '';
+    let targets = ids.length
+      ? ids.map((id) => S.getExtractedAsset(id)).filter(Boolean)
+      : (projectId ? S.listExtractedAssets(projectId) : []);
+    targets = targets.filter((x) => x && x.type === '人物' && x.variant_type !== 'derivative');
+    if (!b.includeClean) {
+      targets = targets.filter((x) => {
+        const v = assetDesc.validateDescription(x.description || '', { name: x.name, gender: x.gender, age: x.age });
+        return !v.ok;
+      });
+    }
+    const items = targets.map((x) => {
+      const p = proposeCleanDescription(x);
+      return { id: x.id, name: x.name, before: x.description || '', after: p.text, fallback: p.fallback, pending_confirm: p.pending_confirm };
+    });
+    if (!b.apply) {
+      return ok(res, { preview: true, count: items.length, items });
+    }
+    for (const it of items) {
+      S.patchExtractedAsset(it.id, {
+        description: it.after,
+        description_prev: it.before,
+        desc_audit: { version: assetDesc.DESC_SPEC_VERSION, ok: !it.fallback, manual: true, batch: true, fallback: it.fallback },
+      });
+    }
+    ok(res, { applied: true, count: items.length, items });
+  });
   router.delete('/extracted-assets/:id', (req, res) => res.json(S.deleteExtractedAsset(req.params.id)));
   router.post('/extracted-assets/:id/create-variant', (req, res) => {
     const base = S.getExtractedAsset(req.params.id);
@@ -3109,6 +3179,17 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         out.prompt_cleaned_removed = a.prompt_cleanup.removed || [];
         out.prompt_cleaned_text = '已清理场景/动作描述';
       }
+      // 存量扫描：用统一校验器判断 description 是否含剧本原文/场景/动作，只标记不改数据。
+      try {
+        const v = assetDesc.validateDescription(a.description || '', {
+          name: a.name, gender: a.gender, age: a.age,
+        });
+        if (!v.ok) {
+          out.desc_dirty = true;
+          out.desc_issues = v.reasons.slice(0, 4);
+          out.desc_flag_text = '描述含剧本原文/场景动作，建议重新整理';
+        }
+      } catch (_) {}
     }
     if (a.base_updated) out.base_updated_hint = '主版已更新，建议重新生成';
     return out;
@@ -4042,10 +4123,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const aliasText = extractDialogueForAliases(chunkText);
         if (!chunkText.trim()) { failures.push(`${chunkLabel}：剧本文本为空`); continue; }
         const prompt = `从下面的剧本第 ${ep} 集中提取人物、场景、道具资产。\n`
-          + '严格只输出 JSON 数组，每个元素字段：type（人物|场景|道具）、name、description、image_prompt、episodes；人物额外输出 gender（男|女|信息未知）、age（只写儿童|少年|青年|中年|老年之一，不要写具体阿拉伯数字、不要写"大概"两字、不要写"岁"、不要写信息未知）、role、aliases。\n'
+          + '严格只输出 JSON 数组，每个元素字段：type（人物|场景|道具）、name、description、image_prompt、episodes；人物额外输出 gender（男|女；实在无线索时留空，不要写"信息未知"）、age（只写儿童|少年|青年|中年|老年之一）、role、aliases、appearance{build,hair,face,skin}、outfit{top,bottom,outerwear,shoes,accessories}、marks[]、inferred_fields[]、evidence。\n'
           + '【aliases 硬规则】只从叙述段（非台词行）提取该人物自己的正式别称：小名、曾用名、化名、绰号、封号、官职全称、姓名简称（沈云蘅→云蘅）。别名必须是"名字本身"的另一种叫法；以下一律不算别名，禁止输出：台词呼语与代称（你、您、我、他、她、客官、公子、姑娘、小姐、大人、夫人、老爷、太太、少爷、掌柜、老板、先生、师父/师傅、师兄/师姐/师弟/师妹、兄台、殿下、陛下、王爷、娘娘、军爷、诸位、众人、来人）、亲属称谓（爹、娘、哥、姐、妹、弟、叔、伯、姨、舅、婶、嫂、爷、奶、丈夫、妻子、儿子、女儿）、身份职业（侍卫、丫鬟、仆妇、管家、小二、车夫、大夫、长老、掌门）、以及「XX公子」「XX姑娘」「XX大人」「XX师父」这类"名字+称呼"的组合。台词里别人怎么叫他，一律不算别名。没有就写空数组 []，禁止为填满而编造。\n'
           + '【主版只写首次出镜造型·强制】原版条目（不带状态括号的那条）的 description 与 image_prompt 只能写该人物第一次出镜时的服装、发型、五官、体态、随身配饰。禁止写入后续集数才出现的伤口、流血、血迹、病斑、衣衫破损、湿透、伤残、换装，也不要写「后续状态为…」这种跨集叙述。这些只能出现在对应变体条目里。\n'
-          + '【只用剧本原文】所有字段只能来自剧本叙述段已有的信息。剧本没写的发饰、纹身、伤疤、兵器花纹、身高、年龄细节一律不写，禁止发挥、禁止美化、禁止补全。写不出来就少写，不许编。\n'
+          + '【信息来源】外貌与服饰优先用剧本明确写到的内容；剧本没写到的，按人物身份、职业、年龄、时代与项目故事背景，补全"普通、不出挑"的外貌（如常见的短发、素色布衣），并把推断出来的项写进 inferred_fields 数组。禁止凭空添加伤疤、纹身、残疾、奇特配饰等标志性特征（剧本没写就不写）。\n'
           + '人物如因受伤、染血、衣物破损、换装、素服、便装、睡袍/衬衫等服装变化、被绑、孕肚等出现与原版不同的外观状态，必须额外输出一条人物变体：name 写成「原版名（状态）」，并填 variant_of=原版人物名、variant_label=状态简称、state_description=具体外观差异。原版条目 variant_of 留空。变体不是新角色，不要重复算作独立人物。\n'
           + '【按集状态】只根据本集剧本写这一集的状态；同一人物在不同集有不同状态（受伤、服饰不同等）时，每集各出一条独立变体，不要跨集合并成一条。\n'
           + '【服装差异必填】state_description 必须按「原版穿X → 本状态改为Y」写清服装变化；受伤/湿透/沾污也要写明原版服装哪些保留、哪一处破损或浸湿。禁止只写「受伤」「湿透」这类笼统词。\n'
@@ -4057,7 +4138,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + 'gender 必须结合本集剧本里的称谓、代词（他/她）、身份描写（青年男性/女子/妇人等）、称呼（夫人/小姐/姑娘→女；公子/少爷/老爷/师兄→男）和姓名习惯推断为 男 或 女；严禁因为"没有直接写男/女"就填"信息未知"，只有完全没有任何性别线索时才写"信息未知"。男扮女装等剧情以剧本明示为准。age 按人物身份与称谓推断一个大概年龄段，只能输出儿童/少年/青年/中年/老年之一（如县令中年、姨娘中年、丫鬟青年、老夫人老年、孩童儿童、学生少年），剧本写了具体岁数要先换算成对应年龄段（如8岁→儿童、16岁→少年、28岁→青年、45岁→中年、70岁→老年）；无论如何 age 禁止输出阿拉伯数字、禁止输出"信息未知"，也不要写"大概"两字。\n'
           + '不要输出人物站位，站位按剧本场景另行识别。\n'
           + '以剧本全文为依据：叙述段和对白都要读。对白中的说话人必须提取（有台词即视为出场）；只在台词里被提到、没有出场的角色标 role="提及未出场"；对白中明确提到的地点、道具也要提取。对白只能用来判断谁出场与推断性别年龄，禁止把对白原文写进 description 或 image_prompt。\n'
-          + '【人物 description/image_prompt 取值铁律·强制】这两项只能是人物外观字段的拼装：性别与年龄感、五官、脸型、发型（款式/颜色/长度）、肤色、体型、服饰、配饰、标志性特征，单条不超过 120 字。可以从原文借用外貌与服饰的词句，但严禁整段照抄剧本：禁止出现【场景X】等场景标题、▲开头的动作行、引号里的台词、人物动作（坐下/推门/走进/握着…）、地点与环境（书房/街口/公交站）、其他人物姓名。原文没有写外貌就依据身份做最小推断，写不出来就少写，不许把剧情段落当外貌。\n'
+          + '【人物 description 写法·唯一规范】description 是给画师的定妆说明，一段话 60–180 字，固定顺序：年龄段与性别 → 体型身高 → 发型发色发长 → 脸型与五官（眉、眼、鼻、下颌）→ 肤色与气质质感 → 服饰（上装/下装/外套/鞋，含颜色、材质、新旧）→ 标志性特征（仅限剧本明确写到的伤疤、胎记等）。\n'
+          + '【description 禁止项·强制】绝不写入：场景、地点、环境、陈设、天气光线；动作与事件（跪、擦、走、说话）；对白和引号内容；其他人物及人物关系；情节与情绪事件；剧本格式符号（▲、【】、"第X集"、场景头"内/外 日/夜"）；"未知、不详、信息未知、待补充"；任何给模型的指令或"【一致性】【剧情动作】"这类模板块。\n'
+          + '【结构化字段·强制】人物条目除 description 外，必须同时输出以下字段，便于服务端校验与重拼：\n'
+          + '  appearance: { build（体型身高）, hair（发型发色发长）, face（脸型与眉/眼/鼻/下颌）, skin（肤色与质感） }；\n'
+          + '  outfit: { top, bottom, outerwear, shoes, accessories }（每个字段写颜色/材质/新旧，没有就空字符串）；\n'
+          + '  marks: []（仅剧本明确写到的伤疤、胎记、划伤、病斑，没有就空数组）；\n'
+          + '  inferred_fields: []（上面哪些项是按身份推断补全的，写字段名如 "hair"、"outfit.top"）；\n'
+          + '  evidence: 原文出处片段，仅供人工核对，禁止拼进 description。\n'
+          + '【变体 description 写法】格式固定为「基于{主版名}，」+ 只写相对主版的变化：服饰（整套或局部）、可见状态（新增伤痕、妆容、脏污、湿身、年龄阶段）。不重复主版的五官发型体型，不写场景、动作、对白。变体必须与主版有可见差异；与主版服饰和状态相同就不要建变体（宁可不建）。\n'
           + (eraConstraint ? eraConstraint + '\n' : '')
           + '【外貌与服饰必须附原文依据·evidence】人物每条额外输出 evidence 字段：从本集剧本里逐字摘录能支撑该人物外貌/服饰描述的那句原文（含服饰、长相的描写句）。剧本明确写了服饰就照抄原句；剧本没写外貌或服饰就不要编造、evidence 填空字符串、描述里也不得写具体颜色款式。禁止把脑补的内容当作剧本原文。\n'
           + '把这一集里所有真实出场的人物、空间、道具物件都列出来，包括手持小物、陈设器具，不要遗漏。\n'
@@ -4081,9 +4170,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + (propRules ? propRules + '\n' : '')
           + `\n第${ep}集剧本：\n` + chunkText.slice(0, 18000);
         const charPassPrompt = '只从下面的剧本全文（含对白）提取人物资产，场景与道具一律不要输出。\n'
-          + '严格只输出 JSON 数组，每个元素字段：type 固定为"人物"、name、description、image_prompt、gender、age、role、aliases、evidence、episodes。\n'
+          + '严格只输出 JSON 数组，每个元素字段：type 固定为"人物"、name、description、image_prompt、gender、age、role、aliases、evidence、episodes、appearance{build,hair,face,skin}、outfit{top,bottom,outerwear,shoes,accessories}、marks[]、inferred_fields[]。\n'
           + '剧本里所有有可见动作、有台词、或推动情节的人物都列出来；只在台词里被提到、从未出场的角色也列出并标 role="提及未出场"。\n'
-          + 'description 只写人物本身五官、脸型、肤色、身形、发型、服饰与身体标记；剧本没写的不要编造。\n'
+          + 'description 是定妆说明：一段话 60–180 字，顺序为年龄段与性别→体型→发型→脸型五官→肤色→服饰→标志特征；只写外貌与服饰，禁止场景、动作、对白、其他人物、剧本符号与"未知"。剧本没写的按身份补全普通外貌并记入 inferred_fields。\n'
           + 'image_prompt 与 description 同源，只能是上面这些外观字段的拼装，单条不超过 120 字；禁止出现场景标题、▲动作行、引号台词、人物动作、地点环境或其他人物姓名。\n'
           + 'gender 必须根据称谓、代词、身份描写、姓名习惯推断为 男/女，只有完全无线索才写"信息未知"。\n'
           + 'aliases 只收小名/曾用名/化名/绰号/封号/官职全称/姓名简称；严禁把呼语、亲属称谓、身份职业和「XX公子」「XX姑娘」这类称呼当别名。\n'
@@ -4342,6 +4431,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
                 || genderFromVoiceTag(name, `${rawDesc} ${rawNew}`)
                 || inferGender(name, `${rawDesc} ${rawNew}`);
               if (g && !normalizeGenderValue(prev.gender)) prev.gender = g;
+              if (!prev.appearance && a.appearance && typeof a.appearance === 'object') prev.appearance = a.appearance;
+              if (!prev.outfit && a.outfit && typeof a.outfit === 'object') prev.outfit = a.outfit;
+              if (!Array.isArray(prev.marks) || !prev.marks.length) {
+                if (Array.isArray(a.marks) && a.marks.length) prev.marks = a.marks;
+              }
+              if (!Array.isArray(prev.inferred_fields) || !prev.inferred_fields.length) {
+                if (Array.isArray(a.inferred_fields) && a.inferred_fields.length) prev.inferred_fields = a.inferred_fields;
+              }
               prev.aliases = normalizeAliases([...(prev.aliases || []), ...normalizeAliases(a.aliases, prev.name)], prev.name);
             }
           } else {
@@ -4359,11 +4456,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
                 gender: normalizeGenderValue(a.gender)
                   || genderFromVoiceTag(name, `${a.description || ''} ${a.image_prompt || ''} ${a.evidence || ''}`)
                   || inferGender(name, `${a.description || ''} ${a.image_prompt || ''} ${a.evidence || ''}`)
-                  || '信息未知',
-                age: inferApproxAge(a),
+                  || '',
+                age: normalizeAge(a.age) || inferApproxAge(a),
                 role: String(a.role || ''),
                 aliases: normalizeAliases(a.aliases, name),
                 evidence: String(a.evidence || '').trim(),
+                appearance: a.appearance && typeof a.appearance === 'object' ? a.appearance : null,
+                outfit: a.outfit && typeof a.outfit === 'object' ? a.outfit : null,
+                marks: Array.isArray(a.marks) ? a.marks : [],
+                inferred_fields: Array.isArray(a.inferred_fields) ? a.inferred_fields : [],
               } : {}),
               episodes: [...itemEps],
             };
@@ -4584,6 +4685,109 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         }
         return { ...e, name: cleanName(e.name), __key: key };
       });
+      // ── 人物 description 唯一规范（版本 2026-12-11.1）────────────────────
+      // 旧实现把 image_prompt 与原始 description 拼成「【外貌设定】…【一致性】…【剧情动作】…」，
+      // 导致剧本原文、▲动作行、对白被写进描述。现在改为：结构化字段 → 服务端拼装 → 校验器，
+      // 不通过就带原因让模型补一次结构化字段，仍不通过则用最小干净描述兜底，绝不回退剧本切片。
+      try {
+        const mains = entries.filter((e) => e.type === '人物' && e.variant_type !== 'derivative');
+        const otherNames = mains.map((e) => e.name).filter(Boolean);
+        const needRepair = [];
+        for (const e of entries) {
+          if (e.type !== '人物') continue;
+          const parsed = assetDesc.parseFieldsFromText(
+            [e.image_prompt, e.description].filter(Boolean).join('，'), e.gender, e.age,
+          );
+          const fields = {
+            gender: e.gender,
+            age_group: e.age,
+            appearance: e.appearance && Object.keys(e.appearance).length ? e.appearance : parsed.appearance,
+            outfit: e.outfit && Object.keys(e.outfit).length ? e.outfit : parsed.outfit,
+            marks: Array.isArray(e.marks) && e.marks.length ? e.marks : parsed.marks,
+            inferred_fields: Array.isArray(e.inferred_fields) ? e.inferred_fields : [],
+          };
+          e.__descFields = fields;
+          if (e.variant_type === 'derivative') continue;
+          let built = assetDesc.buildDescription(fields);
+          // 描述与字段对齐：描述里写明的性别/年龄段回写到 gender/age，避免"描述写青年、字段是中年"。
+          const gTxt = /男性|女人|女性|男/.test(built) ? (/女/.test(built) ? '女' : '男') : '';
+          const aTxt = (built.match(/儿童|少年|青年|中年|老年/) || [])[0] || '';
+          if (gTxt) e.gender = gTxt;
+          if (aTxt) e.age = aTxt;
+          let v = assetDesc.validateDescription(built, { name: e.name, gender: e.gender, age: e.age, otherNames });
+          if (!v.ok) { e.__descBuilt = built; needRepair.push({ entry: e, reasons: v.reasons }); }
+          else { e.description = built; e.desc_audit = { version: assetDesc.DESC_SPEC_VERSION, ok: true, reasons: [], coverage: v.coverage }; }
+        }
+        if (needRepair.length) {
+          const list = needRepair.map((x) => `- ${x.entry.name}（当前问题：${x.reasons.slice(0, 3).join('；')}）`).join('\n');
+          const repairPrompt = '下面人物的外貌描述不合格，请只补结构化外观字段，不要写场景/动作/对白。\n'
+            + '严格只输出 JSON 数组，元素字段：name、gender（男|女）、age（儿童|少年|青年|中年|老年）、'
+            + 'appearance{build,hair,face,skin}、outfit{top,bottom,outerwear,shoes,accessories}、marks[]、inferred_fields[]。\n'
+            + '每项都要写具体：发型要含长度与颜色，脸型五官要含眉/眼/鼻/下颌，服饰要含颜色材质新旧；没有的项写空字符串。\n'
+            + '不合格项：\n' + list + '\n\n剧本片段：\n' + String(source || '').slice(0, 6000);
+          let arr2 = null;
+          try {
+            const r = await callAssetModel('assets-desc-repair', repairPrompt,
+              '你是人物定妆描述整理器，只输出 JSON 数组。', 4096, 60000);
+            arr2 = r && r.arr;
+          } catch (_) { arr2 = null; }
+          const byName = new Map();
+          for (const x of (Array.isArray(arr2) ? arr2 : [])) {
+            const nm = String(x && x.name || '').trim();
+            if (nm) byName.set(assetNameKey(nm), x);
+          }
+          for (const { entry, reasons } of needRepair) {
+            const fix = byName.get(assetNameKey(entry.name));
+            if (fix) {
+              const merged = {
+                gender: fix.gender || entry.gender,
+                age_group: fix.age || entry.age,
+                appearance: fix.appearance || entry.__descFields.appearance,
+                outfit: fix.outfit || entry.__descFields.outfit,
+                marks: Array.isArray(fix.marks) ? fix.marks : entry.__descFields.marks,
+                inferred_fields: Array.isArray(fix.inferred_fields) ? fix.inferred_fields : [],
+              };
+              const built = assetDesc.buildDescription(merged);
+              const v2 = assetDesc.validateDescription(built, { name: entry.name, gender: merged.gender, age: merged.age_group, otherNames });
+              if (v2.ok) {
+                entry.description = built;
+                entry.desc_audit = { version: assetDesc.DESC_SPEC_VERSION, ok: true, reasons: [], repaired: true, coverage: v2.coverage };
+                continue;
+              }
+              reasons.push(...v2.reasons);
+            }
+            const minimal = assetDesc.minimalDescription(entry.__descFields);
+            entry.description = minimal;
+            entry.desc_audit = {
+              version: assetDesc.DESC_SPEC_VERSION, ok: false, pending_confirm: true,
+              reasons: [...new Set(reasons)], coverage: [],
+            };
+          }
+        }
+        // 变体：基于主版名 + 仅变化；与主版服饰/状态相同则丢弃
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const e = entries[i];
+          if (e.type !== '人物' || e.variant_type !== 'derivative') continue;
+          const base = mains.find((m) => assetNameKey(m.name) === assetNameKey(e.variant_of_name));
+          const baseWardrobe = base ? String(base.wardrobe || base.__descFields?.outfit?.top || '') : '';
+          const change = String(e.state_description || e.variant_label || '').trim()
+            || String(e.description || '').replace(/^基于[^，,]{1,20}[，,：:]/, '').trim();
+          const vd = assetDesc.validateVariantDescription(
+            assetDesc.buildVariantDescription(e.variant_of_name || (base && base.name) || '', change),
+            e.variant_of_name || (base && base.name) || '', baseWardrobe,
+          );
+          if (!vd.ok) {
+            // 与主版无差异或全是脏内容：不建这个变体（宁可不建）
+            entries.splice(i, 1);
+            log.warnw?.('变体描述不合规已丢弃', { name: e.name, reasons: vd.reasons.slice(0, 3) });
+            continue;
+          }
+          e.description = assetDesc.buildVariantDescription(e.variant_of_name || (base && base.name) || '', change);
+          e.desc_audit = { version: assetDesc.DESC_SPEC_VERSION, ok: true, variant: true, reasons: [] };
+        }
+      } catch (e) {
+        log.warnw?.('人物 description 规范化失败，保留原值', { error: e.message });
+      }
       // 每个主版最多留的状态变体：人物 1 个、场景 2 个、道具 1 个。
       {
         const seen = new Map();
@@ -4822,17 +5026,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         }
         a.image_prompt = result;
       }
-      // 所有人物主体的 description 都要有完整五官/服饰/禁止撞脸（2026-12-08）：
-      // 描述面板展示它，且前端生图 description 优先，不同步则补全的五官喂不进模型。
-      for (const a of entries) {
-        if (a.type !== '人物' || a.variant_type === 'derivative') continue;
-        const look = String(a.image_prompt || '').trim();
-        if (!look || look.length < 20 || !/男|女|身|发|衣|袍|服|裙|裤|蒙面|遮挡|脸|貌|体/.test(look)) continue;
-        const action = stripWardrobePlaceholders(String(a.description || '').trim());
-        if (/^【外貌设定】/.test(action)) continue;
-        const consistency = '【一致性】该角色五官、脸型、眉眼、鼻子、肤色、发型、体态与服饰在本剧全部镜头中固定不变，与其他角色明显区分，禁止撞脸、禁止使用同一张脸。';
-        a.description = '【外貌设定】' + look + consistency + (action ? '【剧情动作】' + action : '');
-      }
+      // 2026-12-11.1：删除「【外貌设定】+【一致性】+【剧情动作】」的旧描述模板。
+      // description 现在由 assetDescService 用结构化字段拼装并经校验，这里不再回写、不再拼接原文。
       const nameToId = new Map();
       for (const a of existingAssets) {
         if (!a.variant_type || a.variant_type === 'primary') nameToId.set(a.type + '|' + assetNameKey(a.name), a.id);
@@ -4843,13 +5038,18 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         // 同一资产可能跨多集出现：按单集重新生成时要在旧绑定基础上追加。
         const episodeCodes = [...new Set([...(old?.episodes || []), ...a.episodes])]
           .sort((x, y) => episodeNumberAny(x) - episodeNumberAny(y));
+        const descText = String(isVariant ? withVariantBasePrefix(baseAsset?.name, a.description) : a.description || '');
         const next = {
           id: old?.id || S.uid('asset_'), type: a.type, name: a.name,
-          description: isVariant ? withVariantBasePrefix(baseAsset?.name, a.description) : a.description,
+          description: descText,
           image_prompt: a.image_prompt,
           ...(a.type === '人物' ? {
-            gender: normalizeGenderValue(a.gender) || normalizeGenderValue(old?.gender) || normalizeGenderValue(baseAsset?.gender) || '信息未知',
-            age: normalizeAge(a.age) || normalizeAge(old?.age) || normalizeAge(baseAsset?.age) || inferApproxAge(a),
+            gender: normalizeGenderValue(a.gender) || normalizeGenderValue(old?.gender) || normalizeGenderValue(baseAsset?.gender)
+              || (/女性|女人/.test(descText) ? '女' : (/男性|男人/.test(descText) ? '男' : '')),
+            age: (descText.match(/儿童|少年|青年|中年|老年/) || [])[0]
+              || normalizeAge(a.age) || normalizeAge(old?.age) || normalizeAge(baseAsset?.age) || inferApproxAge(a),
+            pending_confirm: !(normalizeGenderValue(a.gender) || normalizeGenderValue(old?.gender) || normalizeGenderValue(baseAsset?.gender)),
+            desc_audit: a.desc_audit || null,
             role: a.role || old?.role || baseAsset?.role || '',
             aliases: normalizeAliases([...(a.aliases || []), ...(old?.aliases || [])], a.name),
             // 原文依据 + 推断标记（2026-12-08 第二轮）：evidence 为空但描述含服饰词，
@@ -4915,6 +5115,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         for (const key of ['image_url', 'remote_image_url', 'task_id', 'task_phase', 'task_message']) {
           if (old && old[key] !== undefined) next[key] = old[key];
         }
+        if (isVariant) {
+          const baseName = String(baseAsset?.name || '').trim();
+          const vd = assetDesc.validateVariantDescription(String(next.description || ''), baseName, '');
+          if (!vd.ok) {
+            log.warnw?.('变体描述不合规，跳过创建', { name: a.name, reasons: vd.reasons.slice(0, 3) });
+            return null;
+          }
+        }
         return S.upsertExtractedAsset(projectId, next);
       };
 
@@ -4936,7 +5144,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           continue;
         }
         const baseAsset = baseAssets.find(x => x.id === baseId) || existingAssets.find(x => x.id === baseId);
-        assets.push(upsertOne({ ...a, variant_of: baseId }, true, baseAsset));
+        const saved = upsertOne({ ...a, variant_of: baseId }, true, baseAsset);
+        if (saved) assets.push(saved);
       }
       // 「生成资产」一并产出站位与场景：这两类都是剧本里写死的结构化信息，
       // 按剧本【场景N：】确定性生成，不交给 LLM（LLM 时提时不提会导致数量随机波动）。

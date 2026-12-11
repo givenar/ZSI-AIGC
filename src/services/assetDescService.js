@@ -1,0 +1,186 @@
+'use strict';
+/**
+ * 人物 description 的拼装与校验（唯一规范，版本 2026-12-11.1）。
+ * 目标：description 只写"长什么样、穿什么"，一段话 60–180 字；
+ * 禁止场景/动作/对白/其他人物/剧本符号/"未知"；与 gender、age 字段一致。
+ * 出图提示词另由 assetPromptService 拼装，绝不把提示词回写进 description。
+ */
+
+const DESC_SPEC_VERSION = '2026-12-11.1';
+
+const SCENE_WORDS = /书房|客厅|卧室|厨房|教室|办公室|走廊|大厅|院子|街道|街口|巷子|门口|屋内|房间|窗外|沙发|书桌|椅子|床|柜子|茶几|餐桌|公交站|站牌|楼道|电梯|车内|车内饰|地板|地砖|天花|墙面|灯下|灯前/;
+const ACTION_WORDS = /坐|站|跪|躺|蹲|抱|拿|握|推门|走进|走出|跑|转身|低头|抬头|看向|盯着|擦|洗|递|接|喝|吃|抬|举|抓|扯|摔|抱紧|回头|点头|摇头|说话|问道|答道|喊道|哭|笑|叹|沉默|皱眉|咬牙/;
+const FORMAT_MARKS = /[▲△●]|【|】|第\s*\d+\s*集|\b(?:内|外)\s*[日夜晨昏]/;
+const UNKNOWN_WORDS = /信息未知|未知|不详|待补充|不确定|无法判断/;
+const DIALOGUE_RE = /[“"「『][^”"」』]{2,}[”"」』]|[\u4e00-\u9fa5A-Za-z]{1,6}\s*[（(][^）)]{1,20}[）)]\s*[：:]/;
+
+// 外貌覆盖类别：年龄性别 / 体型 / 发型 / 五官 / 肤色 / 服饰
+const CATEGORY_RES = [
+  ['年龄性别', /(男|女)[性人]?|儿童|少年|青年|中年|老年|孩童|少女|妇人|老人/],
+  ['体型', /身材|体型|身量|高挑|瘦|胖|魁梧|纤|修长|矮|壮|匀称|单薄|结实/],
+  ['发型', /发|辫|髻|刘海|寸头|长发|短发|卷发|束发|盘发/],
+  ['五官', /脸|眼|眉|鼻|唇|嘴|下颌|颧骨|五官|面容|额头|耳/],
+  ['肤色', /肤色|皮[肤色]|白|黑|蜡黄|苍白|古铜|麦色|红润/],
+  ['服饰', /穿|衣|衫|袍|裙|裤|鞋|靴|外套|披风|斗篷|甲|帽|围巾|手套|腰带|配饰|耳环|项链/],
+];
+
+const OUTFIT_KEYS = ['top', 'bottom', 'outerwear', 'shoes', 'accessories'];
+const APPEARANCE_KEYS = ['build', 'hair', 'face', 'skin'];
+
+function clean(v) {
+  return String(v == null ? '' : v).replace(/\s+/g, ' ').replace(/[；;]{2,}/g, '；').trim();
+}
+
+/** 「长度及颜色未说明」「材质未描述」这类占位短语没有信息量，拼装前剔除。 */
+function dropUnknownPhrases(s) {
+  return String(s || '')
+    .split(/[，,；;]/)
+    .map((x) => x.trim())
+    .filter((x) => x && !/未说明|未描述|未提及|不明|不详|未知|无法判断|待补充/.test(x))
+    .join('，');
+}
+
+function joinParts(parts) {
+  return parts.map((x) => dropUnknownPhrases(clean(x))).filter(Boolean).join('，')
+    .replace(/，{2,}/g, '，')
+    .replace(/([，。])\s*[，。]/g, '$1')
+    .replace(/[，。]$/, '');
+}
+
+/** 用结构化字段按固定顺序拼 description；字段缺就跳过，不写"未知"。 */
+function buildDescription(fields) {
+  const f = fields || {};
+  const ap = f.appearance || {};
+  const of = f.outfit || {};
+  const gender = clean(f.gender) === '男' || clean(f.gender) === '女' ? clean(f.gender) : '';
+  const age = clean(f.age_group || f.age);
+  const head = joinParts([age, gender ? gender + '性' : '']);
+  const body = joinParts([
+    clean(ap.build),
+    clean(ap.hair),
+    clean(ap.face),
+    clean(ap.skin),
+  ]);
+  const outfit = joinParts([
+    of.top ? `上装为${clean(of.top)}` : '',
+    of.bottom ? `下装为${clean(of.bottom)}` : '',
+    of.outerwear ? `外套为${clean(of.outerwear)}` : '',
+    of.shoes ? `脚穿${clean(of.shoes)}` : '',
+    of.accessories ? `配饰为${clean(of.accessories)}` : '',
+  ]);
+  const marks = Array.isArray(f.marks) ? f.marks.map(clean).filter(Boolean) : [];
+  const text = joinParts([head, body, outfit, marks.join('，')]);
+  return text ? text + '。' : '';
+}
+
+/** 从已有自由文本里尽量抽出结构化字段（用于存量资产和模型没给结构的情况）。 */
+function parseFieldsFromText(text, gender, age) {
+  const t = clean(text);
+  const pick = (re) => {
+    const m = t.match(re);
+    return m ? clean(m[0]) : '';
+  };
+  const stripPrefix = (s) => clean(s).replace(/^(?:上装|下装|上衣|裤子|外套|鞋|配饰)(?:为|是)?/, '').replace(/^(?:身穿|穿着|身着|脚穿)/, '');
+  const raw = (re) => {
+    const m = t.match(re);
+    return m ? stripPrefix(m[0]) : '';
+  };
+  return {
+    gender: gender || '',
+    age_group: age || '',
+    appearance: {
+      build: pick(/(?:身材|体型|身量)[^，。；]{0,12}/),
+      hair: pick(/(?:[^，。；]{0,6}?(?:长发|短发|卷发|寸头|辫子|发髻|束发|盘发|刘海|白发|黑发|金发|栗发)[^，。；]{0,8})/),
+      face: pick(/(?:脸型|脸庞|面庞|面容|五官)[^，。；]{0,16}/),
+      skin: pick(/(?:肤色|皮肤)[^，。；]{0,12}/),
+    },
+    outfit: {
+      top: raw(/(?:上装|上衣|身穿|穿着|身着)[^，。；]{0,18}/),
+      bottom: raw(/(?:下装|裤子|长裤|短裤|裙)[^，。；]{0,14}/),
+      outerwear: raw(/(?:外套|外衣|斗篷|披风|大衣|夹克|甲)[^，。；]{0,14}/),
+      shoes: raw(/(?:鞋|靴)[^，。；]{0,12}/),
+      accessories: raw(/(?:眼镜|耳环|项链|手镯|腰带|围巾|帽)[^，。；]{0,10}/),
+    },
+    marks: (t.match(/(?:伤疤|疤痕|刀疤|胎记|痣|纹身|划伤|伤口|病斑|残疾|断臂|瞎)[^，。；]{0,8}/g) || []).slice(0, 3),
+    inferred_fields: [],
+  };
+}
+
+/** 校验 description；返回 { ok, reasons[], coverage[], length } */
+function validateDescription(text, opts) {
+  const o = opts || {};
+  const t = clean(text);
+  const reasons = [];
+  if (!t) reasons.push('描述为空');
+  if (t.length < 40) reasons.push(`长度不足（${t.length}<40）`);
+  if (t.length > 220) reasons.push(`长度超限（${t.length}>220）`);
+  if (FORMAT_MARKS.test(t)) reasons.push('含剧本格式符号（▲/【】/第X集/场景头）');
+  if (DIALOGUE_RE.test(t)) reasons.push('含对白或"人名（…）："格式');
+  if (UNKNOWN_WORDS.test(t)) reasons.push('含"未知/不详/待补充"');
+  if (SCENE_WORDS.test(t)) reasons.push('含场景/地点/陈设');
+  if (ACTION_WORDS.test(t)) reasons.push('含动作/事件动词');
+  for (const nm of (o.otherNames || [])) {
+    if (nm && nm.length > 1 && nm !== o.name && t.includes(nm)) { reasons.push(`含其他人物名「${nm}」`); break; }
+  }
+  if (t && /[，、；：]$|[,;:]$/.test(t)) reasons.push('句子在半句处被截断');
+  const coverage = CATEGORY_RES.filter(([, re]) => re.test(t)).map(([k]) => k);
+  if (coverage.length < 4) reasons.push(`外貌类别覆盖不足（${coverage.length}<4：${coverage.join('/') || '无'}）`);
+  if (o.gender && (o.gender === '男' || o.gender === '女') && !new RegExp(o.gender === '男' ? '男' : '女').test(t)) {
+    reasons.push('与 gender 字段不一致');
+  }
+  if (o.age && /儿童|少年|青年|中年|老年/.test(o.age) && !t.includes(o.age)) {
+    reasons.push('与 age 字段不一致');
+  }
+  return { ok: reasons.length === 0, reasons, coverage, length: t.length };
+}
+
+/** 变体描述：基于X，+ 仅变化。 */
+function buildVariantDescription(baseName, changes) {
+  const c = clean(changes).replace(/^基于[^，,]{1,20}[，,：:]/, '').replace(/^[，,；;]+/, '');
+  return `基于${baseName}，${c}`.replace(/，$/, '') + (c ? '' : '服饰与状态同主版');
+}
+
+function validateVariantDescription(text, baseName, baseWardrobe) {
+  const reasons = [];
+  const t = clean(text);
+  if (!t.startsWith(`基于${baseName}`)) reasons.push('缺少「基于主版名」前缀');
+  const body = t.replace(new RegExp(`^基于${baseName}[，,：:]?`), '');
+  if (!body || body.length < 4) reasons.push('变体变化描述为空');
+  if (FORMAT_MARKS.test(t)) reasons.push('含剧本格式符号');
+  if (DIALOGUE_RE.test(t)) reasons.push('含对白');
+  if (SCENE_WORDS.test(t)) reasons.push('含场景/地点');
+  if (ACTION_WORDS.test(body)) reasons.push('含动作/事件');
+  const bw = clean(baseWardrobe);
+  if (bw && clean(body) === bw) reasons.push('与主版服饰/状态完全相同');
+  return { ok: reasons.length === 0, reasons };
+}
+
+/** 最小干净兜底：性别+年龄段+已知服饰，绝不回退到剧本原文。 */
+function minimalDescription(fields) {
+  const f = fields || {};
+  const g = clean(f.gender) === '男' || clean(f.gender) === '女' ? clean(f.gender) : '';
+  const a = clean(f.age_group || f.age);
+  const of = f.outfit || {};
+  const outfit = joinParts([
+    of.top ? `上装为${clean(of.top)}` : '',
+    of.bottom ? `下装为${clean(of.bottom)}` : '',
+    of.outerwear ? `外套为${clean(of.outerwear)}` : '',
+  ]);
+  const head = joinParts([a, g ? g + '性' : '']);
+  const filler = joinParts([
+    '体态匀称，身高中等',
+    g === '女' ? '发型为齐肩常见发型' : '发型为常见短发',
+    '脸型端正，五官平和',
+    '肤色自然',
+  ]);
+  const cloth = outfit || (g === '女' ? '身穿素色日常上衣与长裤' : '身穿素色日常上衣与长裤');
+  const text = joinParts([head, filler, cloth]);
+  return (text || '人物外貌待补充') + '。';
+}
+
+module.exports = {
+  DESC_SPEC_VERSION,
+  SCENE_WORDS, ACTION_WORDS,
+  clean, buildDescription, parseFieldsFromText, validateDescription,
+  buildVariantDescription, validateVariantDescription, minimalDescription,
+};

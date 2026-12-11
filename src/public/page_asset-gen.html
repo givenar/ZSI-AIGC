@@ -128,6 +128,7 @@
       <span class="hint" id="generateAssetTableStatus"></span>
       <button class="ghost-btn" id="episodeTableBtn" style="border-color:#60a5fa;color:#60a5fa">按集查看</button>
       <button class="ghost-btn" id="assetPromptBtn" style="border-color:#c4b5fd;color:#c4b5fd">生图提示词</button>
+      <button class="ghost-btn" id="batchRedescBtn" style="border-color:#60a5fa;color:#60a5fa" title="只重写文字描述，不重新生图；先预览差异再应用，旧描述保留可回退">批量整理描述</button>
       <button class="primary-btn" id="genAllBtn">批量生成图片</button>
       <button class="primary-btn" id="genStationImagesBtn">批量生成站位图</button>
       <button class="ghost-btn" id="batchStopBtn" style="display:none;border-color:#f87171;color:#f87171">中止</button>
@@ -2419,6 +2420,8 @@
           ${item.image_url && item.asset_id ? `<button class="ghost-btn ag-save-to-charlib-btn" data-id="${escHtml(item.id)}" style="padding:6px 0;font-size:12px;flex:1">存入账号库</button>` : ''}
           ${showCreateVariant ? `<button class="ghost-btn ag-create-variant-btn" data-id="${escHtml(item.id)}"
             style="padding:6px 0;font-size:12px;flex:1;border-color:#c4b5fd;color:#c4b5fd" title="基于此角色创建变体（如西装版、老年版）">+ 变体</button>` : ''}
+          ${item.type === '人物' && !isDerivative ? `<button class="ghost-btn ag-redesc-btn" data-id="${escHtml(item.id)}"
+            style="padding:6px 0;font-size:12px;flex:1;border-color:#60a5fa;color:#60a5fa" title="只重写文字描述，不重新生图；先预览再应用，旧描述保留">整理描述</button>` : ''}
           ${item.status === 'generating' && item.task_id ? `<button class="ghost-btn ag-cancel-gen-btn" data-id="${escHtml(item.id)}"
             style="padding:6px 0;font-size:12px;flex:1;border-color:#f87171;color:#f87171" title="只取消当前资产的生成任务，其他任务不受影响">取消生成</button>` : ''}
           <button class="ghost-btn ag-delete-btn" data-id="${escHtml(item.id)}"
@@ -2830,6 +2833,7 @@
     card.querySelectorAll('.ag-save-to-charlib-btn').forEach(btn => btn.onclick = () => saveAssetToCharacterLibrary(btn.dataset.id));
     card.querySelectorAll('.ag-edit-btn').forEach(btn => btn.onclick = () => openAssetEdit(btn.dataset.id));
     card.querySelectorAll('.ag-delete-btn').forEach(btn => btn.onclick = () => deleteExtractedAsset(btn.dataset.id));
+    card.querySelectorAll('.ag-redesc-btn').forEach(btn => btn.onclick = () => redescribeAsset(btn.dataset.id));
     card.querySelectorAll('.ag-previewable').forEach(img => img.onclick = () => openImagePreview(img.dataset.full, img.dataset.name));
     bindVoiceEvents(card);
     updateCounts();
@@ -3003,6 +3007,7 @@
       card.querySelectorAll('.ag-save-to-charlib-btn').forEach(btn => btn.onclick = () => saveAssetToCharacterLibrary(btn.dataset.id));
       card.querySelectorAll('.ag-edit-btn').forEach(btn => btn.onclick = () => openAssetEdit(btn.dataset.id));
       card.querySelectorAll('.ag-delete-btn').forEach(btn => btn.onclick = () => deleteExtractedAsset(btn.dataset.id));
+    card.querySelectorAll('.ag-redesc-btn').forEach(btn => btn.onclick = () => redescribeAsset(btn.dataset.id));
       card.querySelectorAll('.ag-review-btn').forEach(btn => btn.onclick = () => toggleReviewed(btn.dataset.id));
       card.querySelectorAll('.ag-lead-btn').forEach(btn => btn.onclick = () => toggleLead(btn.dataset.id));
       card.querySelectorAll('.ag-previewable').forEach(img => img.onclick = () => openImagePreview(img.dataset.full, img.dataset.name));
@@ -4322,6 +4327,8 @@
   };
 
   document.getElementById('genAllBtn').onclick = () => openImageBatchDialog(false);
+  const _batchRedescBtn = document.getElementById('batchRedescBtn');
+  if (_batchRedescBtn) _batchRedescBtn.onclick = () => redescribeBatch();
   document.getElementById('genStationImagesBtn').onclick = () => openImageBatchDialog(true);
   // 「管理站位图」入口：复用分镜页同一套站位管理面板（生成/上传/改参考图/删除）。
   const assetStationManageBtn = document.getElementById('assetStationManageBtn');
@@ -6222,6 +6229,90 @@
     assetsLibrary = assetsLibrary.filter(a => !toRemove.has(a.id) && !toRemove.has(a.source_asset_id || ''));
     renderGrid();
     showToast(`已删除「${item.name}」` + (derivatives.length ? ` 及 ${derivatives.length} 个变体` : ''));
+  }
+
+  // ── 重新整理描述（只改文字，不重新生图；旧描述保留）─────────────
+  function descPreviewOverlay(title, items, onApply) {
+    const old = document.getElementById('agDescOverlay');
+    if (old) old.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'agDescOverlay';
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:20px';
+    const box = document.createElement('div');
+    box.style.cssText = 'width:min(860px,96vw);max-height:86vh;overflow:auto;background:#17171b;border:1px solid #2c2c33;border-radius:12px;padding:18px;color:#e6e6e9';
+    const rows = items.map(it => `
+      <div style="margin:10px 0;padding:10px;border:1px solid #2c2c33;border-radius:8px">
+        <div style="font-size:13px;font-weight:700;margin-bottom:6px">${escHtml(it.name || '')}</div>
+        <div style="font-size:11px;color:#f87171;margin-bottom:4px">旧：${escHtml(it.before || '（空）')}</div>
+        <div style="font-size:11px;color:#34d399">新：${escHtml(it.after || '')}</div>
+        ${it.fallback ? '<div style="font-size:11px;color:#fbbf24;margin-top:4px">⚠ 信息不足，已用最小干净描述兜底，建议手动补充</div>' : ''}
+      </div>`).join('');
+    box.innerHTML = `<div style="font-size:15px;font-weight:700;margin-bottom:6px">${escHtml(title)}</div>
+      <div style="font-size:12px;color:#9ca3af;margin-bottom:6px">只重写文字，不重新生图；应用后旧描述会保留在历史字段里，可回退。</div>
+      ${rows}
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px">
+        <button id="agDescCancel" class="ghost-btn" style="padding:8px 16px">取消</button>
+        <button id="agDescApply" class="primary-btn" style="padding:8px 16px">应用新描述</button>
+      </div>`;
+    wrap.appendChild(box);
+    document.body.appendChild(wrap);
+    box.querySelector('#agDescCancel').onclick = () => wrap.remove();
+    box.querySelector('#agDescApply').onclick = async () => {
+      try { await onApply(); } finally { wrap.remove(); }
+    };
+  }
+
+  async function redescribeAsset(id) {
+    const item = assets.find(a => a.id === id);
+    if (!item) return;
+    try {
+      const r = await fetch(`/api/extracted-assets/${encodeURIComponent(id)}/redescribe`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      const d = await r.json();
+      if (!d.ok) { showToast('预览失败：' + (d.error || ''), 2500); return; }
+      descPreviewOverlay('整理描述 · ' + item.name,
+        [{ name: item.name, before: d.before, after: d.after, fallback: d.fallback }],
+        async () => {
+          const r2 = await fetch(`/api/extracted-assets/${encodeURIComponent(id)}/redescribe`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apply: true }),
+          });
+          const d2 = await r2.json();
+          if (!d2.ok) { showToast('应用失败：' + (d2.error || ''), 2500); return; }
+          item.description = d2.after;
+          item.desc_dirty = false;
+          renderGrid();
+          showToast('已更新描述（未重新生图）');
+        });
+    } catch (e) { showToast('请求失败：' + e.message, 2500); }
+  }
+
+  async function redescribeBatch() {
+    const projectId = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+    if (!projectId) { showToast('未找到当前项目', 2500); return; }
+    try {
+      const r = await fetch('/api/extracted-assets/redescribe-batch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId }),
+      });
+      const d = await r.json();
+      if (!d.ok) { showToast('预览失败：' + (d.error || ''), 2500); return; }
+      if (!d.count) { showToast('当前项目没有需要整理的描述'); return; }
+      descPreviewOverlay(`批量整理描述（${d.count} 条）`, d.items, async () => {
+        const r2 = await fetch('/api/extracted-assets/redescribe-batch', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId, apply: true }),
+        });
+        const d2 = await r2.json();
+        if (!d2.ok) { showToast('应用失败：' + (d2.error || ''), 2500); return; }
+        for (const it of (d2.items || [])) {
+          const a = assets.find(x => x.id === it.id);
+          if (a) { a.description = it.after; a.desc_dirty = false; }
+        }
+        renderGrid();
+        showToast(`已整理 ${d2.count} 条描述（未重新生图）`);
+      });
+    } catch (e) { showToast('请求失败：' + e.message, 2500); }
   }
 
   // ── 站位图人工审核标记 ───────────────────────────────────────────
