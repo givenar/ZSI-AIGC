@@ -161,6 +161,36 @@ app.post('/api/change-password', (req, res) => {
   ok(res);
 });
 
+// ---------- 专业方法包（第三方 Skill）开关 ----------
+// 只暴露模块开关与体量统计，不返回方法包原文（第三方内容仅服务端使用）。
+const skillPack = require('../src/services/skillPackService');
+
+app.get('/api/skill-packs', (_req, res) => {
+  try {
+    res.json({ ok: true, pack: skillPack.packMeta(), modules: skillPack.listModules(db) });
+  } catch (e) { fail(res, e.message || '读取方法包配置失败'); }
+});
+
+app.post('/api/skill-packs/toggle', (req, res) => {
+  const key = str(req.body?.key).trim();
+  if (!key) return fail(res, '缺少模块 key');
+  try {
+    const enabled = req.body?.enabled === true || req.body?.enabled === 1 || req.body?.enabled === '1';
+    const m = skillPack.setEnabled(db, key, enabled);
+    res.json({ ok: true, module: m, updated_by: str(req.admin?.username, 'admin') });
+  } catch (e) { fail(res, e.message || '更新失败'); }
+});
+
+app.post('/api/skill-packs/reset', (req, res) => {
+  const key = str(req.body?.key).trim();
+  if (!key) return fail(res, '缺少模块 key');
+  try {
+    const cur = skillPack.listModules(db).find((m) => m.key === key);
+    if (!cur) return fail(res, '未知模块');
+    res.json({ ok: true, module: skillPack.setEnabled(db, key, cur.default_enabled !== false) });
+  } catch (e) { fail(res, e.message || '重置失败'); }
+});
+
 // ---------- 概览 ----------
 app.get('/api/dashboard', (_req, res) => {
   const today = now().slice(0, 10);

@@ -25,6 +25,7 @@ const MODULES = [
   { group: '反馈', items: [{ id: 'feedback', label: '用户反馈', desc: '记录不合理、不协调、Bug 与建议' }] },
   { group: '内容与配置', items: [
     { id: 'prompts', label: '提示词模板', desc: '生图、资产图、剧本、分镜与视频提示词' },
+    { id: 'skillpacks', label: '方法包', desc: '第三方专业方法包（Skill）的环节开关与体量' },
     { id: 'styles', label: '画面风格', desc: '前端风格下拉与提示词展开预设' },
     { id: 'theme', label: '界面主题', desc: '字体、背景、色调与画布工作区' },
     { id: 'homepage', label: '首页区域', desc: '首页导航、主视觉、按钮与文字板块配色' },
@@ -236,6 +237,7 @@ async function render() {
       pricing: renderPricing, packages: renderPackages, rechargeConfig: renderRechargeConfig, redeem: renderRedeemCodes, orders: renderOrders,
       payment: renderPayment, feedback: renderFeedback, admins: renderAdmins,
       prompts: renderPrompts, styles: renderStyles, theme: renderTheme,
+      skillpacks: renderSkillPacks,
       homepage: renderHomepage, logic: renderLogic,
       logs: renderLogs,
     })[state.module](c);
@@ -852,6 +854,31 @@ function configSourceHint(d) {
   return d?.source === 'local'
     ? `<span class="badge red">云端不可用 · 本地镜像</span> ${esc(d.warning || '')}`
     : '<span class="badge green">云端已同步</span>';
+}
+
+async function renderSkillPacks(c) {
+  const d = await api('/skill-packs');
+  const rows = table(['环节', '版本', '体量（估算）', '状态', '操作'], d.modules || [], (m) => `<tr>
+    <td>${esc(m.title)}</td>
+    <td class="mono">${esc(m.version)}</td>
+    <td>${fmt(m.est_tokens)} tokens <span class="hint">/ 预算 ${fmt(m.token_budget)}</span></td>
+    <td>${m.enabled ? '<span class="badge green">已启用</span>' : '<span class="badge red">已停用</span>'}</td>
+    <td><button class="btn sm ${m.enabled ? 'ghost' : 'primary'}" data-skill="${esc(m.key)}" data-enable="${m.enabled ? '0' : '1'}">${m.enabled ? '停用' : '启用'}</button></td>
+  </tr>`, '暂无方法包模块');
+  c.innerHTML = `<div class="card"><div class="card-head"><h3>${esc(d.pack.vendor)} · ${esc(d.pack.version)}</h3>
+    <span class="hint">许可 ${esc(d.pack.license)}　接入于 ${esc(d.pack.integrated_at)}</span></div>
+    <p class="hint">方法包按环节注入提示词：剧本（小说转剧本）、分镜、资产提取。停用后下一次调用即回到接入前提示词，无需重启；方法包原文仅在服务端使用，不会返回给前端。</p>
+    ${rows}</div>`;
+  c.querySelectorAll('[data-skill]').forEach((btn) => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await api('/skill-packs/toggle', 'POST', { key: btn.dataset.skill, enabled: btn.dataset.enable === '1' });
+        toast('已更新');
+        render();
+      } catch (e) { toast(e.message, true); btn.disabled = false; }
+    };
+  });
 }
 
 async function renderPrompts(c) {
