@@ -31,12 +31,12 @@ function legacyPrompt(name, wardrobe, state) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-function abs(u) { const s = String(u || ''); return s.startsWith('/') ? BASE_URL + s : s; }
+function abs(u) { const s = String(u || ''); return s.startsWith('/') ? 'https://northaigc.cn' + s : s; }
 
 async function genOne(db, prompt, refUrl, tag) {
   const r = await imageClient.createAndGenerateImage(db, log, {
     drama_id: 0, prompt, model: MODEL, size: SIZE,
-    reference_image_urls: [abs(refUrl)], files_base_url: BASE_URL, storage_local_path: '/opt/northaigc/data/files',
+    reference_image_urls: [abs(refUrl)], files_base_url: 'https://northaigc.cn', storage_local_path: '/opt/northaigc/data/files',
   });
   const id = r && r.id;
   for (let i = 0; i < 90; i++) {
@@ -65,7 +65,7 @@ async function run() {
     const styleKey = (db.prepare('SELECT style_key FROM na_projects WHERE id=?').get(r.project_id) || {}).style_key || '';
     if (picked.some((p) => p.styleKey === styleKey && picked.length >= 3)) continue;
     picked.push({ id: a.id, name: a.name, project_id: r.project_id, styleKey, image: img, data: a });
-    if (picked.length >= 5) break;
+    if (picked.length >= (Number(process.env.PICK || 0) || 5)) break;
   }
   console.log('picked:', JSON.stringify(picked.map((p) => ({ id: p.id, name: p.name, style: p.styleKey }))));
   const out = [];

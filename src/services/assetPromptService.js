@@ -74,6 +74,18 @@ function splitClauses(text) {
  * 清掉人物文本里的场景/动作/对白/镜头内容，只留白名单内的外观与服饰。
  * @returns {{text:string, kept:string[], dropped:string[], changed:boolean}}
  */
+// 变体状态文本的轻量清洗：只去掉场景标题、▲动作行、引号台词与镜头用语，保留服饰/伤势/落雪等状态词。
+function lightStateText(input) {
+  return stripStyleText(input).text
+    .replace(/【[^】]*(?:场景|镜头|剧情动作)[^】]*】/g, '')
+    .replace(/[▲△●]/g, '；')
+    .replace(/[“"「『][^”"」』]{0,80}[”"」』]/g, '')
+    .replace(/第\s*\d+\s*集/g, '')
+    .replace(/[；;]{2,}/g, '；')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 function cleanCharacterText(input) {
   // 先剔掉「【一致性】…」「【剧情动作】…」这类模板段落，再逐句过白名单
   const stripped = stripStyleText(input).text
@@ -147,7 +159,8 @@ function identityTextOf(asset, baseAsset) {
     if (parts.length) return parts.join('，');
   }
   const raw = String(src.image_prompt || src.description || '');
-  return parseIdentity(raw).appearance;
+  // 主版没存结构化身份时，退回清洗后的外观整句，保证变体仍能逐字沿用主版描述。
+  return parseIdentity(raw).appearance || cleanCharacterText(raw).text;
 }
 
 /** 资产是否含场景/动作（用于存量资产打标，不改数据） */
@@ -223,12 +236,20 @@ function composeVariantPrompt(base, variant, opts) {
   const baseWardrobe = String((base && (base.wardrobe || base.wardrobe_text)) || '').trim()
     || wardrobeOf(String((base && (base.image_prompt || base.description)) || ''));
   const stateRaw = String((variant && (variant.state_description || variant.variant_label)) || '');
-  const stateCleaned = cleanCharacterText(stateRaw);
-  const state = stateCleaned.text || wardrobeOf(stateRaw);
+  // 状态文本（换装/受伤/落雪等）只剔除场景标题、动作行与台词，不能用外观白名单硬过滤，
+  // 否则「肩上落雪」这类合法状态会被丢掉。
+  const stateCleaned = { text: lightStateText(stateRaw), changed: lightStateText(stateRaw) !== stateRaw, dropped: [] };
+  const state = stateCleaned.text;
   const template = String(opt.template || '').trim();
   const parts = [
     `【人物变体·基于原版原图修改】以原版人物「${baseName}」为唯一基础，参考图就是原版原图，以这张原图为底直接修改，不得重新画成另一个人。`,
-    identity ? `【身份·逐字沿用主版，禁止改动】${identity}。` : '',
+    // 默认不把身份描述写进生图提示词：A/B 实测（5 组）显示，文字身份一旦与主版图性别/年龄冲突，
+// 模型会按文字重画脸（2/4 组漂移），而"以参考图为准"的写法 4/4 保持同一张脸。
+    // 身份描述仍逐字保存在变体的 identity_text 与提示词审计日志里，供核对与追溯。
+    (opt.includeIdentity && identity)
+      ? `【主版身份存档·仅供核对】${identity}。以上文字只用于核对主版长相，不是重画依据；性别、年龄感、脸型、五官、发型、肤色、身形一律以参考图为准，文字与图冲突时以图为唯一准绳。`
+      : '',
+    '【长相以参考图为准】不得重新描述或设计五官，也不得改变性别与年龄；脸型、五官比例、发型与年龄感一律照搬参考图。',
     '【绝对不变】脸型、五官（眉眼鼻唇）、肤色、发型款式/颜色/长度、妆容、身形、年龄感与气质，任何情况下都必须与原版参考图完全一致，不得重新描述或改写主版长相。',
     baseWardrobe ? `原版服装（保留不变的部分）：${baseWardrobe}。` : '',
     state ? `【唯一允许改变】本状态的服饰/状态变化（依据剧本）：${state}。` : '【唯一允许改变】仅更换服饰与状态，其余一律不变。',
