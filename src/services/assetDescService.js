@@ -76,7 +76,8 @@ function buildDescription(fields) {
   let outfit;
   if (isWhole) {
     // 浴巾/浴袍是整件式，不能拆成上装+下装
-    let w = wholeText.replace(/^(?:身上|只|裹着|一条|条|上装为|下装为)\s*/g, '').replace(/^一条/, '').trim();
+    let w = wholeText.replace(/^(?:身上|只|裹着|一条|条|上装为|下装为)\s*/g, '').replace(/^一条/, '')
+      .replace(/(?:裹身|裹着|披身|披着)[。，,]*$/, '').trim();
     outfit = joinParts([
       w ? `身上只裹着一条${w}` : '',
       cw(of.shoes) ? (/未穿|赤脚|无鞋/.test(cw(of.shoes)) ? '赤脚' : `脚穿${cw(of.shoes)}`) : '',
@@ -153,7 +154,7 @@ function validateDescription(text, opts) {
   if (SCENE_WORDS.test(t)) reasons.push('含场景/地点/陈设');
   if (ACTION_WORDS.test(t)) reasons.push('含动作/事件动词');
   // 主版一条造型：出现「另有/此前/随后换穿/换上/脱下」等换装叙述即为两套混写
-  if (/另有|此前(?:裹|穿|身)|随后(?:换穿|换上)|换穿|换上|再换上|脱下了?/.test(t)) reasons.push('主版混入第二套服饰或换装过程');
+  if (/另有|另穿|另着|另换|另配|此前(?:裹|穿|身)|随后(?:换穿|换上)|换穿|换上|再穿上|再穿|脱下了?/.test(t)) reasons.push('主版混入第二套服饰或换装过程');
   for (const nm of (o.otherNames || [])) {
     if (nm && nm.length > 1 && nm !== o.name && t.includes(nm)) { reasons.push(`含其他人物名「${nm}」`); break; }
   }
@@ -213,7 +214,7 @@ function minimalDescription(fields) {
   const isWhole = /浴巾|浴袍|浴衣/.test(whole);
   const outfit = isWhole
     ? joinParts([
-      `身上只裹着一条${whole.replace(/^(?:身上|只|裹着|一条|条|上装为|下装为)\s*/g, '').replace(/^一条/, '')}`,
+      `身上只裹着一条${whole.replace(/^(?:身上|只|裹着|一条|条|上装为|下装为)\s*/g, '').replace(/^一条/, '').replace(/(?:裹身|裹着)[。，,]*$/, '')}`,
       cwv(of.shoes) ? (/未穿|赤脚|无鞋/.test(cwv(of.shoes)) ? '赤脚' : `脚穿${cwv(of.shoes)}`) : '',
       accv(of.accessories) ? `配饰为${accv(of.accessories)}` : '',
     ])
