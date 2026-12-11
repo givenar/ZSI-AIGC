@@ -56,10 +56,12 @@ function stripStyleText(input) {
 }
 
 // 人物白名单：外貌/服饰字段
-const LOOK_ALLOW = /男|女|性别|年龄|青年|中年|老年|少年|儿童|五官|脸型|眉眼|眼睛|眼神|眉毛|眉骨|鼻|唇|嘴|下颌|肤色|皮肤|肤质|发型|发色|发长|发丝|发髻|头发|体态|身形|身高|体型|身材|服饰|衣服|衣|袍|裙|裤|衫|褂|鞋|靴|袜|帽|头巾|面纱|配饰|首饰|耳环|耳坠|项链|手镯|戒指|围巾|腰带|刺青|纹身|疤|痣|胎记|伤痕|妆容|胡须|胡子|眼镜|斗笠|披风|外套|夹克|西装|T恤|毛衣|衬衣|衬衫|袍子|长裙|短裙|短袖|吊带/;
-// 场景/动作/剧情黑名单（命中即剔除）
-const SCENE_ACTION_DENY = /▲|【|】|场景\s*\d|第\s*\d+\s*集|(?:^|[\s，,。；;])(?:内|外)\s*[日夜晚晨昏]|室内|室外|客厅|卧室|厨房|浴室|走廊|楼道|楼梯|门口|院子|庭院|街道|马路|车内|办公室|病房|教室|酒店|餐厅|酒吧|仓库|储藏间|天花板|地板|地面|墙面|窗户|窗外|沙发|床上|桌前|桌边|椅子上|床头|镜头|画面外|特写|中景|近景|远景|全景|俯拍|仰拍|运镜|推近|拉远|(?:站|坐|走|跑|跪|趴|躺|蹲|靠|抱|拿|握|推|拉|抬|低|转|挥|伸|摸|拍|扔|塞|穿进|掏出|看向|盯着|望着|冲|扑|撞|踢|喊|叫|哭|笑|说|问|答|道)[^，,。；;]{0,6}(?:着|了|在|向|上|下|进|出|过)|环境音|（(?:镜头|声音|画面)/;
+const LOOK_ALLOW = /男|女|性别|年龄|青年|中年|老年|少年|儿童|五官|脸型|脸|国字脸|鹅蛋脸|瓜子脸|圆脸|方脸|长脸|下颌|下巴|颧|眉|眼|鼻|唇|嘴|耳|肤色|皮肤|肤质|发|鬓|胡|须|体态|身形|身高|体型|身材|手|指节|服饰|衣|袍|裙|裤|衫|褂|鞋|靴|袜|帽|头巾|面纱|配饰|首饰|耳环|耳坠|项链|手镯|手链|领带|戒指|围巾|腰带|扣|补丁|刺青|纹身|疤|痣|胎记|伤痕|妆容|眼镜|斗笠|披风|斗篷|蓑衣|中山装|长袍|旗袍|唐装|汉服|襦裙|褙子|西装|风衣|大衣|夹克|毛衣|衬衫|衬衣|T恤|卫衣|连衣裙|长裙|短裙|吊带|牛仔裤|短裤|制服|病号服|睡衣|家居服|围裙|发簪|发冠|发带/;
+// 场景/动作/剧情黑名单（命中即剔除；含道具名，避免「笔帽」被当成服饰「帽」）
+const SCENE_ACTION_DENY = /▲|【|】|：|:|[“”「」『』"]|[（(]\s*(?:男|女)声|(?:男|女)声[·・：:]|场景\s*\d|第\s*\d+\s*集|(?:^|[\s，,。；;])(?:内|外)\s*[日夜晚晨昏]|室内|室外|客厅|卧室|厨房|浴室|走廊|楼道|楼梯|门口|院子|庭院|街道|马路|车内|办公室|病房|教室|酒店|餐厅|酒吧|仓库|储藏间|天花板|地板|地面|墙面|窗户|窗外|沙发|床上|桌前|桌边|椅子上|床头|钢笔|毛笔|铅笔|笔帽|手机|茶杯|茶壶|酒壶|折扇|铜钱|钥匙|香炉|灯笼|包袱|箱子|报纸|被雨|淋湿|湿了|沾着|蹭着|镜头|画面外|特写|中景|近景|远景|全景|俯拍|仰拍|运镜|推近|拉远|环境音|（(?:镜头|声音|画面)|(?:站|坐|走|跑|跪|趴|躺|蹲|靠|抱|拿|握|推|拉|抬|低|转|挥|伸|摸|拍|扔|塞|穿进|掏出|看向|盯着|望着|冲|扑|撞|踢|喊|叫|哭|笑|说|问|答|道|洇|渗|浸|贴|裹|拎|扶|撑|按|扯|拽|掀|抖|擦|抹|涂|踩|踏|跨|回头|转身)(?:着|了|在|向|上|下|进|出|过)/;
 
+// 提示词指令/模板用语（不是人物外观），命中即剔除
+const INSTRUCTION_DENY = /禁止|严禁|不得|必须|统一|一致|保持|参考图|原版|本剧|全部镜头|同一张脸|撞脸|【|】|画面中|输出|要求/;
 function splitClauses(text) {
   return String(text || '')
     .replace(/\r/g, '')
@@ -73,14 +75,22 @@ function splitClauses(text) {
  * @returns {{text:string, kept:string[], dropped:string[], changed:boolean}}
  */
 function cleanCharacterText(input) {
-  const stripped = stripStyleText(input).text;
+  // 先剔掉「【一致性】…」「【剧情动作】…」这类模板段落，再逐句过白名单
+  const stripped = stripStyleText(input).text
+    .replace(/【一致性】[\s\S]*?(?=【|$)/g, '')
+    .replace(/【剧情动作】[\s\S]*?(?=【|$)/g, '')
+    .replace(/【外貌设定】/g, '');
   const kept = [];
   const dropped = [];
+  const seen = new Set();
   for (const clause of splitClauses(stripped)) {
     // 单句里常混「穿家居服，坐在沙发上涂指甲油」：按逗号再切一层
     for (const piece of clause.split(/[，,]/).map((x) => x.trim()).filter(Boolean)) {
+      if (INSTRUCTION_DENY.test(piece)) { dropped.push(piece); continue; }
       if (SCENE_ACTION_DENY.test(piece)) { dropped.push(piece); continue; }
       if (!LOOK_ALLOW.test(piece)) { dropped.push(piece); continue; }
+      if (seen.has(piece)) continue;
+      seen.add(piece);
       kept.push(piece);
     }
   }
@@ -89,7 +99,7 @@ function cleanCharacterText(input) {
 }
 
 // 从一句里抽出「服饰/状态」部分（变体允许变化的部分）
-const WARDROBE_RE = /衣|袍|裙|裤|衫|褂|鞋|靴|袜|帽|头巾|面纱|配饰|首饰|耳环|耳坠|项链|手镯|戒指|围巾|腰带|外套|夹克|西装|T恤|毛衣|衬衣|衬衫|长裙|短裙|短袖|吊带|披风|赤脚|裸足|湿透|染血|破损|伤|疤|绷带|绷带|妆容/;
+const WARDROBE_RE = /穿|衣|袍|裙|裤|衫|褂|鞋|靴|袜|帽|头巾|面纱|配饰|首饰|耳环|耳坠|项链|手镯|手链|戒指|围巾|腰带|外套|夹克|西装|T恤|毛衣|衬衣|衬衫|长裙|短裙|短袖|吊带|披风|斗篷|风衣|大衣|中山装|旗袍|汉服|制服|卫衣|补丁|赤脚|裸足|湿透|染血|破损|伤|疤|绷带|妆容/;
 
 function wardrobeOf(text) {
   return splitClauses(text)
@@ -104,16 +114,23 @@ function parseIdentity(input) {
   const clauses = cleaned ? cleaned.split(/[，,]/).map((x) => x.trim()).filter(Boolean) : [];
   const pick = (re) => clauses.filter((c) => re.test(c)).join('，');
   const genderAge = clauses.filter((c) => /^(?:男|女)|性别|年龄|青年|中年|老年|少年|儿童/.test(c)).join('，');
-  const face = pick(/脸型|鹅蛋脸|瓜子脸|国字脸|圆脸|长脸|方脸|下颌/);
-  const browEye = pick(/眉|眼|鼻|唇|嘴/);
-  const hair = pick(/发|髻|头/);
+  const face = pick(/脸型|脸|颌|下巴|颧/);
+  const browEye = pick(/眉|眼|鼻|唇|嘴|耳/);
+  const hair = pick(/发|鬓/);
   const skin = pick(/肤色|皮肤|肤质/);
   const body = pick(/体态|身形|身高|体型|身材|肩/);
-  const signature = pick(/刺青|纹身|疤|痣|胎记|伤痕|胡须|眼镜/);
+  const signature = pick(/刺青|纹身|疤|痣|胎记|伤痕|胡|须|眼镜|手|指节/);
   const wardrobe = clauses.filter((c) => WARDROBE_RE.test(c)).join('，');
+  // 去重：字段间会重叠（如「鼻头圆润」同时命中五官与特征），按出现顺序只保留一次
+  const appearanceParts = [];
+  for (const rawPart of [genderAge, face, browEye, hair, skin, body, signature]) {
+    for (const part of String(rawPart || '').split(/[，,]/).map((x) => x.trim()).filter(Boolean)) {
+      if (!appearanceParts.includes(part)) appearanceParts.push(part);
+    }
+  }
   return {
     gender_age: genderAge, face, features: browEye, hair, skin, body, signature, wardrobe,
-    appearance: [genderAge, face, browEye, hair, skin, body, signature].filter(Boolean).join('，'),
+    appearance: appearanceParts.join('，'),
     cleaned,
   };
 }
@@ -158,19 +175,32 @@ function composeCharacterPrompt(asset, opts) {
   const raw = String(
     (asset && (asset.identity_text || asset.edited_image_prompt || asset.image_prompt || asset.description)) || ''
   );
-  const identity = identityTextOf(asset, base) || '';
-  const wardrobe = String(
+  let identity = identityTextOf(asset, base) || '';
+  // 身份文本再洗一遍并限长（模型偶尔把整段剧本塞进描述，这里兜底）
+  identity = cleanCharacterText(identity).text;
+  if (identity.length > 120) identity = identity.slice(0, 120).replace(/[，,][^，,]*$/, '');
+  const gender = String((asset && asset.gender) || '').trim();
+  const age = String((asset && asset.age) || '').trim();
+  const genderAge = [gender, age].filter((x) => x && x !== '信息未知').join('，');
+  // 身份文本缺性别/年龄时用资产字段补齐（模型描述里经常不写）
+  if (identity) {
+    if (gender && gender !== '信息未知' && !/男|女/.test(identity)) identity = gender + '，' + identity;
+    if (age && age !== '信息未知' && !/青年|中年|老年|少年|儿童/.test(identity)) identity = identity + '，' + age;
+  }
+  let wardrobe = String(
     (asset && (asset.wardrobe || asset.wardrobe_text || ''))
   ).trim() || wardrobeOf(raw);
+  wardrobe = cleanCharacterText(wardrobe).text;
+  if (wardrobe.length > 80) wardrobe = wardrobe.slice(0, 80).replace(/[，,][^，,]*$/, '');
   const cleaned = cleanCharacterText(raw);
-  const core = [identity, wardrobe].filter(Boolean).join('，').replace(/[，,]{2,}/g, '，');
+  const core = [identity || genderAge, wardrobe].filter(Boolean).join('，').replace(/[，,]{2,}/g, '，');
   const template = String(opt.template || DEFAULT_CHAR_TEMPLATE).trim();
   const editable = String(asset && asset.edited_image_prompt || '').trim();
   const parts = [
     core ? '【人物外观】' + core + '。' : '',
     NEUTRAL_POSE,
     template,
-    editable && !core.includes(editable) ? stripStyleText(editable).text : '',
+    editable && !identity.includes(editable) ? stripStyleText(editable).text : '',
   ].filter(Boolean);
   return {
     prompt: parts.join('\n'),

@@ -69,9 +69,11 @@ async function run() {
     tokens[a.key] = token;
   }
   const results = [];
+  const ONLY = String(process.env.ONLY || '').trim();
   try {
     for (const a of ACCOUNTS) {
       for (const style of STYLES) {
+        if (ONLY && `${a.key}:${style}` !== ONLY) continue;
         const token = tokens[a.key];
         const row = { account: a.key, account_label: a.label, style, ok: false };
         try {

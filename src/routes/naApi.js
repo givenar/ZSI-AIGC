@@ -628,6 +628,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const ev = genderEvidence(name, text);
     return ev ? ev.gender : '';
   }
+  // 剧本里「林夏（女声·青年）」这种音色标注是最硬的性别证据，优先于其他推断。
+  function genderFromVoiceTag(name, text) {
+    const nm = String(name || '').trim();
+    const t = String(text || '');
+    if (!nm || !t) return '';
+    const esc = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = new RegExp(esc + '\\s*[（(]\\s*(男|女)声').exec(t);
+    return m ? m[1] : '';
+  }
   // 主版基准锁定：删掉「；后续…」「后续状态为…」这类跨集叙述，主版只留首次出镜造型。
   function stripLaterStates(text) {
     let t = String(text || '');
@@ -3784,6 +3793,17 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         .replace(/不足\s*3\s*次直接过滤/g, '不足 1 次直接过滤');
       const categoryRuleText = [sceneRules && '【场景提取细则（后台模板 code=code）】\n' + sceneRules,
         propRules && '【道具提取细则（后台模板 code=co）】\n' + propRules].filter(Boolean).join('\n\n');
+      // 人物外观文本白名单清洗：模型偶尔把剧本段落/台词/动作写进 description 与 image_prompt。
+      // 这里统一清洗，只保留外观/服饰/配饰类短句，原文保留在 description_raw 供用户展开查看。
+      const sanitizeLook = (text) => {
+        const raw = String(text || '').trim();
+        if (!raw) return { text: '', changed: false, removed: [], raw };
+        const out = assetPrompt.cleanCharacterText(raw);
+        let clean = String(out.text || '').trim();
+        if (clean.length > 140) clean = clean.slice(0, 140);
+        const changed = !!out.changed || clean !== raw;
+        return { text: clean, changed, removed: out.dropped || [], raw };
+      };
       const merged = new Map();
       const failures = [];
       // ===== 资产提取实时进度反馈（2026-12-08；2026-12-10 增加 5s 心跳）=====
@@ -4036,7 +4056,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + `episodes 字段必须固定写 ["第${ep}集"]，不要用 E01 或其它写法。\n`
           + 'gender 必须结合本集剧本里的称谓、代词（他/她）、身份描写（青年男性/女子/妇人等）、称呼（夫人/小姐/姑娘→女；公子/少爷/老爷/师兄→男）和姓名习惯推断为 男 或 女；严禁因为"没有直接写男/女"就填"信息未知"，只有完全没有任何性别线索时才写"信息未知"。男扮女装等剧情以剧本明示为准。age 按人物身份与称谓推断一个大概年龄段，只能输出儿童/少年/青年/中年/老年之一（如县令中年、姨娘中年、丫鬟青年、老夫人老年、孩童儿童、学生少年），剧本写了具体岁数要先换算成对应年龄段（如8岁→儿童、16岁→少年、28岁→青年、45岁→中年、70岁→老年）；无论如何 age 禁止输出阿拉伯数字、禁止输出"信息未知"，也不要写"大概"两字。\n'
           + '不要输出人物站位，站位按剧本场景另行识别。\n'
-          + '以剧本全文为依据：叙述段和对白都要读。对白中的说话人必须提取（有台词即视为出场）；只在台词里被提到、没有出场的角色标 role="提及未出场"；对白中明确提到的地点、道具也要提取。描述与 image_prompt 优先使用叙述段原文，叙述段没有时可用对白中明确写到的信息，但不得编造。\n'
+          + '以剧本全文为依据：叙述段和对白都要读。对白中的说话人必须提取（有台词即视为出场）；只在台词里被提到、没有出场的角色标 role="提及未出场"；对白中明确提到的地点、道具也要提取。对白只能用来判断谁出场与推断性别年龄，禁止把对白原文写进 description 或 image_prompt。\n'
+          + '【人物 description/image_prompt 取值铁律·强制】这两项只能是人物外观字段的拼装：性别与年龄感、五官、脸型、发型（款式/颜色/长度）、肤色、体型、服饰、配饰、标志性特征，单条不超过 120 字。可以从原文借用外貌与服饰的词句，但严禁整段照抄剧本：禁止出现【场景X】等场景标题、▲开头的动作行、引号里的台词、人物动作（坐下/推门/走进/握着…）、地点与环境（书房/街口/公交站）、其他人物姓名。原文没有写外貌就依据身份做最小推断，写不出来就少写，不许把剧情段落当外貌。\n'
           + (eraConstraint ? eraConstraint + '\n' : '')
           + '【外貌与服饰必须附原文依据·evidence】人物每条额外输出 evidence 字段：从本集剧本里逐字摘录能支撑该人物外貌/服饰描述的那句原文（含服饰、长相的描写句）。剧本明确写了服饰就照抄原句；剧本没写外貌或服饰就不要编造、evidence 填空字符串、描述里也不得写具体颜色款式。禁止把脑补的内容当作剧本原文。\n'
           + '把这一集里所有真实出场的人物、空间、道具物件都列出来，包括手持小物、陈设器具，不要遗漏。\n'
@@ -4063,6 +4084,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + '严格只输出 JSON 数组，每个元素字段：type 固定为"人物"、name、description、image_prompt、gender、age、role、aliases、evidence、episodes。\n'
           + '剧本里所有有可见动作、有台词、或推动情节的人物都列出来；只在台词里被提到、从未出场的角色也列出并标 role="提及未出场"。\n'
           + 'description 只写人物本身五官、脸型、肤色、身形、发型、服饰与身体标记；剧本没写的不要编造。\n'
+          + 'image_prompt 与 description 同源，只能是上面这些外观字段的拼装，单条不超过 120 字；禁止出现场景标题、▲动作行、引号台词、人物动作、地点环境或其他人物姓名。\n'
           + 'gender 必须根据称谓、代词、身份描写、姓名习惯推断为 男/女，只有完全无线索才写"信息未知"。\n'
           + 'aliases 只收小名/曾用名/化名/绰号/封号/官职全称/姓名简称；严禁把呼语、亲属称谓、身份职业和「XX公子」「XX姑娘」这类称呼当别名。\n'
           + `\n第${ep}集剧本：\n` + chunkText.slice(0, 18000);
@@ -4305,27 +4327,39 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           const prev = merged.get(key);
           if (prev) {
             addItemEps(prev.episodes, itemEps);
-            const newPrompt = String(a.image_prompt || a.description || '');
+            const rawNew = String(a.image_prompt || a.description || '');
+            const newPrompt = type === '人物' && !variantInfo ? sanitizeLook(rawNew).text : rawNew;
             if (newPrompt.length > String(prev.image_prompt || '').length) prev.image_prompt = newPrompt;
-            if (String(a.description || '').length > String(prev.description || '').length) prev.description = a.description;
+            const rawDesc = String(a.description || '');
+            const newDesc = type === '人物' && !variantInfo ? sanitizeLook(rawDesc).text : rawDesc;
+            if (newDesc.length > String(prev.description || '').length) prev.description = newDesc;
             if (type === '人物') {
               for (const k of ['age', 'role']) {
                 if (!prev[k] && a[k]) prev[k] = a[k];
               }
               // 性别：模型多路返回时，用已判定的一方覆盖"信息未知"，避免永远是未知。
-              const g = normalizeGenderValue(a.gender) || inferGender(name, `${a.description || ''} ${a.image_prompt || ''}`);
+              const g = normalizeGenderValue(a.gender)
+                || genderFromVoiceTag(name, `${rawDesc} ${rawNew}`)
+                || inferGender(name, `${rawDesc} ${rawNew}`);
               if (g && !normalizeGenderValue(prev.gender)) prev.gender = g;
               prev.aliases = normalizeAliases([...(prev.aliases || []), ...normalizeAliases(a.aliases, prev.name)], prev.name);
             }
           } else {
+            const lookClean = type === '人物' && !variantInfo
+              ? sanitizeLook(String(a.image_prompt || a.description || ''))
+              : null;
             const entry = {
               type,
               name: variantInfo ? `${variantInfo.base}（${variantInfo.label}）` : name,
-              description: String(a.description || (variantInfo ? variantInfo.state || variantInfo.label : '')),
-              image_prompt: String(a.image_prompt || a.description || ''),
+              description: lookClean ? lookClean.text : String(a.description || (variantInfo ? variantInfo.state || variantInfo.label : '')),
+              image_prompt: lookClean ? lookClean.text : String(a.image_prompt || a.description || ''),
+              ...(lookClean && lookClean.changed ? { prompt_cleanup: { cleaned: true, removed: lookClean.removed.slice(0, 20), original: lookClean.raw } } : {}),
               ...(type === '场景' ? { aliases: normalizeAliases(a.aliases) } : {}),
               ...(type === '人物' ? {
-                gender: normalizeGenderValue(a.gender) || inferGender(name, `${a.description || ''} ${a.image_prompt || ''} ${a.evidence || ''}`) || '信息未知',
+                gender: normalizeGenderValue(a.gender)
+                  || genderFromVoiceTag(name, `${a.description || ''} ${a.image_prompt || ''} ${a.evidence || ''}`)
+                  || inferGender(name, `${a.description || ''} ${a.image_prompt || ''} ${a.evidence || ''}`)
+                  || '信息未知',
                 age: inferApproxAge(a),
                 role: String(a.role || ''),
                 aliases: normalizeAliases(a.aliases, name),

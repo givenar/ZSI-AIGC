@@ -191,6 +191,32 @@ app.post('/api/skill-packs/reset', (req, res) => {
   } catch (e) { fail(res, e.message || '重置失败'); }
 });
 
+// ---------- 生图提示词审计（证据链，仅管理员可见）----------
+// 记录每次资产生成服务端最终发给模型的完整提示词、风格来源、参考图、模型与提交号。
+// 普通用户接口不暴露这张表；此处也不返回给非管理员会话。
+app.get('/api/prompt-audit', (req, res) => {
+  try {
+    const limit = Math.max(1, Math.min(200, num(req.query.limit, 50)));
+    const where = [];
+    const args = [];
+    const projectId = str(req.query.project_id).trim();
+    const assetId = str(req.query.asset_id).trim();
+    const accountId = str(req.query.account_id).trim();
+    if (projectId) { where.push('project_id=?'); args.push(projectId); }
+    if (assetId) { where.push('asset_id=?'); args.push(assetId); }
+    if (accountId) { where.push('account_id=?'); args.push(accountId); }
+    const rows = all(
+      'SELECT * FROM na_prompt_audit ' + (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '')
+      + 'ORDER BY created_at DESC LIMIT ?', ...args, limit
+    ).map((r) => ({
+      ...r,
+      ref_ids: parseJson(r.ref_ids, []),
+      removed: parseJson(r.removed_json, []),
+    }));
+    res.json({ ok: true, count: rows.length, rows });
+  } catch (e) { fail(res, e.message || '读取提示词审计失败'); }
+});
+
 // ---------- 概览 ----------
 app.get('/api/dashboard', (_req, res) => {
   const today = now().slice(0, 10);
