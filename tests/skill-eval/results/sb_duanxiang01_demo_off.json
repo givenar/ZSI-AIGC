@@ -1,0 +1,25 @@
+[
+  {
+    "shots": 79,
+    "blocks": 13,
+    "field_completeness": 100,
+    "shot_type_distinct": 6,
+    "shot_type_max_same": 2,
+    "movement_distinct": 12,
+    "fixed_ratio": 60.8,
+    "near_shot_fixed_ratio": 100,
+    "duration_ok_ratio": 100,
+    "dialogue_lines_script": 38,
+    "dialogue_coverage": 100,
+    "fabricated_names": 1,
+    "fabricated_sample": [
+      "prop:环首刀（折断）"
+    ],
+    "avg_action_chars": 40.7,
+    "avg_performance_chars": 25.1,
+    "run": 1,
+    "seconds": 416,
+    "state": "done",
+    "error": null
+  }
+]

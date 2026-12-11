@@ -1,0 +1,23 @@
+[
+  {
+    "shots": 40,
+    "blocks": 6,
+    "field_completeness": 100,
+    "shot_type_distinct": 7,
+    "shot_type_max_same": 1,
+    "movement_distinct": 5,
+    "fixed_ratio": 70,
+    "near_shot_fixed_ratio": 95.5,
+    "duration_ok_ratio": 100,
+    "dialogue_lines_script": 8,
+    "dialogue_coverage": 100,
+    "fabricated_names": 0,
+    "fabricated_sample": [],
+    "avg_action_chars": 50.9,
+    "avg_performance_chars": 26.4,
+    "run": 1,
+    "seconds": 210,
+    "state": "done",
+    "error": null
+  }
+]
