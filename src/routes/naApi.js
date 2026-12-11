@@ -3230,8 +3230,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     }
     if (a.type === '人物' && a.variant_type !== 'derivative') {
       const cleaned = assetPrompt.cleanCharacterText(`${a.image_prompt || ''}\n${a.description || ''}`);
-      out.desc_flagged = !!(cleaned.changed || (a.prompt_cleanup && a.prompt_cleanup.cleaned));
-      if (out.desc_flagged) out.desc_flag_text = '描述含场景/动作，建议核对';
+      // 以实时校验结果为准，不再依赖旧 prompt_cleanup 标记（否则清理过的旧资产永远带红标）
+      const vchk = assetDesc.validateDescription(String(a.description || ''), {
+        name: a.name, gender: a.gender, age: a.age,
+      });
+      out.desc_flagged = !vchk.ok;
+      out.desc_issues = vchk.reasons;
+      if (out.desc_flagged) out.desc_flag_text = '描述含剧本原文/场景动作，建议重新整理';
       if (a.prompt_cleanup && a.prompt_cleanup.cleaned) {
         out.prompt_cleaned = true;
         out.prompt_cleaned_removed = a.prompt_cleanup.removed || [];
