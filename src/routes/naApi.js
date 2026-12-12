@@ -481,9 +481,42 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const s = String(name || '').trim();
     const m = s.match(/^(.+?)[（(]([^）)]{1,12})[）)]\s*$/);
     if (!m) return '';
-    if (!/装|态|后|前|版|伤|湿|醉|孕|病|雪|血|绑|裸|浴|礼服|西装|睡衣|病号/.test(m[2])) return '';
+    if (!/装|态|后|前|版|伤|湿|醉|孕|病|雪|血|绑|裸|浴|礼服|西装|睡衣|病号|裙|衫|裤|鞋|袍|服|衣|T恤|背心/.test(m[2])) return '';
     return m[1].trim();
   }
+  // 变体标签：用具体服饰/状态命名（林菲（吊带裙）），不再统一叫「换装」。
+  // 只取服饰名词，去掉颜色/长短/材质等修饰，保证标签短、可读、跨项目通用。
+  const VARIANT_GARMENT_WORDS = [
+    '吊带裙', '连衣裙', '包臀裙', '半身裙', '长裙', '短裙', '睡裙', '裙',
+    '白大褂', '大褂', '衬衫', 'T恤', '卫衣', '旗袍', '礼服', '校服', '制服',
+    '西装', '西服', '外套', '风衣', '大衣', '夹克', '毛衣', '针织衫', '开衫',
+    '睡衣', '睡袍', '浴袍', '浴巾', '泳衣', '内衣', '背心', '吊带',
+    '长裤', '短裤', '牛仔裤', '运动裤', '阔腿裤', '打底裤', '裤',
+    '高跟鞋', '拖鞋', '袜', '围裙', '棉衣', '旧衣', '上衣',
+  ];
+  // 状态类变体（受伤/湿透/被绑…）优先用状态词做标签，比服饰词更贴切
+  const VARIANT_STATE_WORDS = [
+    '衣物凌乱', '衣衫凌乱', '湿透', '淋湿', '汗湿', '受伤', '重伤', '染血', '血迹',
+    '被绑', '捆绑', '蒙眼', '孕肚', '怀孕', '病斑', '病号', '破口', '撕裂', '脏污', '赤膊',
+  ];
+  function variantOutfitLabel(text) {
+    let s = String(text || '').replace(/\s+/g, '');
+    s = s.replace(/^(?:基于[^，,]*[，,])/, '');
+    s = s.replace(/^(?:换穿|换上|换成|改穿|穿上|披上|再穿|另穿)(?:了|上)?/, '');
+    s = s.replace(/^一(?:条|件|套|身|双|只|顶)/, '');
+    s = s.replace(/^(?:本集|这一集|此时|此刻|身上|穿着|衣物)/, '');
+    s = s.replace(/(?:极短|超短|短款|长款|修身|宽松|紧身|性感|薄款|厚款|浅色|深色|黑色|白色|红色|蓝色|粉色|米色|灰色|绿色|黄色|紫色|棕色|碎花|印花|纯色|细肩带|宽肩带|无袖|丝质|棉质|针织|雪纺|蕾丝|露肩|一字肩)/g, '');
+    for (const w of VARIANT_STATE_WORDS) {
+      if (s.includes(w)) return w;
+    }
+    for (const w of VARIANT_GARMENT_WORDS) {
+      if (s.includes(w)) return w;
+    }
+    const fallback = s.replace(/[，。,.;；].*$/, '').trim().slice(0, 8);
+    // 兜底标签必须真的像服饰/状态词，否则退回「换装」，避免出现「左手」「本集穿着」这类噪音标签
+    return /[衣裙裤衫鞋袜袍服装帽巾套]|湿|伤|绑|孕|凌乱|血|破/.test(fallback) ? fallback : '换装';
+  }
+
   // 最长公共子串长度：判断同一实体的不同叫法（黑衣人/黑衣男子、瓷瓶/金纹瓷瓶）。
   function commonSubstrLen(a, b) {
     a = String(a || ''); b = String(b || '');
@@ -2978,17 +3011,23 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const wardrobe = String(base.wardrobe || base.wardrobe_text || '').trim()
       || extractWardrobeText(base.image_prompt || base.description);
     const stateText = custom || '把原版服装换成该变体应有的服装与外观，或写明哪一处破损、染血、湿透';
+    // 名称默认用「人物（具体服饰）」：林菲（吊带裙），而不是沿用主版名或笼统的「换装」
+    const autoLabel = base.type === '人物' ? variantOutfitLabel(custom) : '';
+    const typedName = String(req.body?.name || '').trim();
+    const autoName = autoLabel && autoLabel !== '换装' ? `${base.name}（${autoLabel}）` : base.name;
+    const finalName = (!typedName || typedName === String(base.name).trim()) ? autoName : typedName;
     const draft = {
       id: S.uid('asset_'),
       type: base.type,
-      name: req.body?.name || base.name,
+      name: finalName,
       description: withVariantBasePrefix(base.name, custom || ''),
       wardrobe,
       variant_type: 'derivative',
       variant_of: base.id,
       identity_source: base.id,
       variant_schema: 2,
-      variant_label: custom ? (custom.slice(0, 12) + (custom.length > 12 ? '…' : '')) : '变体',
+      variant_label: (autoLabel && autoLabel !== '换装') ? autoLabel
+        : (custom ? (custom.slice(0, 12) + (custom.length > 12 ? '…' : '')) : '变体'),
       state_description: stateText,
     };
     // 变体提示词由服务端拼装：风格前缀 + 主版身份逐字复制 + 可变服饰/状态
@@ -4994,11 +5033,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         for (const e of entries) {
           if (e.type !== '人物' || e.variant_type === 'derivative' || !e.__extraOutfit) continue;
           const change = String(e.__extraOutfit || '').trim();
-          const vkey = `人物|变体|${assetNameKey(e.name)}|换装`;
+          const vLabel = variantOutfitLabel(change);
+          const vkey = `人物|变体|${assetNameKey(e.name)}|${vLabel}`;
           if (change && !entries.some((x) => x.__key === vkey)) {
             entries.push({
-              type: '人物', name: `${e.name}（换装）`, description: '',
-              variant_type: 'derivative', variant_of_name: e.name, variant_label: '换装',
+              type: '人物', name: `${e.name}（${vLabel}）`, description: '',
+              variant_type: 'derivative', variant_of_name: e.name, variant_label: vLabel,
               state_description: change, episodes: e.episodes || [],
               __key: vkey,
             });
@@ -5015,11 +5055,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             let m; let hit = '';
             while ((m = re.exec(srcText))) { if (m[1]) { hit = m[1].trim(); break; } }
             if (!hit || /主版|原版/.test(hit)) continue;
-            const vkey = `人物|变体|${assetNameKey(nm)}|换装`;
+            const vLabel = variantOutfitLabel(hit);
+            const vkey = `人物|变体|${assetNameKey(nm)}|${vLabel}`;
             if (entries.some((x) => x.__key === vkey)) continue;
             entries.push({
-              type: '人物', name: `${nm}（换装）`, description: '',
-              variant_type: 'derivative', variant_of_name: nm, variant_label: '换装',
+              type: '人物', name: `${nm}（${vLabel}）`, description: '',
+              variant_type: 'derivative', variant_of_name: nm, variant_label: vLabel,
               state_description: `换穿${hit}`, episodes: e.episodes || [], __key: vkey,
             });
           }
@@ -5446,14 +5487,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           let m; let hit = '';
           while ((m = re.exec(scriptFull))) { if (m[1]) { hit = m[1].trim(); break; } }
           if (!hit || /主版|原版/.test(hit)) continue;
-          const vName = `${nm}（换装）`;
+          const vLabel = variantOutfitLabel(hit);
+          const vName = `${nm}（${vLabel}）`;
           if (assets.some((x) => x && x.name === vName)) continue;
           const dup = db.prepare("SELECT id FROM na_extracted_assets_v2 WHERE project_id=? AND type='人物' AND json_extract(data,'$.name')=?").get(projectId, vName);
           if (dup) continue;
           const vText = assetDesc.buildVariantDescription(nm, `换穿${hit}`);
           const vSaved = upsertOne({
             type: '人物', name: vName, description: vText,
-            variant_type: 'derivative', variant_of_name: nm, variant_label: '换装',
+            variant_type: 'derivative', variant_of_name: nm, variant_label: vLabel,
             state_description: `换穿${hit}`, gender: b.gender, age: b.age,
             episodes: Array.isArray(b.episodes) ? b.episodes : [],
           }, true, b);
