@@ -270,6 +270,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const user = requestContext.currentUser();
     // 未登录：业务接口一律 401（前端 auth-shell 收到 401 会静默跳登录页）。
     if (!user) return fail(res, '请先登录', 401);
+    // multipart（multer）处理完文件后 AsyncLocalStorage 上下文可能丢失，
+    // 这里把账号挂在 req 上，上传类接口用它恢复上下文。
+    req.accountId = user.account_id;
     // 携带 projectId 的请求：校验项目归属，不属于当前用户返回 404（不泄露存在性）。
     // __AUTO__ / __PROJECT_ID__ 是服务端渲染时的占位符（真实 id 由前端引导脚本异步创建），
     // 不能当成真实项目校验，否则新账号首次打开页面时会话等接口会被连累返回 404。
@@ -3076,8 +3079,19 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   router.get('/assets', (req, res) => res.json(S.listAssets(pid(req), Number(req.query.limit) || 200)));
   router.post('/assets/upload', upload.single('file'), (req, res) => {
     if (!req.file) return fail(res, '缺少文件');
-    const a = S.addAsset({ project_id: pid(req), name: decodeUploadName(req.file.originalname), url: saveUpload(req.file, uploadDir), mime_type: req.file.mimetype });
-    ok(res, { asset: a });
+    // 同 upload-asset-image：multipart 处理完可能丢 AsyncLocalStorage 上下文，显式带回账号再落库
+    const user = requestContext.currentUser() || S.session() || null;
+    const accId = req.accountId || (user && user.account_id);
+    const doUpload = () => {
+      try {
+        const a = S.addAsset({ project_id: pid(req), name: decodeUploadName(req.file.originalname), url: saveUpload(req.file, uploadDir), mime_type: req.file.mimetype });
+        ok(res, { asset: a });
+      } catch (e) {
+        fail(res, '上传保存失败：' + (e.message || e), 500);
+      }
+    };
+    if (accId) return requestContext.runWithUser({ account_id: accId }, doUpload);
+    return doUpload();
   });
   // 原始二进制上传（预签名流程使用）：避免前端把裸文件发给只接受 multipart 的 /assets/upload。
   router.post('/assets/upload-raw', (req, res) => {
@@ -3113,9 +3127,30 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   });
   router.post('/upload-asset-image/:id', upload.single('file'), (req, res) => {
     if (!req.file) return fail(res, '缺少文件');
-    const url = saveUpload(req.file, uploadDir);
-    S.patchExtractedAsset(req.params.id, { image_url: url, status: 'done' });
-    ok(res, { image_url: url, asset_id: req.params.id });
+    // multer 异步处理完文件后，请求上下文（AsyncLocalStorage）可能已丢失，
+    // 导致 patchExtractedAsset 里的 currentAccountId() 取不到当前账号、UPDATE 命中 0 行，
+    // 表现就是「上传后图片当场显示，一刷新就没了」。这里显式取一次账号再回到该上下文执行。
+    const user = requestContext.currentUser() || S.session() || null;
+    const accId = req.accountId || (user && user.account_id);
+    const doUpload = () => {
+      try {
+        const url = saveUpload(req.file, uploadDir);
+        const saved = S.patchExtractedAsset(req.params.id, {
+          image_url: url,
+          status: 'done',
+          image_updated_at: new Date().toISOString(),
+        });
+        if (!saved) {
+          // 不再静默成功：资产不存在或不属于当前账号时必须让用户看到失败
+          return fail(res, '资产不存在或无权访问，上传未保存', 404, { asset_id: req.params.id });
+        }
+        ok(res, { image_url: url, asset_id: req.params.id });
+      } catch (e) {
+        fail(res, '上传保存失败：' + (e.message || e), 500);
+      }
+    };
+    if (accId) return requestContext.runWithUser({ account_id: accId }, doUpload);
+    return doUpload();
   });
   router.post('/upload/file-presign', (req, res) => {
     const name = req.query.filename || 'upload.bin';
