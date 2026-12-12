@@ -1722,6 +1722,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   router.get('/extracted-assets', (req, res) => {
     const projectId = pid(req);
     try { healStalledAssetImages(projectId); } catch (_) {}
+    try { syncAssetReferenceImages(projectId); } catch (_) {}
     const rows = S.listExtractedAssets(projectId);
     const decorated = decorateAssetsForClient(rows);
     // 列表里把 base64 图落成 /static URL，避免几十 MB 的响应导致分镜页导入画布失败。
@@ -6108,7 +6109,40 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   });
 
   // ---------- 参考素材 ----------
-  router.get('/references', (req, res) => res.json(S.listReferences(pid(req))));
+  /**
+   * 资产换图（重新生成 / 手动上传 / 换素材）后，把画布与分镜里引用它的参考图同步成最新图。
+   * na_references.url 是建参考时的快照，不刷新就会出现「资产页是新图、画布里还是旧图」。
+   */
+  function syncAssetReferenceImages(projectId) {
+    if (!projectId) return 0;
+    let n = 0;
+    try {
+      const rows = db.prepare("SELECT id, asset_id, url, data FROM na_references WHERE project_id=? AND asset_id IS NOT NULL AND asset_id<>''").all(projectId);
+      if (!rows.length) return 0;
+      const getAsset = db.prepare('SELECT data FROM na_extracted_assets_v2 WHERE id=?');
+      const updateRef = db.prepare('UPDATE na_references SET url=?, data=? WHERE id=?');
+      for (const r of rows) {
+        const hit = getAsset.get(r.asset_id);
+        if (!hit) continue;
+        let img = '';
+        try { img = String(JSON.parse(hit.data || '{}').image_url || '').trim(); } catch (_) {}
+        if (!img || img === String(r.url || '').trim()) continue;
+        let d = {};
+        try { d = JSON.parse(r.data || '{}'); } catch (_) {}
+        d.url = img;
+        d.image_url = img;
+        updateRef.run(img, JSON.stringify(d), r.id);
+        n++;
+      }
+    } catch (e) {
+      try { log.warn('syncAssetReferenceImages failed', e.message); } catch (_) {}
+    }
+    return n;
+  }
+  router.get('/references', (req, res) => {
+    try { syncAssetReferenceImages(pid(req)); } catch (_) {}
+    res.json(S.listReferences(pid(req)));
+  });
   router.post('/references', (req, res) => ok(res, { reference: S.addReference(pid(req), req.body || {}) }));
   router.get('/references/:id', (req, res) => res.json(S.getReference(req.params.id) || {}));
   router.get('/references/:id/usage', (req, res) => res.json({ usages: [], usage_count: 0 }));
