@@ -1750,6 +1750,10 @@
   // 返回 null 表示这条站位资产是改动前提取的、没有这几个字段，调用方应回退到旧的文本匹配。
   const rescannedReferenceIds = {};
   function referenceReady(a) {
+    if (!a) return false;
+    // 项目资产自己有图（生成出来的或手动上传的）就算可用；
+    // 旧实现只看「素材库」里有没有同 id 的条目，导致站位的参考素材恒显示「无」。
+    if (a.image_url) return true;
     return !!(a.asset_id && assetsLibrary.some(lib => lib.id === a.asset_id && lib.url));
   }
   function positionReferenceCandidates(item, text) {
@@ -1757,8 +1761,9 @@
     if (ids) return ids.map(id => assets.find(a => a.id === id)).filter(Boolean);
     const meta = item ? getRefFromSceneMeta(item) : null;
     if (meta) return meta;
-    // 带站位签名却没有结构化字段的旧数据，不再按全文乱猜，避免把无关素材带进参考图。
-    if (item && item.station_signature) return [];
+    // 带站位签名却没有结构化字段的旧数据，退回文本匹配（只带有图的资产），
+    // 不再直接返回空——那样会让生图弹窗恒显示「参考素材：无」。
+    if (item && item.station_signature) return getRefFromPrompt(text).filter(referenceReady);
     return getRefFromPrompt(text);
   }
   function sceneNameCoverage(name, heading) {
@@ -1832,6 +1837,14 @@
         if (bases.length === 1) a = bases[0];
       }
       if (a && !seen.has(a.id)) { matched.push(a); seen.add(a.id); }
+    }
+    // 结构化名字一个都没命中有图的资产时（角色带（变体）后缀、场景名带「内 日」、
+    // 资产改过名），退化为按整段文本匹配有图的资产，避免界面显示「参考素材：无」。
+    if (!matched.some(referenceReady)) {
+      const fullText = [item.name, item.api_prompt, item.image_prompt, item.description].filter(Boolean).join(' ');
+      for (const a of getRefFromPrompt(fullText)) {
+        if (a && referenceReady(a) && !seen.has(a.id)) { matched.push(a); seen.add(a.id); }
+      }
     }
     return matched;
   }
