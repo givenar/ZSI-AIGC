@@ -6140,12 +6140,65 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
 
   // ---------- 参考素材 ----------
   /**
+   * 站位声明了要用的角色/场景/道具，但历史上「转分镜」只写站位字段、没把这些资产登记成参考素材，
+   * 于是站位图弹窗里参考素材恒为「无」。这里按站位声明补齐登记（只补已经有图的资产）。
+   */
+  function ensureStationAssetReferences(projectId) {
+    if (!projectId) return 0;
+    try {
+      const proj = db.prepare('SELECT account_id FROM na_projects WHERE id=?').get(projectId);
+      const accId = proj && proj.account_id;
+      if (!accId) return 0;
+      const rows = db.prepare('SELECT id, type, data FROM na_extracted_assets_v2 WHERE project_id=?').all(projectId);
+      const byName = new Map();
+      const byClean = new Map();
+      const clean = s => String(s || '').replace(/(?:内|外|日|夜|晨|昏|上午|下午|傍晚|清晨|白天|凌晨|雨|晴|雪|\s)/g, '');
+      for (const r of rows) {
+        if (r.type === '人物站位') continue;
+        let d = {};
+        try { d = JSON.parse(r.data || '{}'); } catch (_) {}
+        if (!d.image_url || !String(d.name || '').trim()) continue;
+        const item = { id: r.id, name: d.name, url: d.image_url };
+        byName.set(String(d.name).trim(), item);
+        if (!byClean.has(clean(d.name))) byClean.set(clean(d.name), item);
+      }
+      const need = new Set();
+      for (const r of rows) {
+        if (r.type !== '人物站位') continue;
+        let d = {};
+        try { d = JSON.parse(r.data || '{}'); } catch (_) {}
+        for (const n of (Array.isArray(d.ref_characters) ? d.ref_characters : [])) need.add(String(n || '').trim());
+        for (const n of (Array.isArray(d.ref_props) ? d.ref_props : [])) need.add(String(n || '').trim());
+        if (d.ref_scene_name) need.add(String(d.ref_scene_name).trim());
+        for (const n of (Array.isArray(d.ref_scene_names) ? d.ref_scene_names : [])) need.add(String(n || '').trim());
+      }
+      const findRef = db.prepare('SELECT id FROM na_references WHERE project_id=? AND asset_id=?');
+      const insertRef = db.prepare('INSERT INTO na_references(id,project_id,account_id,name,media_type,asset_id,url,description,data,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)');
+      let added = 0;
+      for (const n of need) {
+        if (!n) continue;
+        const a = byName.get(n) || byClean.get(clean(n));
+        if (!a) continue;
+        if (findRef.get(projectId, a.id)) continue;
+        const refId = 'ref_' + require('crypto').randomBytes(10).toString('hex');
+        const data = { id: refId, name: a.name, media_type: 'image', asset_id: a.id, url: a.url, image_url: a.url, project_id: projectId };
+        insertRef.run(refId, projectId, accId, a.name, 'image', a.id, a.url, '', JSON.stringify(data), new Date().toISOString());
+        added += 1;
+      }
+      return added;
+    } catch (e) {
+      try { log.warn('ensureStationAssetReferences failed', e.message); } catch (_) {}
+      return 0;
+    }
+  }
+
+  /**
    * 资产换图（重新生成 / 手动上传 / 换素材）后，把画布与分镜里引用它的参考图同步成最新图。
    * na_references.url 是建参考时的快照，不刷新就会出现「资产页是新图、画布里还是旧图」。
    */
   function syncAssetReferenceImages(projectId) {
     if (!projectId) return 0;
-    let n = 0;
+    try { ensureStationAssetReferences(projectId); } catch (_) {}
     try {
       const rows = db.prepare("SELECT id, asset_id, url, data FROM na_references WHERE project_id=? AND asset_id IS NOT NULL AND asset_id<>''").all(projectId);
       if (!rows.length) return 0;

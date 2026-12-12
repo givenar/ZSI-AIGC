@@ -2017,8 +2017,10 @@
     const selected = refSelections[eid] || (refSelections[eid] = new Set());
     const seen = refSelectionSeen[eid] || (refSelectionSeen[eid] = new Set());
     for (const asset of refList) {
-      const id = asset.asset_id;
-      if (!id || !assetsLibrary.some(row => row.id === id && row.url)) continue;
+      const id = asset.asset_id || asset.id;
+      if (!id) continue;
+      const lib = assetsLibrary.find(row => row.id === id && row.url);
+      if (!lib && !(asset.image_url || asset.url)) continue;
       if (!seen.has(id)) { selected.add(id); seen.add(id); }
     }
     return selected;
@@ -2036,14 +2038,16 @@
     const out = [];
     const seen = new Set();
     refList.forEach(ea => {
-      if (!ea.asset_id || !autoSel.has(ea.asset_id)) return;
-      const lib = assetsLibrary.find(la => la.id === ea.asset_id);
-      if (!lib || seen.has(lib.id)) return;
-      seen.add(lib.id);
+      const key = ea.asset_id || ea.id;
+      const lib = assetsLibrary.find(la => la.id === key);
+      if (!key || !autoSel.has(key)) return;
+      const url = (lib && lib.url) || ea.image_url || ea.url || '';
+      if (!url || seen.has(key)) return;
+      seen.add(key);
       const semantic = inferReferenceIdentity(ea);
       out.push({
-        id: lib.id, name: ea.name || lib.name, promptName: referencePromptName(ea, lib),
-        semantic, url: lib.url, manual: false, type: ea.type || '人物',
+        id: key, name: ea.name || (lib && lib.name) || '', promptName: referencePromptName(ea, lib || ea),
+        semantic, url, manual: false, type: ea.type || '人物',
       });
     });
     manualSel.forEach(aid => {
