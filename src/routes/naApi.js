@@ -475,6 +475,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     assetExtractCache.set(key, { at: Date.now(), arr: JSON.parse(JSON.stringify(arr)) });
   }
   function assetNameKey(name) { return String(name || '').trim().toLowerCase().replace(/\s+/g, ''); }
+  // 「林菲（换装）」→「林菲」：历史变体数据缺 variant_of_name 时，用名字里的状态后缀反推原版名。
+  // 只认状态类后缀，避免把「陈默（青年）」这类正常名字误拆。
+  function baseNameFromVariantName(name) {
+    const s = String(name || '').trim();
+    const m = s.match(/^(.+?)[（(]([^）)]{1,12})[）)]\s*$/);
+    if (!m) return '';
+    if (!/装|态|后|前|版|伤|湿|醉|孕|病|雪|血|绑|裸|浴|礼服|西装|睡衣|病号/.test(m[2])) return '';
+    return m[1].trim();
+  }
   // 最长公共子串长度：判断同一实体的不同叫法（黑衣人/黑衣男子、瓷瓶/金纹瓷瓶）。
   function commonSubstrLen(a, b) {
     a = String(a || ''); b = String(b || '');
@@ -3174,7 +3183,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 历史/异常数据缺 variant_of：按 variant_of_name 找回原版，
     // 保证变体生图仍然以原版图为参考图（否则会退化成纯文生图、脸不像）。
     if (!base) {
-      const nm = String(a.variant_of_name || a.base_name || '').trim();
+      const nm = String(a.variant_of_name || a.base_name || '').trim() || baseNameFromVariantName(a.name);
       if (nm) {
         try {
           base = (S.listExtractedAssets(a.project_id) || []).find((x) => x && x.type === a.type
@@ -3285,7 +3294,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       if (!a) return a;
       let base = a.variant_of ? byId.get(String(a.variant_of)) : null;
       if (!base && a.variant_type === 'derivative') {
-        const nm = String(a.variant_of_name || a.base_name || '').trim();
+        const nm = String(a.variant_of_name || a.base_name || '').trim() || baseNameFromVariantName(a.name);
         if (nm) base = byName.get(String(a.type || '') + '|' + nm) || null;
       }
       return decorateAssetForClient(a, base);
@@ -5341,7 +5350,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         };
         if (isVariant) {
           next.variant_type = 'derivative';
-          next.variant_of = a.variant_of;
+          // 原版关联必须落库：variant_of（原版 id）+ variant_of_name（原版名字）。
+          // 旧实现只写 variant_of，且「兜底补变体」那条链路连 variant_of 都没传，
+          // 结果是变体成孤儿：页面显示「未生成 / 未知」、不会排在原版旁边、
+          // 生图也拿不到原版参考图（2026-12-12 修复）。
+          next.variant_of = String(a.variant_of || baseAsset?.id || '').trim();
+          next.variant_of_name = String(a.variant_of_name || baseAsset?.name || old?.variant_of_name || '').trim();
           next.variant_label = a.variant_label;
           next.state_description = a.state_description;
           // 变体只保存可变部分：身份字段一律读主版（2026-12-11 新字段，仅影响今后新生成）
