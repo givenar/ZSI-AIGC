@@ -3169,8 +3169,19 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   async function ensureVariantBaseRef(assetId, refs) {
     const out = Array.isArray(refs) ? refs.filter(Boolean).slice() : [];
     const a = assetId ? S.getExtractedAsset(assetId) : null;
-    if (!a || a.variant_type !== 'derivative' || !a.variant_of) return out;
-    const base = S.getExtractedAsset(a.variant_of);
+    if (!a || a.variant_type !== 'derivative') return out;
+    let base = a.variant_of ? S.getExtractedAsset(a.variant_of) : null;
+    // 历史/异常数据缺 variant_of：按 variant_of_name 找回原版，
+    // 保证变体生图仍然以原版图为参考图（否则会退化成纯文生图、脸不像）。
+    if (!base) {
+      const nm = String(a.variant_of_name || a.base_name || '').trim();
+      if (nm) {
+        try {
+          base = (S.listExtractedAssets(a.project_id) || []).find((x) => x && x.type === a.type
+            && x.variant_type !== 'derivative' && String(x.name || '').trim() === nm) || null;
+        } catch (_) { base = null; }
+      }
+    }
     const url = base && base.image_url;
     if (!url) return out;
     const safe = await providerSafeRefUrl(url);
@@ -3218,7 +3229,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   function decorateAssetForClient(a, base) {
     if (!a) return a;
     const out = { ...a };
-    if (a.variant_type === 'derivative' && a.variant_of) {
+    if (a.variant_type === 'derivative' && (a.variant_of || base)) {
       const b = base || null;
       if (b) {
         out.age = a.age || b.age || '';
@@ -3226,6 +3237,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         out.base_name = b.name || '';
         out.identity_from_base = true;
         out.identity_text = a.identity_text || b.identity_text || '';
+        // 历史/异常数据缺 variant_of：按名字找回原版后，把 id 一并下发给前端，
+        // 让「变体在原版旁边」「自动引用原版图」照常工作（只改响应，不改库）。
+        if (!out.variant_of) out.variant_of = b.id;
       }
     }
     if (a.type === '人物' && a.variant_type !== 'derivative') {
@@ -3258,8 +3272,24 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return out;
   }
   function decorateAssetsForClient(rows) {
-    const byId = new Map((rows || []).map((a) => [String(a && a.id), a]));
-    return (rows || []).map((a) => decorateAssetForClient(a, a && a.variant_of ? byId.get(String(a.variant_of)) : null));
+    const list = rows || [];
+    const byId = new Map(list.map((a) => [String(a && a.id), a]));
+    // 名字索引：variant_of 缺失时用 variant_of_name 找回原版（同类型、非变体）
+    const byName = new Map();
+    for (const a of list) {
+      if (!a || !a.name || a.variant_type === 'derivative') continue;
+      const key = String(a.type || '') + '|' + String(a.name).trim();
+      if (!byName.has(key)) byName.set(key, a);
+    }
+    return list.map((a) => {
+      if (!a) return a;
+      let base = a.variant_of ? byId.get(String(a.variant_of)) : null;
+      if (!base && a.variant_type === 'derivative') {
+        const nm = String(a.variant_of_name || a.base_name || '').trim();
+        if (nm) base = byName.get(String(a.type || '') + '|' + nm) || null;
+      }
+      return decorateAssetForClient(a, base);
+    });
   }
 
   async function submitImageGeneration(b, projectId, job) {

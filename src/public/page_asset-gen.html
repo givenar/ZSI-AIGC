@@ -2316,10 +2316,24 @@
       </div>`;
   }
 
+  // 变体的原版资产：优先按 id 关联；历史数据缺 variant_of 时按 variant_of_name/base_name 兜底，
+  // 避免原版明明有图、变体卡片却显示「未知 / 请先生成原版图」。
+  function primaryAssetOf(item) {
+    if (!item || item.variant_type !== 'derivative') return null;
+    if (item.variant_of) {
+      const byId = assets.find(a => a.id === item.variant_of);
+      if (byId) return byId;
+    }
+    const nm = String(item.variant_of_name || item.base_name || '').trim();
+    if (!nm) return null;
+    return assets.find(a => a.type === item.type && a.variant_type !== 'derivative' && a.name === nm) || null;
+  }
+
   // ── 普通卡片 HTML ───────────────────────────────────────────────
   function buildNormalCardHtml(item, tc, st) {
     let variantBadge = '';
     let variantBlock = '';
+    let autoRefHtml  = '';
     let genDisabled  = item.status === 'generating';
 
     // 变体 badge + 依赖块：场景和人物共用同一套逻辑
@@ -2331,22 +2345,34 @@
     } else if (isDerivative) {
       const label = item.type === '人物' ? '变体' : '衍生图';
       variantBadge = `<span class="tag amber" style="font-size:10px;padding:2px 7px;flex-shrink:0">${label}</span>`;
-      const primary      = assets.find(a => a.id === item.variant_of);
-      const primaryReady = primary && primary.image_url;
+      const primary      = primaryAssetOf(item);
+      const primaryReady = !!(primary && primary.image_url);
       if (!primaryReady) genDisabled = true;
       const thumbHtml = primaryReady
         ? `<img src="${escHtml(thumbUrl(primary.image_url, 80))}" style="width:48px;height:48px;object-fit:cover;border-radius:4px;flex-shrink:0">`
         : `<div style="width:48px;height:48px;border-radius:4px;flex-shrink:0;background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.4);display:flex;align-items:center;justify-content:center;font-size:10px;color:#f87171">未生成</div>`;
       const depLabel = item.type === '人物' ? '基于原版' : '依赖主图';
+      // 原版有图时变体生图会自动把原版图作为参考图（服务端 ensureVariantBaseRef），
+      // 所以这里明确告诉用户「无需上传」，并把原版图直接显示在变体的图片区。
+      const stateLine = primaryReady
+        ? `<div style="font-size:11px;color:#34d399;margin-top:2px">✓ 已自动引用原版图，无需手动上传</div>`
+        : `<div style="font-size:11px;color:#f87171;margin-top:2px">⚠ 原版还没有图，生成原版图后会自动引用</div>`;
       variantBlock = `
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:8px 10px;background:rgba(251,191,36,.06);border:1px solid rgba(251,191,36,.2);border-radius:8px">
           ${thumbHtml}
           <div style="min-width:0">
             <div style="font-size:11px;color:#fbbf24;font-weight:700;margin-bottom:2px">${label} · ${depLabel}</div>
             <div style="font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(primary ? primary.name : '未知')}</div>
-            ${!primaryReady ? `<div style="font-size:11px;color:#f87171;margin-top:2px">⚠ 请先上传或生成原版图</div>` : ''}
+            ${stateLine}
           </div>
         </div>`;
+      if (primaryReady && !(item.image_url || item.remote_image_url)) {
+        autoRefHtml = `
+        <div class="ag-image-wrap" style="position:relative">
+          <img src="${escHtml(thumbUrl(primary.image_url, 480))}" alt="原版参考" loading="lazy" decoding="async" style="opacity:.72">
+          <span style="position:absolute;left:8px;bottom:8px;background:rgba(251,191,36,.94);color:#1f2937;font-size:11px;font-weight:700;padding:3px 8px;border-radius:6px">原版图 · 自动引用，无需上传</span>
+        </div>`;
+      }
     }
 
     // 提示词清理 / 主版更新提示（后端字段，仅展示，不拦截）：
@@ -2395,9 +2421,9 @@
         <button class="ghost-btn ag-edit-btn" data-id="${escHtml(item.id)}" style="padding:2px 8px;font-size:11px">编辑</button>${item.type === '人物站位' ? `<button class="ghost-btn ag-station-settings" data-id="${escHtml(item.id)}">生图设置</button>` : ''}
         ${item.type === '人物' && isDerivative ? `
         <span class="tag" style="font-size:11px;padding:2px 8px;margin-left:auto;
-              ${(assets.find(a => a.id === item.variant_of)?.is_lead) ? 'border-color:#fbbf24;color:#fbbf24;background:rgba(251,191,36,.12)' : 'border-color:#6b7280;color:#9ca3af'}"
+              ${(primaryAssetOf(item)?.is_lead) ? 'border-color:#fbbf24;color:#fbbf24;background:rgba(251,191,36,.12)' : 'border-color:#6b7280;color:#9ca3af'}"
           title="变体跟原版共用主角/配角标记，原版标了这里自动跟着，不用单独标">
-          ${(assets.find(a => a.id === item.variant_of)?.is_lead) ? '★ 主角（继承原版）' : '配角（继承原版）'}
+          ${(primaryAssetOf(item)?.is_lead) ? '★ 主角（继承原版）' : '配角（继承原版）'}
         </span>` : item.type === '人物' ? `
         <button class="ghost-btn ag-lead-btn" data-id="${escHtml(item.id)}"
           style="padding:2px 8px;font-size:11px;margin-left:auto;
@@ -2415,7 +2441,7 @@
       <div class="ag-image-wrap">
         <img src="${escHtml(thumbUrl(displayImageUrl, 480))}" alt="${escHtml(item.name)}" class="ag-image ag-previewable" data-full="${escHtml(displayImageUrl)}" data-name="${escHtml(item.name)}" loading="lazy" decoding="async" style="cursor:zoom-in">
         <span class="ag-image-link hint">${imageNote}</span>
-      </div>` : `<div class="ag-image-placeholder">暂无图片</div>`}
+      </div>` : (autoRefHtml || `<div class="ag-image-placeholder">暂无图片</div>`)}
       <div class="ag-body">
         ${variantBlock}
         <div class="ag-prompt-label">
@@ -2428,7 +2454,7 @@
         <div style="display:flex;gap:6px">
           <button class="primary-btn ag-gen-btn" data-id="${escHtml(item.id)}"
             style="padding:8px 0;font-size:13px;flex:1"
-            ${genDisabled ? `disabled${isDerivative && !(assets.find(a=>a.id===item.variant_of)?.image_url) ? ' title="请先上传或生成原版图"' : ''}` : ''}>
+            ${genDisabled ? `disabled${isDerivative && !primaryAssetOf(item)?.image_url ? ' title="原版还没有图，生成原版图后会自动引用"' : ''}` : ''}>
             ${item.status === 'done' ? '重新生成' : '生成图片'}
           </button>
           <button class="ghost-btn ag-upload-btn" data-id="${escHtml(item.id)}"
@@ -3004,12 +3030,15 @@
 
     grid.innerHTML = '';
 
-    // 分组：主体 + 变体，变体跟在主体后面可折叠
-    const derivMap = {};  // variant_of → [item, ...]
+    // 分组：主体 + 变体，变体紧跟主体渲染（同一行右侧），保证「变体在原版旁边」
+    const derivMap = {};   // 原版 id → [变体, ...]
     const primaries = [];
+    const orphanDerivs = [];  // 原版不在当前筛选结果里（或历史数据缺关联）的变体，单独兜底渲染
     list.forEach(item => {
-      if (item.variant_type === 'derivative' && item.variant_of) {
-        (derivMap[item.variant_of] = derivMap[item.variant_of] || []).push(item);
+      if (item.variant_type === 'derivative') {
+        const parent = primaryAssetOf(item);
+        if (parent) (derivMap[parent.id] = derivMap[parent.id] || []).push(item);
+        else orphanDerivs.push(item);
       } else {
         primaries.push(item);
       }
@@ -3087,6 +3116,14 @@
         });
       }
     });
+    // 原版不在当前筛选（如集数筛选）里的变体也要显示，不能凭空消失
+    if (!isVariantTab) {
+      orphanDerivs.forEach(d => {
+        const card = makeCard(d);
+        card.style.borderLeft = '3px solid #8b5cf6';
+        grid.appendChild(card);
+      });
+    }
 
     updateCounts();
   }
@@ -4130,9 +4167,9 @@
       return;
     }
     if (item.variant_type === 'derivative') {
-      const primary = assets.find(asset => asset.id === item.variant_of);
+      const primary = primaryAssetOf(item);
       if (!primary || (!primary.image_url && primary.status !== 'generating')) {
-        showToast(`请先上传或生成原版「${primary?.name || '未关联'}」的图片`, 3500);
+        showToast(`原版「${primary?.name || '未关联'}」还没有图，先生成原版图，变体会自动以它为参考`, 3500);
         return;
       }
     }
