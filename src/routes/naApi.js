@@ -2666,6 +2666,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       }
     }
     // 场景参考图兜底：只带与本站位最相近的一张，避免所有站位共用同一张场景图。
+    if (!refs.length && hasStructuredRefs) {
+      // 结构化名字没命中（角色带（变体）后缀、资产改过名）时退化成文本匹配，
+      // 避免「图都有但参考图一张都没带进去」。
+      for (const asset of projectAssets) {
+        if (['人物', '场景', '道具'].indexOf(asset.type) < 0 || !asset.image_url) continue;
+        const n = normName(asset.name);
+        if (!n || excluded.has(n)) continue;
+        if (n.length >= 2 && (haystacks.some(h => h.includes(n)) || asArray(asset.aliases).some(x => haystacks.some(h => h.includes(normName(x)))))) pushRef(asset, false);
+      }
+    }
     if (!refs.some(r => r.type === '场景')) {
       sceneCandidates.sort((x, y) => y.score - x.score);
       const bestScene = sceneCandidates[0];
@@ -2693,6 +2703,19 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 缺资产时也会静默提交一张纯文本生图，用户看不到任何"需要补充"的提示。
     // 场景参考图排第一：场景决定环境与光线，人物/道具随后；弹窗「实际参考图顺序」与
     // 前端「文件N」前缀都按这个顺序，避免人物先、场景后导致模型拿错主参考。
+    // 站位图只还原「第一个画面」的造型：若站位正文点名了某个变体（吊带裙/西装…），
+// 且该变体的原版也被引用，就用变体的图替换原版，避免站位图穿错衣服。
+    {
+      const textAll = [a.name, a.description, a.image_prompt, a.api_prompt].filter(Boolean).join(' ');
+      for (let i = 0; i < refs.length; i += 1) {
+        const r = refs[i];
+        if (r.type !== '人物' || r.manual) continue;
+        const v = projectAssets.find(x => x && x.type === '人物' && x.image_url
+          && String(x.variant_of || '') === String(r.asset_id)
+          && String(x.variant_label || '').trim() && textAll.includes(String(x.variant_label).trim()));
+        if (v) refs[i] = { name: v.name, label: `${v.type} · ${v.name}`, url: v.image_url, asset_id: v.id, type: v.type, manual: false };
+      }
+    }
     refs.sort((x, y) => {
       const w = r => (r.type === '场景' ? 0 : (r.type === '人物' ? 1 : (r.type === '道具' ? 2 : 3)));
       return w(x) - w(y);
@@ -2722,7 +2745,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       ...missingTypes.map(t => `${t}资产（项目里还没有此类资产）`),
       ...noImageNames.map(n => `${n}（尚未生成图片）`),
     ];
-    const blockedByAssets = missingTypes.length > 0 || noImageTypes.length > 0;
+    // 以前只要缺任一类型就直接 blocked，导致人物图都齐了、只差一张场景图时
+    // 整个站位图都不生成（界面显示「站位图空缺」）。现在只要有至少一张可用参考图就放行，
+    // 缺失项降级成 warning 提示，不再阻断出图。
+    const blockedByAssets = refs.length === 0 && (missingTypes.length > 0 || noImageTypes.length > 0);
+    const warningText = missing.length
+      ? `以下素材缺图，本次未作为参考：${missing.join('、')}`
+      : '';
     const blockingReason = blockedByAssets
       ? `站位图需要根据人物和场景资产生成。${missingTypes.length ? '缺少资产定义：' + missingTypes.join('、') + '。' : ''}${noImageTypes.length ? '这些资产尚未生成图片：' + noImageTypes.join('、') + '。' : ''}请先到资产页补充。`
       : '';
@@ -2742,6 +2771,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 避免前端走 prepare-station-references（本站该接口不生成任何任务）。
       blocked: false,
       blocked_by_assets: blockedByAssets,
+      warning: warningText,
       blocking_reason: blockingReason,
       missing_types: missingTypes,
       no_image_types: noImageTypes,
