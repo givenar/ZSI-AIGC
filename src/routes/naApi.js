@@ -3372,6 +3372,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       styledOut.negative_prompt = [styledOut.negative_prompt, eraInfo.negative].filter(Boolean).join(', ');
     }
     const finalModel = pickModel(b, 'image');
+    // 人物变体：把原版定妆图作为「编辑底图」，走 /images/edits 只改服饰，避免脸被重画。
+    let editBase = '';
+    if (assetType === '人物' && String((dbAsset && dbAsset.variant_type) || b.variant_type || '').trim() === 'derivative') {
+      const baseId = String((dbAsset && dbAsset.variant_of) || b.variant_of || '').trim();
+      const baseAsset = baseId ? S.getExtractedAsset(baseId) : null;
+      editBase = String((baseAsset && baseAsset.image_url) || refUrls[0] || '').trim();
+    }
     const result = await imageClient.createAndGenerateImage(db, log, {
       drama_id: 0,
       prompt: styledOut.prompt,
@@ -3383,6 +3390,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       reference_image_urls: refUrls,
       files_base_url: storagePaths.filesBaseUrl,
       storage_local_path: storagePaths.storageLocalPath,
+      edit_input_image: editBase || undefined,
     });
     const genId = result?.id || null;
     // 证据链：记录这次真正发给模型的内容（仅管理员可查）

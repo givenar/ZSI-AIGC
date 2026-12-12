@@ -1680,6 +1680,102 @@ async function callGeminiImageApi(db, config, log, opts) {
   return { error: 'Gemini 未返回图片内容，请检查模型名称或 API Key 权限' };
 }
 
+/** 读取本地 /static 路径或 data URL 的图片字节，用于 /images/edits 的 multipart 上传 */
+function readImageRefBuffer(value, storageLocalPath) {
+  const s = String(value || '').trim();
+  if (!s) return null;
+  if (s.startsWith('data:')) {
+    const idx = s.toLowerCase().lastIndexOf(';base64,');
+    if (idx < 0) return null;
+    const mime = (s.slice(5, idx).split(';')[0] || 'image/png').trim() || 'image/png';
+    try { return { buf: Buffer.from(s.slice(idx + 8).replace(/\s/g, ''), 'base64'), mime }; } catch (_) { return null; }
+  }
+  const marker = '/static/';
+  const i = s.indexOf(marker);
+  if (i >= 0 && storageLocalPath) {
+    try {
+      const rel = decodeURIComponent(s.slice(i + marker.length).split('?')[0]);
+      const p = path.resolve(storageLocalPath, rel);
+      if (fs.existsSync(p)) {
+        const ext = path.extname(p).toLowerCase();
+        const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : (ext === '.webp' ? 'image/webp' : 'image/png');
+        return { buf: fs.readFileSync(p), mime };
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+/**
+ * OpenAI 兼容 /images/edits：以原版定妆图为底做局部编辑。
+ * 人物变体必须走这里——中转站的 /images/generations 多数会忽略 image 字段，
+ * 结果是纯文生图、脸必然和原版不一样（2026-12-12 实测确认）。
+ */
+async function callOpenAICompatEdit(config, log, opts) {
+  const { prompt, model, size, image_gen_id, edit_input_image, storage_local_path } = opts;
+  const img = readImageRefBuffer(edit_input_image, storage_local_path);
+  if (!img) return { error: '变体缺少原版底图，无法走保脸编辑' };
+  const base = (config.base_url || '').replace(/\/$/, '');
+  let ep = String(config.endpoint || '/images/generations').replace(/images\/generations\/?$/i, 'images/edits');
+  if (!/images\/edits/i.test(ep)) ep = '/images/edits';
+  const url = base + (ep.startsWith('/') ? ep : '/' + ep);
+  const fd = new FormData();
+  fd.append('model', model);
+  fd.append('prompt', prompt || '');
+  fd.append('size', normalizeGptImageSize(size || '1024x1024'));
+  fd.append('n', '1');
+  fd.append('image', new Blob([img.buf], { type: img.mime }), 'base.png');
+  log.info('Image edit API request', { url: url.slice(0, 60), model, image_gen_id, bytes: img.buf.length });
+  let raw;
+  let httpStatus;
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + (config.api_key || '') },
+      body: fd,
+      signal: AbortSignal.timeout(IMAGE_HTTP_TIMEOUT_MS),
+    });
+    httpStatus = resp.status;
+    raw = await resp.text();
+  } catch (e) {
+    log.error('Image edit API network error', { image_gen_id, error: e.message });
+    return { error: '图片编辑请求失败: ' + e.message };
+  }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    log.error('Image edit API failed', { status: httpStatus, body: String(raw).slice(0, 300) });
+    let msg = '图片编辑请求失败: ' + httpStatus;
+    try {
+      const j = JSON.parse(raw);
+      const m = (j.error && j.error.message) || j.message;
+      if (m) msg += ' - ' + String(m).slice(0, 160);
+    } catch (_) {}
+    return { error: msg };
+  }
+  let data;
+  try { data = JSON.parse(raw); } catch (_) { return { error: '图片编辑返回格式异常' }; }
+  const item = data.data && data.data[0];
+  let imageUrl = item && (item.url || item.image_url);
+  if (!imageUrl && item && item.b64_json) {
+    // 编辑接口通常直接回 base64。这里落盘成 /static 文件再返回，
+    // 避免把 2MB 的 data URL 写进资产表（会导致后续状态更新失败）。
+    try {
+      const cfg = loadConfig();
+      const storageRoot = path.isAbsolute(cfg.storage?.local_path)
+        ? cfg.storage.local_path
+        : path.join(process.cwd(), cfg.storage?.local_path || './data/storage');
+      const dir = path.join(storageRoot, 'library', 'images');
+      fs.mkdirSync(dir, { recursive: true });
+      const fileName = 'ig_' + crypto.randomBytes(4).toString('hex') + '.png';
+      fs.writeFileSync(path.join(dir, fileName), Buffer.from(String(item.b64_json).replace(/\s/g, ''), 'base64'));
+      imageUrl = `/static/library/images/${fileName}`;
+    } catch (e) {
+      log.error('Image edit b64 落盘失败', { image_gen_id, error: e.message });
+    }
+  }
+  if (!imageUrl) return { error: '图片编辑未返回图片' };
+  return { image_url: imageUrl };
+}
+
 /**
  * 调用提供商图片生成 API（OpenAI /images/generations 风格 或 通义万象 multimodal-generation）
  * @param {object} db - database
@@ -1704,6 +1800,7 @@ async function callImageApi(db, log, opts) {
     storage_local_path,
     system_prompt,
     user_negative_prompt,
+    edit_input_image,
   } = opts;
   const preferredProvider = preferred_provider ?? opts.preferredProvider;
   const config = getDefaultImageConfig(db, preferredModel, preferredProvider, imageServiceType);
@@ -1721,6 +1818,14 @@ async function callImageApi(db, log, opts) {
   } catch (_) {}
   // api_protocol 显式指定接口规范，优先级高于 provider 推断；未设置时按 provider 自动判断
   const protocol = (config.api_protocol || '').toLowerCase() || inferProtocol(provider, model);
+
+  // 人物变体走原图编辑：底图=原版定妆图，只改服饰，脸与四格排版保持原样。
+  // 成功直接返回；失败再退回 /images/generations（不阻断出图）。
+  if (opts.edit_input_image && /gpt-image/i.test(String(model || ''))) {
+    const editOut = await callOpenAICompatEdit(config, log, { ...opts, model, size });
+    if (editOut && !editOut.error) return editOut;
+    log.warn('Image edit failed, fallback to generations', { image_gen_id, error: editOut && editOut.error });
+  }
 
   // ── 参考图标签注入：为所有非 Gemini 模型将标签注入 prompt 文本 ─────────────────────────────
   // Gemini 通过 parts 结构处理（interleaved text+image），不需要文字注入。
@@ -2048,6 +2153,7 @@ function createAndGenerateImage(db, log, opts) {
     files_base_url,
     storage_local_path,
     system_prompt,
+    edit_input_image,
   } = opts;
   const negRow = (user_negative_prompt && String(user_negative_prompt).trim()) || null;
   const now = new Date().toISOString();
@@ -2115,6 +2221,8 @@ function createAndGenerateImage(db, log, opts) {
         files_base_url: files_base_url || undefined,
         storage_local_path: storage_local_path || undefined,
         system_prompt: system_prompt || undefined,
+        // 人物变体走「原图编辑」：把原版定妆图作为编辑底图，只改服饰，脸和排版不变。
+        edit_input_image: edit_input_image || undefined,
       });
       const now2 = new Date().toISOString();
       if (result.error) {
