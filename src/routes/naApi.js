@@ -7332,12 +7332,31 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 创作设定注入：风格前缀/后缀 + 项目画幅（用户手写提示词只追加，不覆盖）
       const videoStyle = styled('video', projectId, b.prompt || '');
       const projectRatio = (S.getProjectSettings(projectId) || {}).aspect_ratio || '';
+      // 分辨率必须落在该模型实际支持的档位，否则上游直接 400：
+      // 飞拓「满血 480-720p」只收 480p/720p，pipi happywan 只收 1080p。
+      // 这里按通道 settings.resolutions 归一化，就近取档，避免用户选了 1080p 就整单失败。
+      const pickResolutionForModel = (model, want) => {
+        try {
+          const w = String(want || '').toLowerCase();
+          if (!w) return undefined;
+          const configs = require('../services/aiConfigService').listConfigs(db, 'video').filter((c) => c.is_active);
+          const hit = configs.find((c) => Array.isArray(c.model) && c.model.includes(model)) || configs.find((c) => c.default_model === model);
+          if (!hit) return want;
+          const rawSettings = hit.settings;
+          const settings = typeof rawSettings === 'string' ? JSON.parse(rawSettings || '{}') : (rawSettings || {});
+          const allowed = Array.isArray(settings.resolutions) ? settings.resolutions.map((x) => String(x).toLowerCase()) : [];
+          if (!allowed.length || allowed.includes(w)) return want;
+          const order = ['480p', '608p', '720p', '768p', '1080p', '1088p'];
+          const wi = order.indexOf(w);
+          return allowed.slice().sort((a, b2) => Math.abs(order.indexOf(a) - wi) - Math.abs(order.indexOf(b2) - wi))[0] || allowed[0];
+        } catch (_) { return want; }
+      };
       const g = videoService.createGeneration(db, log, {
         prompt: videoStyle.prompt,
         model: modelName || undefined,
         duration: b.duration || remoteConfig.getLogic('video.clip_seconds', 5),
         aspect_ratio: b.ratio || projectRatio || remoteConfig.getLogic('image.aspect_ratio', '16:9'),
-        resolution: b.resolution || undefined,
+        resolution: pickResolutionForModel(modelName, b.resolution),
         image_url: startFrame || undefined,
         first_frame_url: startFrame || undefined,
         last_frame_url: endFrame || undefined,
