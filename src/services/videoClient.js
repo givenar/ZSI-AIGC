@@ -4289,6 +4289,11 @@ async function resolveVolcClassicImage(rawUrl, files_base_url, storage_local_pat
   if (!u) return null;
   if (u.startsWith('data:') || u.startsWith('asset://')) return u;
 
+
+  // 站内 /static/xxx 相对路径 → 剥 /static/ 前缀后拼公网 URL
+  // 覆盖 minimax_h3 / fanke / 所有调本函数的通道
+  const pubFromLocal = publicUrlFromLocalRef(u, files_base_url);
+  if (pubFromLocal) return pubFromLocal;
   // 已经是公网 https 且不含 localhost 的，直接返回
   if (/^https?:\/\//i.test(u) && !/localhost|127\.0\.0\.1/i.test(u)) return u;
 
