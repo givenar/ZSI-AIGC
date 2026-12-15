@@ -7359,7 +7359,11 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       ok(res, { prompt_id: job.id, task_id: job.id, local_job_id: g?.id || job.id,
         status: 'submitted', reserved_credits: costCredits, charged_credits: costCredits,
         remaining_credits: remainingCredits, progress: 0 });
-    } catch (e) { fail(res, e.message || '视频提交失败', 500); }
+    } catch (e) {
+      // 提交阶段失败必须把任务落成 failed，否则前端批量状态只能读到 pending，卡片会一直停在 30%
+      try { S.updateJob(job.id, { status: 'failed', error: e.message || '视频提交失败' }); } catch (_) {}
+      fail(res, e.message || '视频提交失败', 500);
+    }
   }));
   router.post('/video/batch-status', (req, res) => {
     const ids = Array.isArray(req.body?.job_ids) ? req.body.job_ids : [];
@@ -7386,7 +7390,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         };
         return;
       }
-      if (j) tasks[id] = { status: j.status, url: j.response?.url || null, progress: j.status === 'done' ? 100 : 30 };
+      if (j) {
+        const st = String(j.status || 'pending');
+        const createdAt = Date.parse(j.created_at);
+        // 没有上游任务号且超过 10 分钟仍是 pending：视为提交失败，避免前端永久停在 30%
+        const stalePending = st === 'pending' && !j.response?.local_job_id && Number.isFinite(createdAt) && Date.now() - createdAt > 10 * 60 * 1000;
+        const bad = ['failed', 'error', 'cancelled'].includes(st) || stalePending;
+        const msg = j.error || (stalePending ? '视频提交超时，未取得上游任务号，请重新生成' : '视频提交失败，请重试');
+        tasks[id] = {
+          status: bad ? 'failed' : st,
+          url: j.response?.url || null,
+          progress: st === 'done' ? 100 : (bad ? 0 : 30),
+          ...(bad ? { error_message: msg, error: { message: msg } } : {}),
+        };
+      }
     });
     ok(res, { tasks, remaining_credits: S.creditBalance() });
   });
