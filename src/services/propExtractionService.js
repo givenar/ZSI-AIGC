@@ -4,6 +4,7 @@ const aiClient = require('./aiClient');
 const promptI18n = require('./promptI18n');
 const propService = require('./propService');
 const { safeParseAIJSON, extractFirstArray } = require('../utils/safeJson');
+const assetFrequency = require('../utils/assetFrequency');
 let _cfg = null; // 由 extractPropsForEpisode 注入，供异步任务使用
 
 async function processPropExtraction(db, log, taskId, episodeId) {
@@ -73,12 +74,32 @@ async function processPropExtraction(db, log, taskId, episodeId) {
 
   const dramaId = episode.drama_id;
   const createdProps = [];
+  const skippedByFrequency = [];
   for (const p of extractedProps) {
     const name = (p.name && String(p.name).trim()) || '';
     if (!name) continue;
-    const existing = db.prepare(
+    const freq = assetFrequency.checkFrequency(scriptContent, name, 'prop');
+    if (!freq.pass) {
+      skippedByFrequency.push({ name, count: freq.count });
+      continue;
+    }
+    let existing = db.prepare(
       'SELECT id FROM props WHERE drama_id = ? AND name = ? AND deleted_at IS NULL'
     ).get(dramaId, name);
+    if (!existing) {
+      // 重新提取时上一轮会把道具软删，同名行则直接复活，避免重复建档并丢掉已生成的图
+      const softDeleted = db.prepare(
+        'SELECT id FROM props WHERE drama_id = ? AND name = ? AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1'
+      ).get(dramaId, name);
+      if (softDeleted) {
+        db.prepare('UPDATE props SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(
+          new Date().toISOString(),
+          softDeleted.id
+        );
+        existing = softDeleted;
+        log.info('[提取道具] 复活同名已删道具，沿用原有资产图', { prop_id: existing.id, name });
+      }
+    }
     if (existing) {
       // 重新提取时更新描述和提示词（保留已有图片）
       const now = new Date().toISOString();
@@ -117,9 +138,16 @@ async function processPropExtraction(db, log, taskId, episodeId) {
     }
   }
 
+  if (skippedByFrequency.length > 0) {
+    log.info('[提取道具] 出现次数低于门槛，已跳过', {
+      min: assetFrequency.getMinMentions(),
+      skipped: skippedByFrequency,
+    });
+  }
   taskService.updateTaskResult(db, taskId, {
     props: createdProps,
     count: createdProps.length,
+    skipped_low_frequency: skippedByFrequency,
     episode_id: episodeId,
     drama_id: dramaId,
   });
@@ -127,6 +155,7 @@ async function processPropExtraction(db, log, taskId, episodeId) {
     task_id: taskId,
     episode_id: episodeId,
     count: createdProps.length,
+    skipped_low_frequency: skippedByFrequency.length,
   });
 }
 

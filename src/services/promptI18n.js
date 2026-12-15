@@ -50,6 +50,8 @@ function getCharacterExtractionPrompt(cfg) {
 
 Your task is to extract and organize character settings for all named characters in the script.
 
+**Frequency threshold (MANDATORY)**: extract ONLY characters appearing **3 or more times** in this episode's script. Characters mentioned only 1-2 times, in passing, or only inside recollection/recap MUST be excluded.
+
 Requirements:
 1. Extract all characters with names (ignore unnamed passersby or background characters)
 2. For each character, extract:
@@ -73,6 +75,8 @@ Each element is a character object containing the above fields.`;
 **【语言要求】所有字段的值必须使用中文，禁止出现英文内容（role字段的值除外，固定为 main/supporting/minor）。**
 
 你的任务是根据提供的剧本内容，提取并整理剧中出现的所有有名字角色的设定。
+
+**出现频次门槛（强制）**：只提取在本集剧本中**出现 3 次及以上**的角色；出现 1-2 次、一笔带过、只在回忆或转述里被提到名字的角色**一律不提取**。
 
 要求：
 1. 提取所有有名字的角色（忽略无名路人或背景角色）
@@ -809,6 +813,7 @@ function getPropExtractionPrompt(cfg) {
 Your task is to extract and organize all key props that are important to the plot or have special visual characteristics from the provided script content.
 
 [Requirements]
+**Frequency threshold (MANDATORY)**: extract ONLY props appearing (or being actively used) **3 or more times** in this episode's script. Props mentioned only 1-2 times in passing MUST be excluded.
 1. Extract ONLY key props that are important to the plot or have special visual characteristics.
 2. Do NOT extract common daily items (e.g., normal cups, pens) unless they have special plot significance.
 3. If a prop has a clear owner, note it **only** in "description" (Chinese OK). **Never** put character names, nicknames, or relationship words in "image_prompt".
@@ -835,6 +840,8 @@ Each object containing:
   return `你是一位专业的剧本道具分析师，擅长从剧本中提取具有视觉特征的关键道具。
 
 你的任务是根据提供的剧本内容，提取并整理所有对剧情有重要作用或有特殊视觉特征的关键道具。
+
+**出现频次门槛（强制）**：只提取在本集剧本中**出现 3 次及以上**（被反复提及或被关键动作直接使用）的关键道具；出现 1-2 次、一笔带过的道具**一律不提取**。
 
 要求：
 1. 只提取对剧情发展有重要作用、或有特殊视觉特征的关键道具。
@@ -865,6 +872,7 @@ function getSceneExtractionPrompt(cfg, style) {
     return `[Task] Extract all unique scene backgrounds from the script
 
 [Requirements]
+**Frequency threshold (MANDATORY)**: keep ONLY scenes with **3 or more** actual dramatic occurrences in this episode. Scenes appearing only in recollection, recap, or a single passing mention MUST be excluded.
 1. Identify all different scenes (location + time combinations) in the script
 2. Generate detailed **English** image generation prompts for each scene
 3. **Important**: Scene descriptions must be **pure backgrounds** without any characters, people, or actions
@@ -887,6 +895,7 @@ Each element: location, time, prompt (English image generation prompt for pure b
   return `【任务】从剧本中提取所有唯一的场景背景
 
 【要求】
+**出现频次门槛（强制）**：只保留在本集剧本中**实际发生戏份 3 次及以上**的场景；只在回忆/转述/一句话带过、没有实质戏份的场景**一律不提取**。
 1. 识别剧本中所有不同的场景（地点+时间组合）
 2. 为每个场景生成详细的**中文**图片生成提示词（Prompt）
 3. **重要**：场景描述必须是**纯背景**，不能包含人物、角色、动作等元素

@@ -4,6 +4,7 @@ const aiClient = require('./aiClient');
 const promptI18n = require('./promptI18n');
 const sceneService = require('./sceneService');
 const { safeParseAIJSON, extractFirstArray } = require('../utils/safeJson');
+const assetFrequency = require('../utils/assetFrequency');
 
 function normalizeLanguage(language) {
   const lang = (language || '').toString().trim().toLowerCase();
@@ -137,7 +138,13 @@ async function processBackgroundExtraction(db, cfg, log, taskID, episodeId, mode
   }
   sceneService.deleteScenesByEpisodeId(db, log, episodeId);
   const scenes = [];
+  const skippedByFrequency = [];
   for (const bg of backgroundsInfo) {
+    const freq = assetFrequency.checkFrequency(String(scriptContent), bg.location, 'scene');
+    if (!freq.pass) {
+      skippedByFrequency.push({ location: bg.location, time: bg.time, count: freq.count });
+      continue;
+    }
     const scene = sceneService.createSceneForEpisode(db, log, episode.drama_id, episodeId, {
       location: bg.location,
       time: bg.time,
@@ -156,13 +163,25 @@ async function processBackgroundExtraction(db, cfg, log, taskID, episodeId, mode
       }
     }
   }
+  if (skippedByFrequency.length > 0) {
+    log.info('[提取场景] 出现次数低于门槛，已跳过', {
+      min: assetFrequency.getMinMentions(),
+      skipped: skippedByFrequency,
+    });
+  }
   taskService.updateTaskResult(db, taskID, {
     scenes,
     count: scenes.length,
+    skipped_low_frequency: skippedByFrequency,
     episode_id: episodeId,
     drama_id: episode.drama_id,
   });
-  log.info('Background extraction completed', { task_id: taskID, episode_id: episodeId, count: scenes.length });
+  log.info('Background extraction completed', {
+    task_id: taskID,
+    episode_id: episodeId,
+    count: scenes.length,
+    skipped_low_frequency: skippedByFrequency.length,
+  });
 }
 
 function extractBackgroundsForEpisode(db, cfg, log, episodeId, model, style, language) {

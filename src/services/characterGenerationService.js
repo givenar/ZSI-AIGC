@@ -5,6 +5,7 @@ const promptI18n = require('./promptI18n');
 const { safeParseAIJSON, extractFirstArray } = require('../utils/safeJson');
 const characterLibraryService = require('./characterLibraryService');
 const { mergeCfgStyleWithDrama } = require('../utils/dramaStyleMerge');
+const assetFrequency = require('../utils/assetFrequency');
 
 /**
  * 从角色外貌描述中提炼 6层视觉锚点，写入 characters.identity_anchors
@@ -63,6 +64,15 @@ async function processCharacterGeneration(db, cfg, log, taskID, req) {
       dramaRow.genre || ''
     );
   }
+  // 频次门槛的计数来源：优先本集剧本（一集内少于 3 次的角色不提取）
+  let episodeScript = '';
+  if (req.episode_id) {
+    const epRow = db
+      .prepare('SELECT script_content FROM episodes WHERE id = ? AND deleted_at IS NULL')
+      .get(Number(req.episode_id));
+    if (epRow && epRow.script_content) episodeScript = String(epRow.script_content);
+  }
+
   const userPrompt = promptI18n.formatUserPrompt(effectiveCfg, 'character_request', outlineText);
   const systemPrompt = promptI18n.getCharacterExtractionPrompt(effectiveCfg);
   const temperature = req.temperature != null ? req.temperature : 0.7;
@@ -122,11 +132,34 @@ async function processCharacterGeneration(db, cfg, log, taskID, req) {
   }
 
   const characters = [];
+  const freqSource = episodeScript || outlineText;
+  const skippedByFrequency = [];
 
   for (const char of result) {
     const name = (char.name || '').trim();
     if (!name) continue;
-    const existing = db.prepare('SELECT id, name FROM characters WHERE drama_id = ? AND name = ? AND deleted_at IS NULL').get(dramaId, name);
+    const freq = assetFrequency.checkFrequency(freqSource, name, 'character');
+    if (!freq.pass) {
+      skippedByFrequency.push({ name, count: freq.count });
+      continue;
+    }
+    let existing = db
+      .prepare('SELECT id, name FROM characters WHERE drama_id = ? AND name = ? AND deleted_at IS NULL')
+      .get(dramaId, name);
+    if (!existing) {
+      // 重新提取时上一轮会把角色软删，若同名行仍存在则直接复活，
+      // 否则会新建一条重复角色，已生成的资产图也会跟着丢掉。
+      const softDeleted = db
+        .prepare(
+          'SELECT id, name FROM characters WHERE drama_id = ? AND name = ? AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1'
+        )
+        .get(dramaId, name);
+      if (softDeleted) {
+        db.prepare('UPDATE characters SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(now, softDeleted.id);
+        existing = softDeleted;
+        log.info('[提取角色] 复活同名已删角色，沿用原有资产图', { character_id: existing.id, name });
+      }
+    }
     if (existing) {
       characters.push({
         id: existing.id,
@@ -185,8 +218,23 @@ async function processCharacterGeneration(db, cfg, log, taskID, req) {
     }
   }
 
-  taskService.updateTaskResult(db, taskID, { characters, count: characters.length });
-  log.info('Character generation completed', { task_id: taskID, drama_id: req.drama_id, character_count: characters.length });
+  if (skippedByFrequency.length > 0) {
+    log.info('[提取角色] 出现次数低于门槛，已跳过', {
+      min: assetFrequency.getMinMentions(),
+      skipped: skippedByFrequency,
+    });
+  }
+  taskService.updateTaskResult(db, taskID, {
+    characters,
+    count: characters.length,
+    skipped_low_frequency: skippedByFrequency,
+  });
+  log.info('Character generation completed', {
+    task_id: taskID,
+    drama_id: req.drama_id,
+    character_count: characters.length,
+    skipped_low_frequency: skippedByFrequency.length,
+  });
 }
 
 function generateCharacters(db, cfg, log, req) {
