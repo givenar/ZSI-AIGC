@@ -2297,20 +2297,24 @@ function createAndGenerateImage(db, log, opts) {
         );
       } catch (_) {}
       // 兼容旧库无 completed_at：先试完整 UPDATE，失败则只更新必有列
+      // 上游（gpt-image-2 等）会把成图直接塞在 data URL 里返回。原样落库会让
+      // image_generations / async_tasks 单行几 MB，库涨到数 GB；这里统一存落盘后的本地地址。
+      const localUrl = localPath ? '/static/' + String(localPath).replace(/^[/\\]+/, '') : '';
+      const storedUrl = localUrl || (/^data:/i.test(String(result.image_url || '')) ? '' : result.image_url);
       try {
         db.prepare(
           'UPDATE image_generations SET status = ?, image_url = ?, local_path = ?, completed_at = ?, updated_at = ? WHERE id = ?'
-        ).run('completed', result.image_url, localPath, now2, now2, imageGenId);
+        ).run('completed', storedUrl, localPath, now2, now2, imageGenId);
       } catch (e) {
         if ((e.message || '').includes('completed_at')) {
           db.prepare(
             'UPDATE image_generations SET status = ?, image_url = ?, local_path = ?, updated_at = ? WHERE id = ?'
-          ).run('completed', result.image_url, localPath, now2, imageGenId);
+          ).run('completed', storedUrl, localPath, now2, imageGenId);
         } else {
           throw e;
         }
       }
-      taskService.updateTaskResult(db, taskId, { image_generation_id: imageGenId, image_url: result.image_url, local_path: localPath, status: 'completed' });
+      taskService.updateTaskResult(db, taskId, { image_generation_id: imageGenId, image_url: storedUrl, local_path: localPath, status: 'completed' });
       if (charIdNum != null) {
         try {
           // 旧图追加到 extra_images，与上传逻辑保持一致
