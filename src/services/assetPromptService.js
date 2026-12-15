@@ -113,6 +113,32 @@ function cleanCharacterText(input) {
 // 从一句里抽出「服饰/状态」部分（变体允许变化的部分）
 const WARDROBE_RE = /穿|衣|袍|裙|裤|衫|褂|鞋|靴|袜|帽|头巾|面纱|配饰|首饰|耳环|耳坠|项链|手镯|手链|戒指|围巾|腰带|外套|夹克|西装|T恤|毛衣|衬衣|衬衫|长裙|短裙|短袖|吊带|披风|斗篷|风衣|大衣|中山装|旗袍|汉服|制服|卫衣|补丁|赤脚|裸足|湿透|染血|破损|伤|疤|绷带|妆容|浴巾|毛巾|浴袍|家居服|睡衣|吊带裙/;
 
+// 性化/暴露服饰改写：小说原文里常写「黑色蕾丝内衣」「情趣内衣」，
+// 直接进生图会出情色画面、被上游审核 400 拒绝，下游站位图也会跟着跑偏。
+// 只替换服饰词、保留「上装/下装/外套」结构，避免删掉整句后模型画成裸体。
+const WARDROBE_SANITIZE = [
+  [/黑色蕾丝内衣/g, '黑色棉质长袖家居上衣'],
+  [/蕾丝内衣裤|情趣内衣|性感内衣|蕾丝内衣/g, '棉质长袖家居上衣'],
+  [/蕾丝内裤|丁字裤|情趣内裤/g, '棉质家居长裤'],
+  [/文胸|胸罩|罩杯/g, '家居上衣'],
+  [/内衣裤|内衣|内裤/g, '家居服'],
+  [/比基尼/g, '家居服'],
+  [/吊带袜|渔网袜/g, '棉袜'],
+  [/蕾丝|镂空|透视|半透明|薄纱/g, ''],
+  [/半裸|裸露|赤身|裸体/g, '正常着装'],
+];
+function desexualizeWardrobe(input) {
+  let text = String(input == null ? '' : input);
+  if (!text) return text;
+  for (const [re, to] of WARDROBE_SANITIZE) text = text.replace(re, to);
+  return text
+    .replace(/[，,]\s*(?=[，,。；;])/g, '')
+    .replace(/[，,]{2,}/g, '，')
+    .replace(/为(?=[，,。；;])/g, '')
+    .replace(/[，,]\s*$/, '')
+    .trim();
+}
+
 function wardrobeOf(text) {
   return splitClauses(text)
     .flatMap((c) => c.split(/[，,]/).map((x) => x.trim()))
@@ -193,6 +219,9 @@ function composeCharacterPrompt(asset, opts) {
   );
   const descText = String((asset && asset.description) || '').trim();
   let identity = descText || identityTextOf(asset, base) || '';
+  // 人物描述直接来自小说原文时（有 description 会跳过 cleanCharacterText），
+  // 内衣/蕾丝等性化服饰必须改写，否则资产图和下游站位图都会跑成暴露画面。
+  identity = desexualizeWardrobe(identity);
   if (!descText) {
     // 仅在没有 description 时清洗+限长，避免截掉 description 里的服饰
     identity = cleanCharacterText(identity).text;
@@ -208,7 +237,7 @@ function composeCharacterPrompt(asset, opts) {
   }
   let wardrobe = descText ? '' : (String((asset && (asset.wardrobe || asset.wardrobe_text)) || '').trim()
       || wardrobeOf(String((asset && asset.image_prompt) || '')));
-  wardrobe = cleanCharacterText(wardrobe).text;
+  wardrobe = desexualizeWardrobe(cleanCharacterText(wardrobe).text);
   if (wardrobe.length > 80) wardrobe = wardrobe.slice(0, 80).replace(/[，,][^，,]*$/, '');
   const cleaned = cleanCharacterText(raw);
   const core = [identity || genderAge, wardrobe].filter(Boolean).join('，').replace(/[，,]{2,}/g, '，');
@@ -275,6 +304,7 @@ function composeVariantPrompt(base, variant, opts) {
 
 module.exports = {
   stripStyleText, cleanCharacterText, parseIdentity, identityTextOf, wardrobeOf,
+  desexualizeWardrobe,
   isContaminated, composeCharacterPrompt, composeVariantPrompt, invalidateStyleTexts,
   DEFAULT_CHAR_TEMPLATE, DEFAULT_SCENE_TEMPLATE, DEFAULT_PROP_TEMPLATE, NEUTRAL_POSE,
 };

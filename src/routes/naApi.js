@@ -2642,6 +2642,23 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const refProps = [...new Set(namesOf(b.props).map((n) => (pick('道具', n) || {}).name || n))];
         const sceneAsset = pick('场景', sceneName);
         const plan = b.station_plan && typeof b.station_plan === 'object' ? b.station_plan : {};
+        // 分镜的 station_plan 常把「门外/画外」的角色也写进人物走位（A3林清浅在房门外），
+        // 而这些角色不在本块 characters 里、也没有参考图。原样进生图提示词，模型会凭空
+        // 多画一个人并穿错衣服（站位图与分镜对不上）。这里按出场名单剔除这类走位分句。
+        const castKeys = new Set(refChars.map(normName));
+        const otherCharNames = projectAssets
+          .filter((a) => a && a.type === '人物' && a.name && !castKeys.has(normName(a.name)))
+          .map((a) => String(a.name).trim());
+        const stripOffCast = (text) => {
+          const src = String(text || '');
+          if (!src || !otherCharNames.length) return src;
+          return src.split(/[；;]/).map((seg) => {
+            const hitOther = otherCharNames.some((n) => seg.includes(n));
+            const hitCast = refChars.some((n) => seg.includes(n));
+            return hitOther && !hitCast ? '' : seg.trim();
+          }).filter(Boolean).join('；');
+        };
+        const blockingText = stripOffCast(String(plan.blocking || '').trim());
         const first = shots[0] || {};
         // 旧分镜没有 station_plan 时，用首镜的机位/景别补一份，站位图至少不会丢机位信息。
         const camFallback = [first.camera_angle, first.camera_movement, first.shot_type].filter(Boolean).join('，');
@@ -2649,7 +2666,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           String(plan.camera_position || '').trim() ? `机位：${String(plan.camera_position).trim()}`
             : (camFallback ? `机位：${camFallback}` : ''),
           String(plan.axis || '').trim() ? `轴线：${String(plan.axis).trim()}` : '',
-          String(plan.blocking || '').trim() ? `人物走位：${String(plan.blocking).trim()}`
+          blockingText ? `人物走位：${blockingText}`
             : (refChars.length ? `人物走位：出场人物 ${refChars.join('、')}，位置与朝向按分镜画面执行` : ''),
         ].filter(Boolean);
         const stationPlan = planLines.join('\n');
@@ -4166,7 +4183,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
 
   function stationPromptWithTemplate(prompt, override) {
     const base = String(prompt || '').trim();
-    const SINGLE_FRAME = '输出单张连续电影画面；参考场景图若为四宫格/九宫格/多视角拼图，只提取环境与光线，严禁复刻分格、并列多画面或拼贴布局。';
+    const SINGLE_FRAME = '输出单张连续电影画面；参考图只取单个主体：场景参考图若为四宫格/九宫格/多视角拼图，只取左上格（主视图）的环境与光线；角色参考图若为三视图拼图，只取正视图那一格；道具参考图只取正面图一格。严禁复刻分格、并列多画面或拼贴布局。';
     if (override) return base + '\n' + SINGLE_FRAME;
     // 后台可在提示词模板板块修改 code=station_generation_logic（生成逻辑框架），
     // 与 asset_image_station（画质/风格约束）叠加：逻辑框架在前，风格约束在后。
@@ -4227,7 +4244,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const STATION_IDENTITY_SLOTS = ['gender_age', 'body', 'hair', 'face', 'features', 'skin', 'wardrobe', 'signature'];
   const STATION_GROUP_RE = /(群|众|人群|众人|群像|百姓|村民|士兵|兵卒|侍卫|宾客|随从|仆从|人马|军队|弟子|长老)/;
   function stationIdentityFeature(asset) {
-    const desc = String((asset && asset.description) || '');
+    // 小说原文里的内衣/蕾丝等性化服饰在这里一并改写，避免站位图被上游审核拒绝。
+    const desc = assetPrompt.desexualizeWardrobe(String((asset && asset.description) || ''));
     let parsed = {};
     try { parsed = assetPrompt.parseIdentity(desc) || {}; } catch (_) { parsed = {}; }
     // 描述里没有结构化身份时，退回资产上的 identity 字段（导入 / 老资产）
@@ -4503,7 +4521,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       ratio: styledOut.meta && styledOut.meta.ratio,
       model: finalModel || '', provider: '', size: b.size || '1024x1024',
       prompt: styledOut.prompt, negative_prompt: styledOut.negative_prompt,
-      ref_count: refUrls.length, ref_ids: refUrls, cleaned: cleanupInfo.cleaned, removed: cleanupInfo.removed,
+      ref_count: refUrls.length,
+      // 参考图解析后是几 MB 的 data URL，直接落库会让审计表单行 7~13MB、把库撑到数 GB；
+      // 审计只记可读的来源（路径），内联图片统一记成占位符。
+      ref_ids: refUrls.map((u) => (/^data:/i.test(String(u)) ? '[inline-image]' : String(u))), cleaned: cleanupInfo.cleaned, removed: cleanupInfo.removed,
       config_version: `skill_asset=${remoteConfig.getPrompt('asset_extract_system', '') ? 'db' : 'default'}`,
     });
     S.updateJob(job.id, {
