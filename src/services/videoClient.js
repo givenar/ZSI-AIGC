@@ -3436,11 +3436,12 @@ async function callPipiVideoApi(config, log, opts) {
   const resolveMedia = async (raw, tag) => {
     const u = String(raw || '').trim();
     if (!u) return '';
-    const abs = /^https?:\/\//i.test(u)
-      ? u
-      : ((files_base_url && !/localhost|127\.0\.0\.1/i.test(files_base_url))
-        ? String(files_base_url).replace(/\/$/, '') + (u.startsWith('/') ? u : '/' + u)
-        : u);
+    const abs = publicUrlFromLocalRef(u, files_base_url) ||
+      (/^https?:\/\//i.test(u)
+        ? u
+        : ((files_base_url && !/localhost|127\.0\.0\.1/i.test(files_base_url))
+          ? String(files_base_url).replace(/\/$/, '') + (u.startsWith('/') ? u : '/' + u)
+          : u));
     try {
       return (await resolveVolcClassicImage(abs, files_base_url, storage_local_path, log, video_gen_id, tag)) || abs;
     } catch (_) {
@@ -3579,11 +3580,12 @@ async function callOpenAiVideoApi(config, log, opts) {
   const resolveMedia = async (raw, tag) => {
     const u = String(raw || '').trim();
     if (!u) return '';
-    const abs = /^https?:\/\//i.test(u)
-      ? u
-      : ((files_base_url && !/localhost|127\.0\.0\.1/i.test(files_base_url))
-        ? String(files_base_url).replace(/\/$/, '') + (u.startsWith('/') ? u : '/' + u)
-        : u);
+    const abs = publicUrlFromLocalRef(u, files_base_url) ||
+      (/^https?:\/\//i.test(u)
+        ? u
+        : ((files_base_url && !/localhost|127\.0\.0\.1/i.test(files_base_url))
+          ? String(files_base_url).replace(/\/$/, "") + (u.startsWith("/") ? u : "/" + u)
+          : u));
     try {
       return (await resolveVolcClassicImage(abs, files_base_url, storage_local_path, log, video_gen_id, tag)) || abs;
     } catch (_) {
