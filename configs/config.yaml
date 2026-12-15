@@ -18,8 +18,8 @@ database:
   max_open: 100
 storage:
   type: local
-  local_path: ./data/storage
-  base_url: /static
+  local_path: /opt/northaigc/data/storage
+  base_url: https://northaigc.cn/static
 # 异步视频任务轮询总超时（分钟）；省略或 ≤0 时默认 30
 video:
   generation_timeout_minutes: 30
