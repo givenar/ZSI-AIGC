@@ -4291,7 +4291,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       lines.push(`场景以${at}场景设定图${sceneName ? `（${sceneName}）` : ''}为准：建筑结构、陈设位置、材质与光线方向照抄，不得新增画面段之外的建筑、门窗与家具。`);
     }
     for (const e of chars) {
-      lines.push(`${e.name}的外形、发型与服装以文件${e.index}的角色设定图校正，不得与其他角色互换。该设定图的多视角都属于同一角色，不能复制成多人，也不能贴进背景当路人。`);
+      const rawDesc = String((e.asset && e.asset.description) || '');
+      const wardrobeRewritten = !!rawDesc && assetPrompt.desexualizeWardrobe(rawDesc) !== rawDesc;
+      // 描述里原本是内衣/蕾丝的角色：参考图仍是暴露造型，必须明确「服装以文字为准」，
+      // 否则模型照抄参考图就会被上游内容审核 400 拒掉。
+      lines.push(wardrobeRewritten
+        ? `${e.name}的外形、发型与体型以文件${e.index}的角色设定图校正，服装以本段文字身份特征里的日常家居服为准；参考图中的内衣/蕾丝/裸露造型一律替换为完整衣着。该设定图的多视角都属于同一角色，不能复制成多人，也不能贴进背景当路人。`
+        : `${e.name}的外形、发型与服装以文件${e.index}的角色设定图校正，不得与其他角色互换。该设定图的多视角都属于同一角色，不能复制成多人，也不能贴进背景当路人。`);
+      if (wardrobeRewritten) {
+        lines.push(`${e.name}在本张画面中必须着装完整：上装、下装、外套齐全，禁止内衣、内裤、蕾丝罩杯外露，禁止露脐与裸露肩背。`);
+      }
       const feature = stationIdentityFeature(e.asset);
       if (feature && feature.length >= 8) lines.push(`${e.name}身份特征：${feature}。`);
       // 描述里只有「女性，中年」这类残句时不写，改成交给设定图，避免模型自由发挥脸和衣服。
@@ -4488,6 +4497,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       styledOut.negative_prompt = [styledOut.negative_prompt, eraInfo.negative].filter(Boolean).join(', ');
     }
     const finalModel = pickModel(b, 'image');
+    // 站位图常引用人物资产图，而上游对内衣/裸露极敏感（站位7 曾被 400 拒）。
+    // 文字侧已把内衣改写为家居服，这里再补负向词，避免模型照抄参考图里的暴露造型。
+    const stationSafeNegative = assetType === '人物站位'
+      ? 'underwear, lingerie, bra, panties, revealing clothes, cleavage, nudity, nude, sexual pose' : '';
     // 人物变体：把原版定妆图作为「编辑底图」，走 /images/edits 只改服饰，避免脸被重画。
     let editBase = '';
     if (assetType === '人物' && String((dbAsset && dbAsset.variant_type) || b.variant_type || '').trim() === 'derivative') {
@@ -4500,7 +4513,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       prompt: styledOut.prompt,
       model: finalModel,
       size: b.size || '1024x1024',
-      user_negative_prompt: [styledOut.negative_prompt, b.negative_prompt || b.user_negative_prompt ||
+      user_negative_prompt: [styledOut.negative_prompt, stationSafeNegative, b.negative_prompt || b.user_negative_prompt ||
         remoteConfig.getPrompt('image_negative_prompt', remoteConfig.getLogic('image.negative_prompt', ''))]
         .filter(Boolean).join(', ') || undefined,
       reference_image_urls: refUrls,
