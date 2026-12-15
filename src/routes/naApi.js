@@ -7296,9 +7296,30 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     }
     const job = S.createJob({ project_id: projectId, kind: 'video', status: 'pending', request: b });
     try {
-      const startFrame = absoluteMediaUrl(req, b.start_frame_file_id || b.start_frame || b.first_frame_url || b.image_url);
-      const endFrame = absoluteMediaUrl(req, b.end_frame_file_id || b.end_frame || b.last_frame_url);
-      const referenceImages = mediaList(req, b.reference_images || b.reference_image_urls);
+      // 画布提交的参考图常是 asset://<画布资产 id>，该 id 不一定存在于资产库（节点/变体 id）；
+      // 前端同时在 mention_bindings 里带了图床公网地址，这里优先用它补齐，
+      // 避免整单被判「参考素材解析失败」而一直卡在提交阶段。
+      const mentionUrls = new Map();
+      for (const m of (Array.isArray(b.mention_bindings) ? b.mention_bindings : [])) {
+        const u = String((m && (m.url || m.provider_file_id)) || '').trim();
+        if (!u) continue;
+        for (const key of [m && m.asset_id, m && m.reference_id]) {
+          if (key) mentionUrls.set(String(key), u);
+        }
+      }
+      const resolveMediaRef = (raw) => {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        if (s.startsWith('asset://')) {
+          const hit = mentionUrls.get(s.slice('asset://'.length).trim());
+          if (hit) return /^(https?:|data:)/i.test(hit) ? hit : absoluteMediaUrl(req, hit);
+        }
+        return absoluteMediaUrl(req, s);
+      };
+      const startFrame = resolveMediaRef(b.start_frame_file_id || b.start_frame || b.first_frame_url || b.image_url);
+      const endFrame = resolveMediaRef(b.end_frame_file_id || b.end_frame || b.last_frame_url);
+      const referenceImages = (Array.isArray(b.reference_images || b.reference_image_urls)
+        ? (b.reference_images || b.reference_image_urls) : []).map(resolveMediaRef).filter(Boolean);
       const referenceVideos = mediaList(req, b.ref_videos || b.reference_video_urls);
       const referenceAudios = mediaList(req, b.audio_urls || b.reference_audio_urls);
       // 请求里带了参考图但一张都没解析出来，说明引用的资产图不可用。
