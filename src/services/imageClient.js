@@ -1425,6 +1425,21 @@ async function getProxyCacheValidated(db, cacheKey, log, tag) {
   return null;
 }
 
+/**
+ * 反查：图床 URL → 缓存 key（本地素材就是 /static/ 之后的相对路径）。
+ * 第三方图床会定期清图（实测几小时后即 404），靠它把失效链换回自有公网地址。
+ */
+function getProxyCacheKeyByUrl(db, proxyUrl) {
+  try {
+    const row = db
+      .prepare('SELECT cache_key FROM image_proxy_cache WHERE proxy_url = ? LIMIT 1')
+      .get(String(proxyUrl || '').trim());
+    return row ? String(row.cache_key || '') : '';
+  } catch (_) {
+    return '';
+  }
+}
+
 /** 写入 image_proxy_cache 缓存记录 */
 function setProxyCache(db, cacheKey, proxyUrl) {
   try {
@@ -2503,6 +2518,7 @@ module.exports = {
   supportsDashScopeWanInterleaveStream,
   /** 图床 URL 缓存（image_proxy_cache），供 SD2 认证等复用 */
   getProxyCache,
+  getProxyCacheKeyByUrl,
   getProxyCacheValidated,
   deleteProxyCache,
   isProxyUrlAlive,

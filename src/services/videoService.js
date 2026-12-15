@@ -9,6 +9,48 @@ function resolveRemoteVideoUrl(videoUrl, fallbackError) {
   return { ok: false, error: (fallbackError || '超时或失败').slice(0, 500) };
 }
 
+/** 第三方图床（会定期清理旧图，几小时后即 404） */
+function isThirdPartyProxyUrl(u) {
+  try {
+    return new URL(String(u || '')).hostname.toLowerCase() === 'imageproxy.zhongzhuan.chat';
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * 把第三方图床链换回自有公网静态地址（storage.base_url + 相对路径）。
+ * 画布预上传缓存的图床地址会过期，直接提交会让上游报
+ * 「Could not download a reference url (it must return HTTP 200 without login)」。
+ */
+function healProxyUrl(db, log, url, ctx) {
+  const u = String(url || '').trim();
+  if (!u || !isThirdPartyProxyUrl(u)) return u;
+  try {
+    const imageClient = require('./imageClient');
+    const key = imageClient.getProxyCacheKeyByUrl(db, u);
+    if (!key || /^(url:|sha256:|https?:)/i.test(key)) return u;
+    const cfg = require('../config').loadConfig();
+    const base = String(cfg?.storage?.base_url || '').replace(/\/$/, '');
+    if (!base) return u;
+    const rel = key.replace(/^\/+/, '');
+    const localPath = String(cfg?.storage?.local_path || '');
+    if (localPath && require('path').isAbsolute(localPath)) {
+      const full = require('path').join(localPath, rel);
+      if (!require('fs').existsSync(full)) {
+        log?.warn?.('[参考图] 图床链已失效且本地文件不存在', { ...ctx, url: u.slice(0, 80), rel });
+        return u;
+      }
+    }
+    const pub = base + '/' + rel;
+    log?.info?.('[参考图] 失效图床链换回自有公网地址', { ...ctx, from: u.slice(0, 70), to: pub.slice(0, 90) });
+    return pub;
+  } catch (e) {
+    log?.warn?.('[参考图] 图床链修复异常', { ...ctx, url: u.slice(0, 80), error: e.message });
+    return u;
+  }
+}
+
 /** 将 video_generations 标为失败；若无 error_msg 列则只更新 status/updated_at */
 function setVideoGenFailed(db, videoGenId, errorMsg, now) {
   try {
@@ -676,6 +718,14 @@ async function processVideoGeneration(db, log, videoGenId) {
         `正在上传 ${reference_urls.length} 张参考图到图床…`
       );
     }
+    // 画布预上传的第三方图床地址会过期（几小时后 404），提交前统一换回自有公网地址
+    const healCtx = { video_gen_id: videoGenId };
+    if (Array.isArray(reference_urls) && reference_urls.length) {
+      reference_urls = reference_urls.map((u) => healProxyUrl(db, log, u, healCtx));
+    }
+    const healedImageUrl = healProxyUrl(db, log, row.image_url, healCtx);
+    const healedFirstFrame = healProxyUrl(db, log, row.first_frame_url, healCtx);
+    const healedLastFrame = healProxyUrl(db, log, row.last_frame_url, healCtx);
     const callOpts = {
       prompt: row.prompt,
       model: row.model,
@@ -689,9 +739,9 @@ async function processVideoGeneration(db, log, videoGenId) {
       drama_id: row.drama_id,
       storyboard_id: row.storyboard_id || undefined,
       // H3 多模态可同时带首尾帧 + 参考图/视频/音频，不再用参考素材挤掉首帧
-      image_url: (!isH3 && hasOmniRefs && !dashscopeFrames) ? undefined : row.image_url,
-      first_frame_url: (!isH3 && hasOmniRefs && !dashscopeFrames) ? undefined : row.first_frame_url,
-      last_frame_url: (!isH3 && hasOmniRefs && !dashscopeFrames) ? undefined : row.last_frame_url,
+      image_url: (!isH3 && hasOmniRefs && !dashscopeFrames) ? undefined : healedImageUrl,
+      first_frame_url: (!isH3 && hasOmniRefs && !dashscopeFrames) ? undefined : healedFirstFrame,
+      last_frame_url: (!isH3 && hasOmniRefs && !dashscopeFrames) ? undefined : healedLastFrame,
       reference_urls,
       reference_video_urls,
       reference_audio_urls,

@@ -398,20 +398,54 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     }
     return null;
   }
+  // 自有公网静态地址（storage.base_url + /static 之后的相对路径），永久有效
+  const publicStaticUrlForRel = (rel) => {
+    try {
+      const base = String(require('../config').loadConfig()?.storage?.base_url || '').replace(/\/$/, '');
+      const key = String(rel || '').replace(/^\/+/, '');
+      if (!base || !key || /^(url:|sha256:|https?:)/i.test(key)) return '';
+      return base + '/' + key;
+    } catch (_) {
+      return '';
+    }
+  };
   router.post('/media/cloudify', asyncRoute(async (req, res) => {
     const rawItems = Array.isArray(req.body?.items) ? req.body.items.slice(0, 50) : [];
     const results = await Promise.all(rawItems.map(async (item, pos) => {
       const resultIndex = Number.isFinite(Number(item?.index)) ? Number(item.index) : pos;
       const raw = String(item?.url || (item?.assetId ? 'asset://' + item.assetId : '') || '').trim();
       if (!raw) return { index: resultIndex, url: '', error: '缺少素材地址' };
-      if (isCloudProxyUrl(raw)) return { index: resultIndex, url: raw, cached: true, skipped: true };
+      if (isCloudProxyUrl(raw)) {
+        // 第三方图床会定期清图：能反查到本地素材就换回自有公网地址
+        try {
+          const key = imageClient.getProxyCacheKeyByUrl(db, raw);
+          const pub = key ? publicStaticUrlForRel(key) : '';
+          const rel = String(key || '').replace(/^\/+/, '');
+          const root = imageStoragePaths().storageLocalPath;
+          if (pub && rel && root && fs.existsSync(path.join(root, rel))) {
+            return { index: resultIndex, url: pub, cached: false, healed: true };
+          }
+        } catch (_) {}
+        return { index: resultIndex, url: raw, cached: true, skipped: true };
+      }
       try {
         const resolved = absoluteMediaUrl(req, raw);
         const cacheKey = cloudCacheKey(raw, resolved);
+        // 本地素材一律返回自有公网地址，不再依赖第三方图床
+        const cachePub = publicStaticUrlForRel(cacheKey);
+        if (cachePub) {
+          imageClient.setProxyCache(db, cacheKey, cachePub);
+          return { index: resultIndex, url: cachePub, cached: true, self_hosted: true };
+        }
         const cached = imageClient.getProxyCache(db, cacheKey);
         if (cached) return { index: resultIndex, url: cached, cached: true };
         const source = await resolveCloudifySource(req, raw);
         if (!source?.buffer?.length) throw new Error('素材文件不可读取');
+        const selfPub = source.key ? publicStaticUrlForRel(source.key) : '';
+        if (selfPub) {
+          imageClient.setProxyCache(db, source.key, selfPub);
+          return { index: resultIndex, url: selfPub, cached: false, self_hosted: true };
+        }
         const proxyUrl = await uploadToImageProxy(source.buffer, source.mime, log,
           'canvas_preupload_' + Date.now() + '_' + resultIndex);
         if (!proxyUrl) throw new Error('图床上传失败');
