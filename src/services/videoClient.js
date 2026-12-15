@@ -1,6 +1,7 @@
 // ? Go pkg/video + VideoGenerationService ????????? API??????(????)
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { ipv4Request, formatNetError } = require('../utils/ipv4Http');
 const aiConfigService = require('./aiConfigService');
 const { flattenModelIds, pickModelId, ARK_RETIRED_VIDEO_MODELS } = require('./modelId');
@@ -37,6 +38,7 @@ function inferVideoProtocol(provider) {
   if (p === 'agnes') return 'agnes';
   if (p === 'minimax_h3') return 'minimax_h3';
   if (p === 'fanke' || p === 'feituokuajing') return 'fanke';
+  if (p === 'pipi' || p === 'pipiopc') return 'pipi';
   return 'openai';
 }
 
@@ -1230,7 +1232,21 @@ function buildQueryUrl(config, taskId, extras = {}) {
   if (proto === 'agnes') return buildAgnesPollUrl(config, taskId, extras.model);
   if (proto === 'minimax_h3') return buildMinimaxH3PollUrl(config, taskId);
   if (proto === 'fanke') return buildFankePollUrl(config, taskId);
+  if (proto === 'openai_video') {
+    const qEp = String(config.query_endpoint || '/v1/videos/{taskId}');
+    return openAiVideoBase(config) + (qEp.startsWith('/') ? qEp : '/' + qEp)
+      .replace(/\{taskId\}/gi, encodeURIComponent(taskId))
+      .replace(/\{task_id\}/gi, encodeURIComponent(taskId))
+      .replace(/\{id\}/gi, encodeURIComponent(taskId));
+  }
   const base = (config.base_url || '').replace(/\/$/, '');
+  // pipi 网关：创建 /videos，查询 /videos/{id}（base_url 已含 /api/v1）
+  if (proto === 'pipi') {
+    let qEp = String(config.query_endpoint || '/videos/{taskId}');
+    qEp = qEp.replace(/\{taskId\}/gi, encodeURIComponent(taskId)).replace(/\{task_id\}/gi, encodeURIComponent(taskId)).replace(/\{id\}/gi, encodeURIComponent(taskId));
+    if (!qEp.startsWith('/')) qEp = '/' + qEp;
+    return base + qEp;
+  }
   let defaultEp;
   if (isSora) defaultEp = '/v1/videos/{taskId}';
   else if (proto === 'xai') defaultEp = '/v1/videos/{taskId}';
@@ -1356,6 +1372,7 @@ function videoUrlFromRecord(rec) {
   return (
     coerceHttpVideoUrl(rec.video_url) ||
     coerceHttpVideoUrl(rec.result_url) ||
+    coerceHttpVideoUrl(rec.content_url) ||
     coerceHttpVideoUrl(rec.url) ||
     coerceHttpVideoUrl(rec.output_url) ||
     // Agnes Video V2.0 完成态有时将 MP4 直链放在 remixed_from_video_id
@@ -3331,6 +3348,347 @@ async function callSoraVideoApi(config, log, opts) {
   return { error: 'Sora ??? task_id ? video_url???: ' + JSON.stringify(data).slice(0, 300) };
 }
 
+// ============ OpenAI Video 通用协议（new-api 中转站 /v1/videos，如笑笑中转） ============
+// 文档：POST {base}/v1/videos {model,prompt,seconds,resolution,aspect_ratio,images,first_frame,last_frame,
+//       reference_videos,reference_audios} → {id,status}；GET {base}/v1/videos/{id} 轮询；
+//       GET {base}/v1/videos/{id}/content 带鉴权下载。
+function openAiVideoBase(config) {
+  return String(config?.base_url || '').replace(/\/+$/, '').replace(/\/v1$/i, '');
+}
+
+function openAiVideoSpec(config, model) {
+  let s = {};
+  try {
+    s = typeof config?.settings === 'string' ? JSON.parse(config.settings || '{}') : (config.settings || {});
+  } catch (_) { s = {}; }
+  const name = String(model || '').trim();
+  const list = Array.isArray(s.models) ? s.models : [];
+  const hit = list.find((m) => String(m.id || m.name || '').trim() === name);
+  return hit || s || {};
+}
+
+function openAiVideoResolutionValue(value) {
+  const raw = String(value || '').toUpperCase().replace(/\s/g, '');
+  if (raw === '2K') return 1440;
+  if (raw === '4K' || raw === '2160P') return 2160;
+  const m = raw.match(/(\d{3,4})/);
+  return m ? Number(m[1]) : 0;
+}
+
+/** 把画布的分辨率档位映射到该模型声明的档位（就近向上取，超上限取最高档） */
+function normalizeOpenAiVideoResolution(value, spec) {
+  const declared = (Array.isArray(spec?.resolutions) ? spec.resolutions : []).map((v) => String(v).toUpperCase());
+  const raw = String(value || '').toUpperCase().replace(/\s/g, '');
+  if (!declared.length) return raw || '720P';
+  if (declared.includes(raw)) return raw;
+  const want = openAiVideoResolutionValue(raw);
+  if (!want) return declared[0];
+  const exact = declared.find((v) => openAiVideoResolutionValue(v) === want);
+  if (exact) return exact;
+  const sorted = [...declared].sort((a, b) => openAiVideoResolutionValue(a) - openAiVideoResolutionValue(b));
+  return sorted.find((v) => openAiVideoResolutionValue(v) >= want) || sorted[sorted.length - 1];
+}
+
+function normalizeOpenAiVideoRatio(value, spec) {
+  const declared = Array.isArray(spec?.ratios) ? spec.ratios.map(String) : [];
+  const raw = String(value || '').trim();
+  if (!declared.length) return raw || '16:9';
+  if (declared.includes(raw)) return raw;
+  return declared[0];
+}
+
+/**
+ * pipi 网关（open.pipiopc.com/api/v1）原生 V1 视频接口。
+ * 创建：POST {base}/videos，必须带 Idempotency-Key（8~128 位可见 ASCII）；
+ * body 只允许 model / prompt / seconds / ratio / resolution / files；
+ * files 每项只允许 name、url、data 三个字段（不支持 role）。
+ * 查询：GET {base}/videos/{id}，完成态给 content_url（签名直链）。
+ * @returns {Promise<{ task_id?: string, status?: string, video_url?: string, error?: string }>}
+ */
+async function callPipiVideoApi(config, log, opts) {
+  const {
+    prompt, model, duration, aspect_ratio, resolution,
+    image_url, first_frame_url, last_frame_url, reference_urls,
+    reference_video_urls, reference_audio_urls,
+    files_base_url, storage_local_path, video_gen_id,
+  } = opts || {};
+
+  const base = String(config.base_url || 'https://open.pipiopc.com/api/v1').replace(/\/$/, '');
+  let ep = String(config.endpoint || '/videos').trim() || '/videos';
+  if (!ep.startsWith('/')) ep = '/' + ep;
+  const url = base + ep;
+
+  const finalModel = String(model || config.default_model || '').trim();
+  if (!finalModel) return { error: '未配置视频模型名称' };
+
+  const ratioList = ['auto', '1:1', '3:4', '4:3', '9:16', '16:9', '21:9'];
+  const rawRatio = String(aspect_ratio || '').trim();
+  const ratio = ratioList.includes(rawRatio) ? rawRatio : '9:16';
+  // 原生接口秒数下限 4、上限 30（越界会被拒）
+  const secs = Math.min(30, Math.max(4, Math.round(Number(duration) || 5)));
+  const resRaw = String(resolution || '').trim().toLowerCase();
+  const resMap = { '480p': '480p', '720p': '720p', '768p': '768p', '1080p': '1080p', '2k': '2k' };
+  // manju 系模型只接受 720p（1080p 版才收 1080p），其它模型按请求值透传
+  let finalRes = resMap[resRaw] || '';
+  if (/1080p/.test(finalModel)) finalRes = '1080p';
+  else if (/seedance|manju|happywan/i.test(finalModel)) finalRes = '720p';
+
+  const resolveMedia = async (raw, tag) => {
+    const u = String(raw || '').trim();
+    if (!u) return '';
+    const abs = /^https?:\/\//i.test(u)
+      ? u
+      : ((files_base_url && !/localhost|127\.0\.0\.1/i.test(files_base_url))
+        ? String(files_base_url).replace(/\/$/, '') + (u.startsWith('/') ? u : '/' + u)
+        : u);
+    try {
+      return (await resolveVolcClassicImage(abs, files_base_url, storage_local_path, log, video_gen_id, tag)) || abs;
+    } catch (_) {
+      return abs;
+    }
+  };
+
+  const files = [];
+  const pushFile = (u, name) => {
+    if (u) files.push({ name: String(name || 'ref'), url: u });
+  };
+  pushFile(await resolveMedia(first_frame_url || image_url, 'first_frame.jpg'), 'first_frame.jpg');
+  pushFile(await resolveMedia(last_frame_url, 'last_frame.jpg'), 'last_frame.jpg');
+  const refImages = (Array.isArray(reference_urls) ? reference_urls : []).slice(0, 9);
+  for (let i = 0; i < refImages.length; i++) {
+    pushFile(await resolveMedia(refImages[i], `reference_${i + 1}.jpg`), `reference_${i + 1}.jpg`);
+  }
+  const refVideos = (Array.isArray(reference_video_urls) ? reference_video_urls : []).slice(0, 4);
+  for (let i = 0; i < refVideos.length; i++) {
+    pushFile(await resolveMedia(refVideos[i], `reference_${i + 1}.mp4`), `reference_${i + 1}.mp4`);
+  }
+  const refAudios = (Array.isArray(reference_audio_urls) ? reference_audio_urls : []).slice(0, 4);
+  for (let i = 0; i < refAudios.length; i++) {
+    pushFile(await resolveMedia(refAudios[i], `reference_${i + 1}.mp3`), `reference_${i + 1}.mp3`);
+  }
+
+  const body = {
+    model: finalModel,
+    prompt: String(prompt || '').trim() || 'cinematic scene',
+    seconds: secs,
+    ratio,
+  };
+  if (finalRes) body.resolution = finalRes;
+  if (files.length) body.files = files;
+
+  // 幂等键：同一 video_gen 重试时复用，避免重复扣费
+  const idemKey = (`vg_${video_gen_id || 'x'}_${crypto.randomBytes(6).toString('hex')}`).slice(0, 120);
+  log.info('[Pipi] 提交', {
+    url,
+    video_gen_id,
+    model: finalModel,
+    resolution: finalRes || '(model default)',
+    ratio,
+    seconds: secs,
+    files: files.length,
+    idem_key: idemKey,
+  });
+
+  let res;
+  let rawText = '';
+  // 平台侧 502/429/503/504 多为瞬时限流：用同一个 Idempotency-Key 退避重试，最多 3 次，
+  // 既能把偶发限流转成成功，也不会因重试重复建任务或重复扣费。
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + (config.api_key || ''),
+          'Idempotency-Key': idemKey,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(180000),
+      });
+    } catch (e) {
+      const msg = formatNetError(e);
+      log.error('[Pipi] 请求失败', { video_gen_id, message: msg, attempt });
+      if (e?.name === 'TimeoutError') return { error: 'pipi 视频接口提交超时（180 秒未返回任务 ID），请稍后重新生成' };
+      if (attempt < 3) { await new Promise((r) => setTimeout(r, 2000 * attempt)); continue; }
+      return { error: 'pipi 视频接口连接失败: ' + msg };
+    }
+    rawText = await res.text();
+    log.info('[Pipi] raw response', { video_gen_id, status: res.status, attempt, raw: rawText.slice(0, 1000) });
+    if (res.ok) break;
+    if ([429, 502, 503, 504].includes(res.status) && attempt < 3) {
+      const wait = 3000 * attempt;
+      log.warn('[Pipi] 平台限流/暂时不可用，退避重试', { video_gen_id, status: res.status, attempt, wait_ms: wait });
+      await new Promise((r) => setTimeout(r, wait));
+      continue;
+    }
+    break;
+  }
+  if (!res || !res.ok) {
+    let errMsg = 'pipi 视频提交失败: ' + (res ? res.status : 'network');
+    try {
+      const errJson = JSON.parse(rawText);
+      const msg = errJson.error?.message || errJson.message || errJson.error;
+      if (msg) errMsg += ' - ' + (typeof msg === 'string' ? msg : JSON.stringify(msg).slice(0, 200));
+    } catch (_) {
+      if (rawText) errMsg += ' - ' + rawText.slice(0, 200);
+    }
+    return { error: errMsg };
+  }
+  let data;
+  try { data = JSON.parse(rawText); } catch (e) {
+    return { error: 'pipi 响应非 JSON: ' + e.message + ' | raw: ' + rawText.slice(0, 200) };
+  }
+  const directUrl = coerceHttpVideoUrl(data.content_url || data.video_url);
+  if (directUrl) return { video_url: directUrl };
+  const taskId = data.id || data.request_id || data.task_id || data.data?.id;
+  if (taskId) return { task_id: String(taskId), status: data.status || 'processing' };
+  return { error: 'pipi 接口未返回任务 ID: ' + JSON.stringify(data).slice(0, 300) };
+}
+
+async function callOpenAiVideoApi(config, log, opts) {
+  const {
+    prompt,
+    model,
+    duration,
+    aspect_ratio,
+    resolution,
+    image_url,
+    first_frame_url,
+    last_frame_url,
+    reference_urls,
+    reference_video_urls,
+    reference_audio_urls,
+    files_base_url,
+    storage_local_path,
+    video_gen_id,
+  } = opts || {};
+
+  const base = openAiVideoBase(config);
+  let ep = String(config.endpoint || '/v1/videos').trim() || '/v1/videos';
+  if (!ep.startsWith('/')) ep = '/' + ep;
+  const url = base + ep;
+
+  const finalModel = String(model || getModelFromConfig(config) || '').trim();
+  if (!finalModel) return { error: '未配置视频模型名称' };
+  const spec = openAiVideoSpec(config, finalModel);
+
+  const seconds = Math.max(1, Math.round(Number(duration) || Number(spec.default_duration) || 5));
+  const resolutionOut = normalizeOpenAiVideoResolution(resolution, spec).toLowerCase();
+  const ratio = normalizeOpenAiVideoRatio(aspect_ratio, spec);
+
+  const resolveMedia = async (raw, tag) => {
+    const u = String(raw || '').trim();
+    if (!u) return '';
+    const abs = /^https?:\/\//i.test(u)
+      ? u
+      : ((files_base_url && !/localhost|127\.0\.0\.1/i.test(files_base_url))
+        ? String(files_base_url).replace(/\/$/, '') + (u.startsWith('/') ? u : '/' + u)
+        : u);
+    try {
+      return (await resolveVolcClassicImage(abs, files_base_url, storage_local_path, log, video_gen_id, tag)) || abs;
+    } catch (_) {
+      return abs;
+    }
+  };
+
+  const frameFirst = await resolveMedia(first_frame_url || image_url, 'first_frame');
+  let frameLast = (await resolveMedia(last_frame_url, 'last_frame')) || '';
+  if (frameFirst && frameLast && frameFirst === frameLast) frameLast = '';
+
+  const body = {
+    model: finalModel,
+    prompt: String(prompt || '').trim() || 'cinematic scene',
+    seconds,
+    resolution: resolutionOut,
+    aspect_ratio: ratio,
+  };
+
+  if (frameFirst || frameLast) {
+    // 首尾帧模式：上游不支持与参考素材混用
+    if (frameFirst) body.first_frame = frameFirst;
+    if (frameLast) body.last_frame = frameLast;
+  } else {
+    const images = [];
+    for (let i = 0; i < (Array.isArray(reference_urls) ? reference_urls.length : 0) && images.length < 30; i++) {
+      const u = await resolveMedia(reference_urls[i], `reference_${i}`);
+      if (u) images.push(u);
+    }
+    if (images.length) body.images = images;
+    const videos = [];
+    for (const raw of (Array.isArray(reference_video_urls) ? reference_video_urls : []).slice(0, 10)) {
+      const u = await resolveMedia(raw, 'reference_video');
+      if (u) videos.push(u);
+    }
+    if (videos.length) body.reference_videos = videos;
+    const audios = [];
+    for (const raw of (Array.isArray(reference_audio_urls) ? reference_audio_urls : []).slice(0, 10)) {
+      const u = await resolveMedia(raw, 'reference_audio');
+      if (u) audios.push(u);
+    }
+    if (audios.length) body.reference_audios = audios;
+  }
+
+  log.info('[OpenAiVideo] 提交', {
+    url,
+    video_gen_id,
+    model: body.model,
+    seconds: body.seconds,
+    resolution: body.resolution,
+    aspect_ratio: body.aspect_ratio,
+    images: body.images ? body.images.length : 0,
+    has_first_frame: !!body.first_frame,
+    has_last_frame: !!body.last_frame,
+    ref_videos: body.reference_videos ? body.reference_videos.length : 0,
+    ref_audios: body.reference_audios ? body.reference_audios.length : 0,
+  });
+
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (config.api_key || '') },
+      body: JSON.stringify(body),
+      // 提交阶段必须限时：上游长时间不返回任务 ID 时，任务会卡在无 task_id 状态
+      signal: AbortSignal.timeout(180000),
+    });
+  } catch (e) {
+    const msg = formatNetError(e);
+    log.error('[OpenAiVideo] 请求失败', { video_gen_id, message: msg });
+    if (e?.name === 'TimeoutError') {
+      return { error: '视频接口提交超时（180 秒未返回任务 ID），请稍后重新生成' };
+    }
+    return { error: '视频接口连接失败: ' + msg };
+  }
+  const raw = await res.text();
+  log.info('[OpenAiVideo] raw response', { video_gen_id, status: res.status, raw: raw.slice(0, 1000) });
+  if (!res.ok) {
+    let errMsg = '视频提交失败: ' + res.status;
+    try {
+      const errJson = JSON.parse(raw);
+      const msg = errJson.error?.message || errJson.message || errJson.error;
+      if (msg) errMsg += ' - ' + (typeof msg === 'string' ? msg : JSON.stringify(msg).slice(0, 200));
+    } catch (_) {
+      if (raw) errMsg += ' - ' + raw.slice(0, 200);
+    }
+    return { error: errMsg };
+  }
+  let data;
+  try { data = JSON.parse(raw); } catch (e) {
+    return { error: '视频响应非 JSON: ' + e.message + ' | raw: ' + raw.slice(0, 200) };
+  }
+  const directUrl = pickProxyVideoUrl(data);
+  if (directUrl) return { video_url: directUrl };
+  const taskId = data.id || data.task_id || data.data?.id || data.data?.task_id;
+  if (taskId) return { task_id: String(taskId), status: data.status || 'processing' };
+  return { error: '视频接口未返回任务 ID: ' + JSON.stringify(data).slice(0, 300) };
+}
+
+function openAiVideoContentUrl(config, taskId) {
+  const id = String(taskId || '').trim();
+  if (!id) return null;
+  return `${openAiVideoBase(config)}/v1/videos/${encodeURIComponent(id)}/content`;
+}
+
 function isJimengFreeApiSeedanceModel(model) {
   const m = String(model || '').toLowerCase();
   return m.includes('seedance');
@@ -4630,6 +4988,47 @@ async function callVideoApi(db, log, opts) {
     });
   }
 
+  // OpenAI Video 通用协议（new-api 中转站，如笑笑中转 /v1/videos）
+  if (protocol === 'openai_video') {
+    return callOpenAiVideoApi(config, log, {
+      prompt,
+      model,
+      duration: opts.duration,
+      aspect_ratio,
+      resolution: opts.resolution,
+      image_url: opts.image_url,
+      first_frame_url: opts.first_frame_url,
+      last_frame_url: opts.last_frame_url,
+      reference_urls: opts.reference_urls,
+      reference_video_urls: opts.reference_video_urls,
+      reference_audio_urls: opts.reference_audio_urls,
+      files_base_url: opts.files_base_url,
+      storage_local_path: opts.storage_local_path,
+      video_gen_id: opts.video_gen_id,
+    });
+  }
+
+  // pipi 网关（open.pipiopc.com /api/v1）：原生 V1 视频接口，
+  // POST /videos（content 数组 + Idempotency-Key）；GET /videos/{id} 轮询拿 content_url
+  if (protocol === 'pipi') {
+    return callPipiVideoApi(config, log, {
+      prompt,
+      model,
+      duration: opts.duration,
+      aspect_ratio,
+      resolution: opts.resolution,
+      image_url: opts.image_url,
+      first_frame_url: opts.first_frame_url,
+      last_frame_url: opts.last_frame_url,
+      reference_urls: opts.reference_urls,
+      reference_video_urls: opts.reference_video_urls,
+      reference_audio_urls: opts.reference_audio_urls,
+      files_base_url: opts.files_base_url,
+      storage_local_path: opts.storage_local_path,
+      video_gen_id: opts.video_gen_id,
+    });
+  }
+
   // Sora protocol (api_protocol = 'sora')
   if (protocol === 'sora') {
     return callSoraVideoApi(config, log, {
@@ -4851,7 +5250,9 @@ async function pollVideoTask(db, log, videoGenId, taskId, config, maxAttempts = 
   const isDashScope = protocol === 'dashscope';
   const isGemini = protocol === 'gemini';
   const isVidu = protocol === 'vidu';
-  const isSora = protocol === 'sora';
+  const isOpenAiVideo = protocol === 'openai_video';
+  const isSora = protocol === 'sora' || isOpenAiVideo;
+  const isPipi = protocol === 'pipi';
   const isAgnes = protocol === 'agnes';
   const isMinimaxH3 = protocol === 'minimax_h3';
   const isFanke = protocol === 'fanke';
@@ -5066,6 +5467,24 @@ async function pollVideoTask(db, log, videoGenId, taskId, config, maxAttempts = 
         continue;
       }
 
+      if (isPipi) {
+        const st = String(data.status || '').toLowerCase();
+        const u = coerceHttpVideoUrl(data.content_url || data.video_url || data.output?.video_url);
+        log.info('[Pipi poll] 状态', { video_gen_id: videoGenId, attempt, status: st, has_url: !!u });
+        if (st === 'failed' || st === 'error') {
+          const msg = data.error_message || data.error_code || '任务失败';
+          return { error: 'pipi 视频生成失败: ' + String(msg).slice(0, 400) };
+        }
+        if (u) {
+          log.info('[Pipi poll] 视频生成完成', { video_gen_id: videoGenId, video_url: u });
+          return { video_url: u };
+        }
+        if (st === 'completed' || st === 'succeeded' || st === 'done') {
+          return { error: 'pipi 任务完成但未返回视频地址: ' + JSON.stringify(data).slice(0, 300) };
+        }
+        continue;
+      }
+
       if (isSora) {
         const status = extractPollTaskStatus(data);
         log.info('[Sora poll] ????', { video_gen_id: videoGenId, attempt, status, progress: data.progress, id: data.id });
@@ -5103,6 +5522,14 @@ async function pollVideoTask(db, log, videoGenId, taskId, config, maxAttempts = 
                 video_gen_id: videoGenId,
                 video_url: contentUrl,
               });
+              return { video_url: contentUrl };
+            }
+          }
+          // 笑笑中转等 new-api 站点：完成态未给直链时，用带鉴权的 /content 地址
+          if (isOpenAiVideo) {
+            const contentUrl = openAiVideoContentUrl(config, data.id || pollTaskId);
+            if (contentUrl) {
+              log.info('[OpenAiVideo poll] 使用 content 地址', { video_gen_id: videoGenId, video_url: contentUrl });
               return { video_url: contentUrl };
             }
           }
