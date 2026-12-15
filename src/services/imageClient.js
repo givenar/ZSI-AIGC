@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const aiConfigService = require('./aiConfigService');
+const channelPool = require('./channelPool');
 const uploadService = require('./uploadService');
 const storageLayout = require('./storageLayout');
 const taskService = require('./taskService');
@@ -1712,9 +1713,19 @@ function readImageRefBuffer(value, storageLocalPath) {
  * 结果是纯文生图、脸必然和原版不一样（2026-12-12 实测确认）。
  */
 async function callOpenAICompatEdit(config, log, opts) {
-  const { prompt, model, size, image_gen_id, edit_input_image, storage_local_path } = opts;
-  const img = readImageRefBuffer(edit_input_image, storage_local_path);
-  if (!img) return { error: '变体缺少原版底图，无法走保脸编辑' };
+  const { prompt, model, size, image_gen_id, edit_input_image, storage_local_path, reference_image_urls } = opts;
+  // 支持多参考图：edit_input_image（人物变体底图）排第一，其余按前端选中的顺序追加，
+  // 与提示词里的「文件N是…」一一对应；中转站 /images/edits 支持重复 image 字段。
+  const sources = [];
+  const pushSource = (value) => {
+    const s = String(value || '').trim();
+    if (s && !sources.includes(s)) sources.push(s);
+  };
+  pushSource(edit_input_image);
+  (Array.isArray(reference_image_urls) ? reference_image_urls : []).forEach(pushSource);
+  if (!sources.length) return { error: '缺少参考图，无法提交参考图编辑' };
+  const images = sources.map((src) => readImageRefBuffer(src, storage_local_path)).filter(Boolean).slice(0, 9);
+  if (!images.length) return { error: '参考图读取失败，无法提交参考图编辑' };
   const base = (config.base_url || '').replace(/\/$/, '');
   let ep = String(config.endpoint || '/images/generations').replace(/images\/generations\/?$/i, 'images/edits');
   if (!/images\/edits/i.test(ep)) ep = '/images/edits';
@@ -1724,8 +1735,14 @@ async function callOpenAICompatEdit(config, log, opts) {
   fd.append('prompt', prompt || '');
   fd.append('size', normalizeGptImageSize(size || '1024x1024'));
   fd.append('n', '1');
-  fd.append('image', new Blob([img.buf], { type: img.mime }), 'base.png');
-  log.info('Image edit API request', { url: url.slice(0, 60), model, image_gen_id, bytes: img.buf.length });
+  images.forEach((img, index) => {
+    const ext = /jpe?g/i.test(String(img.mime || '')) ? 'jpg' : /webp/i.test(String(img.mime || '')) ? 'webp' : 'png';
+    fd.append('image', new Blob([img.buf], { type: img.mime }), `ref${index + 1}.${ext}`);
+  });
+  log.info('Image edit API request', {
+    url: url.slice(0, 60), model, image_gen_id,
+    count: images.length, bytes: images.reduce((n, i) => n + i.buf.length, 0),
+  });
   let raw;
   let httpStatus;
   try {
@@ -1807,6 +1824,8 @@ async function callImageApi(db, log, opts) {
   if (!config) {
     throw new Error('未配置图片模型，请在「AI 配置」中添加 image 类型且已启用的配置');
   }
+  // 通道池下发的临时密钥（同一模型的多把 key 并发分发）；未下发时沿用通道自身 key。
+  if (opts.__channel_key) config.api_key = opts.__channel_key;
   const model = getModelFromConfig(config, preferredModel);
   const provider = (config.provider || '').toLowerCase();
   // 把真正用上的模型回写到记录里，便于前端「我的生成」和排错时看清楚是哪条配置出的图
@@ -1820,11 +1839,13 @@ async function callImageApi(db, log, opts) {
   const protocol = (config.api_protocol || '').toLowerCase() || inferProtocol(provider, model);
 
   // 人物变体走原图编辑：底图=原版定妆图，只改服饰，脸与四格排版保持原样。
-  // 成功直接返回；失败再退回 /images/generations（不阻断出图）。
-  if (opts.edit_input_image && /gpt-image/i.test(String(model || ''))) {
-    const editOut = await callOpenAICompatEdit(config, log, { ...opts, model, size });
+  // 站位图/人物/场景有参考图时也必须走这条：中转站的 /images/generations 会忽略
+  // image 字段（实测），参考图等于没传，出图人物与场景自然对不上。
+  const refsForEdit = Array.isArray(reference_image_urls) ? reference_image_urls.filter(Boolean) : [];
+  if ((opts.edit_input_image || refsForEdit.length > 0) && /gpt-image/i.test(String(model || ''))) {
+    const editOut = await callOpenAICompatEdit(config, log, { ...opts, model, size, reference_image_urls: refsForEdit });
     if (editOut && !editOut.error) return editOut;
-    log.warn('Image edit failed, fallback to generations', { image_gen_id, error: editOut && editOut.error });
+    log.warn('Image edit failed, fallback to generations', { image_gen_id, error: editOut && editOut.error, ref_count: refsForEdit.length });
   }
 
   // ── 参考图标签注入：为所有非 Gemini 模型将标签注入 prompt 文本 ─────────────────────────────
@@ -2115,8 +2136,22 @@ async function callImageApiWithRetry(db, log, opts, { attempts = 3, baseDelayMs 
     });
   }
   let last = null;
+  const imageServiceType = opts.imageServiceType || 'image';
   for (let i = 1; i <= attempts; i += 1) {
-    last = await callImageApi(db, log, safeOpts);
+    // 每次尝试重新取一条空闲通道（同模型多 key 分发）；池关闭或无额外 key 时 lease 为 null，走原单通道路径。
+    const lease = channelPool.isEnabled(db) ? await channelPool.acquireForService(db, imageServiceType) : null;
+    try {
+      const runOpts = lease ? { ...safeOpts, __channel_key: lease.channel.api_key } : safeOpts;
+      last = await callImageApi(db, log, runOpts);
+      if (lease) {
+        if (last && last.error) channelPool.fail(lease, last.error); else channelPool.succeed(lease);
+      }
+    } catch (e) {
+      if (lease) channelPool.fail(lease, e);
+      throw e;
+    } finally {
+      if (lease) channelPool.release(lease);
+    }
     if (!last || !last.error) return last;
     const transient = TRANSIENT_IMAGE_ERROR.test(String(last.error));
     if (!transient || i === attempts) break;

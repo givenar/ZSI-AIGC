@@ -1,5 +1,6 @@
 // 与 Go pkg/ai + application/services/ai_service 对齐：读取 ai_service_configs，调用 OpenAI 兼容的 chat completions
 const aiConfigService = require('./aiConfigService');
+const channelPool = require('./channelPool');
 const { applyDeepSeekChatOptions } = require('./deepseekConfig');
 const { flattenModelIds, pickModelId, remapArkModelId } = require('./modelId');
 const https = require('https');
@@ -494,16 +495,24 @@ async function generateText(db, log, serviceType, userPrompt, systemPrompt, opti
     // 调用者提供的流式回调（如分镜增量解析），传入当前已积累的完整文本
     if (streamCallback && accumulated) streamCallback(accumulated);
   };
-  const send = (b) =>
-    postJSONStream(url, { Authorization: 'Bearer ' + (config.api_key || '') }, b, Number(silence_timeout_ms) > 0 ? Number(silence_timeout_ms) : 60000, onProgress);
-  let res;
-  try {
-    res = await send(body);
-  } catch (e) {
-    // max_tokens 超厂商上限（如火山方舟 12288）：按上限或去掉该参数重试一次
-    if (!isMaxTokensParamError(e.message)) throw e;
-    res = await retryTextAfterMaxTokensError({ log, tag: 'AI generateText', model, error: e, body, send });
-  }
+  const silenceMs = Number(silence_timeout_ms) > 0 ? Number(silence_timeout_ms) : 60000;
+  // 通道池：同一模型的多把 key 并发分发（池内模型一致，不会改变文风）；
+  // 每个通道用各自的 config 副本重建 url/body，保证与单通道路径完全一致。
+  const attempt = async (cfg) => {
+    const cfgUrl = buildChatUrl(cfg);
+    const cfgModel = getModelFromConfig(cfg, effectivePreferredModel);
+    const cfgBody = applyVolcChatOptions(cfg, applyDeepSeekChatOptions(cfg, { ...body, model: cfgModel }));
+    const send = (b) => postJSONStream(cfgUrl, { Authorization: 'Bearer ' + (cfg.api_key || '') }, b, silenceMs, onProgress);
+    try {
+      return await send(cfgBody);
+    } catch (e) {
+      // max_tokens 超厂商上限（如火山方舟 12288）：按上限或去掉该参数重试一次
+      if (!isMaxTokensParamError(e.message)) throw e;
+      return retryTextAfterMaxTokensError({ log, tag: 'AI generateText', model, error: e, body: cfgBody, send });
+    }
+  };
+  const pooled = await channelPool.execute(db, log, { serviceType, config, model, kind: 'text', affinityKey: options.affinity_key || '' }, attempt);
+  const res = pooled.result;
   // 流式模式下 res.body 已是拼接好的完整文本内容（非 JSON）
   const content = res.body;
   const elapsedMs = Date.now() - startMs;
@@ -512,7 +521,7 @@ async function generateText(db, log, serviceType, userPrompt, systemPrompt, opti
       ts: new Date().toISOString(),
       kind: 'model',
       method: 'POST',
-      target: `${url} [${model}]`,
+      target: `${url} [${model}]${pooled.channel ? ' [通道:' + pooled.channel + ']' : ''}`,
       status: res.status || 200,
       ms: elapsedMs,
       note: content ? `返回 ${String(content).length} 字` : '返回内容为空',
@@ -521,7 +530,7 @@ async function generateText(db, log, serviceType, userPrompt, systemPrompt, opti
   if (!content) {
     throw new Error('AI 返回内容为空');
   }
-  log.info('AI raw response received', { model, text_length: content.length, elapsed_ms: elapsedMs, text_preview: content.slice(0, 200) });
+  log.info('AI raw response received', { model, text_length: content.length, elapsed_ms: elapsedMs, channel: pooled.channel || '', text_preview: content.slice(0, 200) });
   return content;
 }
 
@@ -619,21 +628,28 @@ async function streamGenerateText(db, log, serviceType, userPrompt, systemPrompt
     lastLen = accumulated.length;
     if (onDelta && delta) onDelta(delta);
   };
-  const send = (b) =>
-    postJSONStream(url, { Authorization: 'Bearer ' + (config.api_key || '') }, b, silenceMs, onProgress);
-  let res;
-  try {
-    res = await send(body);
-  } catch (e) {
-    // max_tokens 超厂商上限（如火山方舟 12288）：按上限或去掉该参数重试一次
-    if (!isMaxTokensParamError(e.message)) throw e;
-    res = await retryTextAfterMaxTokensError({ log, tag: 'AI streamGenerateText', model, error: e, body, send });
-  }
+  // 通道池：流式剧本/分镜同样按通道分发；单通道时行为与改造前一致。
+  const effectivePreferred = routedModelOverride || preferredModel;
+  const attempt = async (cfg) => {
+    const cfgUrl = buildChatUrl(cfg);
+    const cfgModel = getModelFromConfig(cfg, effectivePreferred);
+    const cfgBody = applyVolcChatOptions(cfg, applyDeepSeekChatOptions(cfg, { ...body, model: cfgModel }));
+    const send = (b) => postJSONStream(cfgUrl, { Authorization: 'Bearer ' + (cfg.api_key || '') }, b, silenceMs, onProgress);
+    try {
+      return await send(cfgBody);
+    } catch (e) {
+      // max_tokens 超厂商上限（如火山方舟 12288）：按上限或去掉该参数重试一次
+      if (!isMaxTokensParamError(e.message)) throw e;
+      return retryTextAfterMaxTokensError({ log, tag: 'AI streamGenerateText', model, error: e, body: cfgBody, send });
+    }
+  };
+  const pooled = await channelPool.execute(db, log, { serviceType, config, model, kind: 'text', affinityKey: options.affinity_key || '' }, attempt);
+  const res = pooled.result;
   const content = res.body;
   if (!content) {
     throw new Error('AI 返回内容为空');
   }
-  log.info('AI streamGenerateText done', { model, text_length: content.length, elapsed_ms: Date.now() - startMs });
+  log.info('AI streamGenerateText done', { model, text_length: content.length, elapsed_ms: Date.now() - startMs, channel: pooled.channel || '' });
   return content;
 }
 
@@ -798,8 +814,15 @@ async function generateTextWithVision(db, log, serviceType, userPrompt, systemPr
   const startMs = Date.now();
   let res;
   try {
-    // 使用非流式请求：视觉分析响应短，且流式对推理模型（o1/o3/o4）和部分代理兼容性差
-    res = await postJSONNonStream(url, { Authorization: 'Bearer ' + (config.api_key || '') }, requestBody, 120000);
+    // 通道池：视觉分析同样按通道分发（图片识别耗时稳定，池化后批量识别更快）
+    const attempt = async (cfg) => postJSONNonStream(
+      buildChatUrl(cfg),
+      { Authorization: 'Bearer ' + (cfg.api_key || '') },
+      applyVolcChatOptions(cfg, { ...requestBody, model: getModelFromConfig(cfg, preferredModel) }),
+      120000,
+    );
+    const pooled = await channelPool.execute(db, log, { serviceType, config, model, kind: 'vision' }, attempt);
+    res = pooled.result;
   } catch (httpErr) {
     log.error('[Vision] HTTP 请求失败', { model, url: url.slice(0, 80), error: httpErr.message });
     throw httpErr;

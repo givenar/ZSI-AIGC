@@ -38,6 +38,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const { uploadToImageProxy } = require('../services/uploadService');
   const videoService = require('../services/videoService');
   const aiClient = require('../services/aiClient');
+  const channelPool = require('../services/channelPool');
   const safeJson = require('../utils/safeJson');
   const novelImportService = require('../services/novelImportService');
   const promptContracts = require('../services/promptContracts');
@@ -494,14 +495,35 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     '白大褂', '大褂', '衬衫', 'T恤', '卫衣', '旗袍', '礼服', '校服', '制服',
     '西装', '西服', '外套', '风衣', '大衣', '夹克', '毛衣', '针织衫', '开衫',
     '睡衣', '睡袍', '浴袍', '浴巾', '泳衣', '内衣', '背心', '吊带',
+    '家居服', '居家服', '运动服', '羽绒服', '病号服',
     '长裤', '短裤', '牛仔裤', '运动裤', '阔腿裤', '打底裤', '裤',
     '高跟鞋', '拖鞋', '袜', '围裙', '棉衣', '旧衣', '上衣',
   ];
   // 状态类变体（受伤/湿透/被绑…）优先用状态词做标签，比服饰词更贴切
   const VARIANT_STATE_WORDS = [
-    '衣物凌乱', '衣衫凌乱', '湿透', '淋湿', '汗湿', '受伤', '重伤', '染血', '血迹',
+    '衣物凌乱', '衣衫凌乱', '湿透', '淋湿', '打湿', '汗湿', '湿身', '受伤', '重伤', '染血', '血迹',
     '被绑', '捆绑', '蒙眼', '孕肚', '怀孕', '病斑', '病号', '破口', '撕裂', '脏污', '赤膊',
+    '包扎', '绷带', '病容', '疲惫', '憔悴', '灰头土脸', '断臂', '瘸腿', '昏迷', '失明', '醉态', '受制',
   ];
+  // 人物变体统一命名：服饰与状态都标注成「名字（变体--受伤）」「名字（变体--睡袍）」，
+  // 页面一眼能看出这是变体、变的是什么；variant_label 仍只存状态词本身，供匹配逻辑使用。
+  function characterVariantName(baseName, label) {
+    return `${String(baseName || '').trim()}（变体--${String(label || '').trim()}）`;
+  }
+  function annotateCharacterVariantNames(entries) {
+    for (const e of entries || []) {
+      if (!e || e.type !== '人物' || e.variant_type !== 'derivative') continue;
+      const base = String(e.variant_of_name || baseNameFromVariantName(e.name) || '').trim();
+      const label = variantOutfitLabel(e.variant_label || e.state_description || e.name);
+      if (!base || !label || label === '换装') continue;
+      e.variant_label = label;
+      e.name = characterVariantName(base, label);
+      e.display_name = e.name;
+      e.variant_tag = `变体--${label}`;
+      e.variant_kind = VARIANT_STATE_WORDS.includes(label) ? 'state' : 'outfit';
+    }
+    return entries;
+  }
   function variantOutfitLabel(text) {
     let s = String(text || '').replace(/\s+/g, '');
     s = s.replace(/^(?:基于[^，,]*[，,])/, '');
@@ -518,6 +540,319 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const fallback = s.replace(/[，。,.;；].*$/, '').trim().slice(0, 8);
     // 兜底标签必须真的像服饰/状态词，否则退回「换装」，避免出现「左手」「本集穿着」这类噪音标签
     return /[衣裙裤衫鞋袜袍服装帽巾套]|湿|伤|绑|孕|凌乱|血|破/.test(fallback) ? fallback : '换装';
+  }
+
+  // ── 人物造型/变体归一化（2026-12-14，对标梦漫：主版固定首套造型，变体只保留剧本真实变化）──
+  const OUTFIT_NOUN_RE = /衣|衫|袍|裙|裤|鞋|靴|外套|西装|T恤|卫衣|背心|夹克|大衣|风衣|家居服|居家服|运动服|睡衣|浴袍|制服|校服|婚纱|礼服|袜|赤脚|浴巾|毛巾|围裙/;
+  function cleanOutfitPhrase(s) {
+    return String(s || '')
+      .replace(/[「“"『][^」”"』]*[」”"』]/g, '')
+      .replace(/[（(][^）)]*[）)]/g, '')
+      .replace(/^[，,。；;：:\s]+/, '')
+      .replace(/^(?:了|着|上|一件|一条|一套|一身|一双|只|一)/, '')
+      .replace(/[，,。；;：:].*$/, '')
+      .replace(/\s+/g, '')
+      .trim();
+  }
+  function isOutfitClause(p) {
+    const s = String(p || '').trim();
+    if (!s || !OUTFIT_NOUN_RE.test(s)) return false;
+    return /^(?:上装|下装|上衣|裤子|外套|脚穿|身穿|穿着|身着|穿|裹着|披着|配饰|赤脚|未穿)/.test(s)
+      || /^(?:米白|黑色|白色|红色|深灰|深蓝|浅蓝|灰色|蓝色|粉色|紫色|绿色|黄色|棕色|碎花|印花|纯色|真丝|丝质|棉质|针织)/.test(s);
+  }
+  // 人物第一次出镜时穿的整套造型：主版只能取这一套，不能取后续换装，也不能把多套合并。
+  function firstOutfitFromSource(source, name) {
+    const src = String(source || '');
+    const nm = String(name || '').trim();
+    if (!src || !nm) return '';
+    const idx = src.indexOf(nm);
+    if (idx < 0) return '';
+    const seg = src.slice(Math.max(0, idx - 60), idx + 240);
+    const clauses = seg.split(/[。；;\n]/).map((s) => s.trim()).filter(Boolean);
+    const re = /(?:身穿|穿着|身着|穿|换上|换穿|换成|改穿|披着|裹着)([^，。；\n]{2,28})/;
+    for (const c of clauses) {
+      if (!c.includes(nm)) continue;
+      const m = c.match(re);
+      if (!m) continue;
+      const t = cleanOutfitPhrase(m[1]);
+      if (t && OUTFIT_NOUN_RE.test(t)) return t;
+    }
+    for (const c of clauses) {
+      if (!c.includes(nm)) continue;
+      const m = c.match(/([^，。；\n]{2,28}(?:开衫|衬衫|西装|卫衣|外套|裙|裤|袍|鞋|靴|制服|校服|家居服|睡衣))/);
+      if (m) {
+        const t = cleanOutfitPhrase(m[1]);
+        if (t) return t;
+      }
+    }
+    return '';
+  }
+  // 只替换描述里的服饰分句，外貌/五官/发型原样保留。
+  function rewriteOutfitClause(desc, outfit) {
+    const text = String(desc || '').trim();
+    const of = cleanOutfitPhrase(outfit);
+    if (!text || !of) return text;
+    const parts = text.split(/[，,]/).map((s) => s.trim()).filter(Boolean);
+    const kept = parts.filter((p) => !isOutfitClause(p)
+      && !/^(?:上装|下装|外套|脚穿|身穿|穿着|身着|穿)(?:为|是)?/.test(p));
+    const base = kept.join('，').replace(/[。.；;，,]+$/, '');
+    const next = `${base ? `${base}，` : ''}身穿${of}。`;
+    return next.length > 220 ? text : next;
+  }
+  function outfitObjectFromText(outfit, prev) {
+    const of = cleanOutfitPhrase(outfit);
+    const parts = of.split(/和|与|、/).map((s) => cleanOutfitPhrase(s)).filter(Boolean);
+    let top = '';
+    let bottom = '';
+    for (const p of parts) {
+      if (!bottom && /裤|裙/.test(p)) bottom = p;
+      else if (!top) top = p;
+    }
+    if (!top && parts.length) top = parts[0];
+    return {
+      top, bottom, outerwear: '',
+      shoes: prev && prev.shoes ? prev.shoes : '',
+      accessories: prev && prev.accessories ? prev.accessories : '',
+    };
+  }
+  const STATE_VARIANT_RULES = [
+    { re: /湿透|淋湿|打湿|湿了|湿漉漉|浸透|浇透/, label: '湿透' },
+    { re: /受伤|伤口|血迹|染血|淤青|划伤|负伤/, label: '受伤' },
+    { re: /包扎|绷带|缠着纱布/, label: '包扎' },
+    { re: /病容|面色苍白|咳血|病重|高烧|发烧/, label: '病容' },
+    { re: /疲惫|憔悴|筋疲力尽|疲惫不堪/, label: '疲惫' },
+    { re: /灰头土脸|满脸灰|满身尘土/, label: '灰头土脸' },
+    { re: /断臂|断手|失去一臂/, label: '断臂' },
+    { re: /瘸腿|跛脚|一瘸一拐/, label: '瘸腿' },
+    { re: /昏迷|昏倒|失去意识/, label: '昏迷' },
+    { re: /失明|双目失明|看不见/, label: '失明' },
+    { re: /病斑/, label: '病斑' },
+    { re: /孕肚|怀孕/, label: '孕肚' },
+    { re: /醉酒|酒醉|微醺/, label: '醉态' },
+    { re: /被绑|被反绑|反绑|捆绑|蒙眼|蒙着眼|蒙住眼/, label: '受制' },
+  ];
+  function cleanStateChange(raw, label) {
+    let s = String(raw || '').replace(/▲/g, '，').replace(/【[^】]*】/g, '，')
+      .replace(/^基于[^，,]{0,20}[，,]/, '')
+      .replace(/[，,；;]+/g, '，');
+    const parts = s.split(/[，,]/).map((x) => x.trim()).filter(Boolean)
+      .filter((x) => !/脸型|五官|眉眼|鼻梁|肤色|身形|发型|发质|年龄|性别|气质|神态|剧本未|原文未|信息未知/.test(x));
+    const withState = parts.filter((x) => x.includes(label)
+      || /衣|衫|袍|裙|裤|湿|伤|血|斑|孕|酒|绑|蒙|病|疲|憔|灰|断|瘸|昏|盲|包扎|绷带/.test(x));
+    const out = (withState.length ? withState : parts).join('，').slice(0, 40).replace(/[，,]$/, '');
+    return out || (label === '湿透' ? '衣物湿透' : label);
+  }
+  // 剧本里真实写出的变化：X 换上/换穿… + 湿透/受伤等状态（必须与角色名同一句）
+  function collectScriptVariants(source, name) {
+    const src = String(source || '');
+    const nm = String(name || '').trim();
+    const out = [];
+    const seen = new Set();
+    if (!src || !nm) return out;
+    const esc = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`${esc}[^。；\\n]{0,24}?(?:换上|换穿|换成|改穿|穿上|披上|换好)(?:了)?(?:一[条件套双身])?([^，。；\\n]{2,18})`, 'g');
+    let m;
+    while ((m = re.exec(src))) {
+      const rawGarment = cleanOutfitPhrase(m[1]);
+      const label = variantOutfitLabel(rawGarment);
+      if (!label || label === '换装' || seen.has(label)) continue;
+      seen.add(label);
+      out.push({ kind: 'outfit', label, change: `换穿${rawGarment || label}` });
+    }
+    for (const rule of STATE_VARIANT_RULES) {
+      if (seen.has(rule.label)) continue;
+      const re2 = new RegExp(rule.re.source, 'g');
+      let s;
+      while ((s = re2.exec(src))) {
+        // 同一句内（可跨逗号分句）既出现角色名又出现状态词，且两者相距不远才算：
+        // 「周珩连续三天未眠，疲惫不堪」要算到周珩头上，但别人的状态不能算进来。
+        const sentences = src.slice(Math.max(0, s.index - 120), s.index + 120)
+          .split(/[。；\n▲]/).map((x) => x.trim()).filter(Boolean);
+        const hit = sentences.find((x) => {
+          if (!rule.re.test(x)) return false;
+          const ni = x.indexOf(nm);
+          if (ni < 0) return false;
+          const si = x.search(rule.re);
+          return si >= 0 && Math.abs(si - ni) <= 60;
+        });
+        if (!hit) continue;
+        const change = cleanStateChange(hit.replace(new RegExp(`^${esc}`), '').replace(/^的/, ''), rule.label);
+        // 同一处剧情只建一个状态变体：「划伤手臂…包扎了伤口」不要同时出受伤+包扎两张重复卡。
+        const changeKey = 'change|' + change;
+        if (seen.has(changeKey)) break;
+        seen.add(changeKey);
+        seen.add(rule.label);
+        out.push({ kind: 'state', label: rule.label, change });
+        break;
+      }
+    }
+    return out;
+  }
+  // 变体归一化：同义标签合并、与主版同款丢弃、只保留剧本真实变化。
+  function normalizeCharacterVariants(entries, source) {
+    const mains = entries.filter((e) => e.type === '人物' && e.variant_type !== 'derivative');
+    if (!mains.length) return entries;
+    const byName = new Map();
+    for (const m of mains) byName.set(assetNameKey(m.name), m);
+    const keep = [];
+    const planned = new Map();
+    const add = (base, rec) => {
+      if (!base || !rec || !rec.label) return;
+      const baseWardrobe = String(base.description || base.wardrobe || '');
+      // 变体标签就是主版当前这套服饰 → 不是变化，不建变体（例：主版穿深灰西装，就不再建「周珩（西装）」）
+      if (rec.kind === 'outfit' && baseWardrobe.includes(rec.label)) return;
+      if (rec.kind === 'state' && baseWardrobe.includes(rec.label)) return;
+      const key = `${assetNameKey(base.name)}|${assetNameKey(rec.label)}`;
+      const prev = planned.get(key);
+      if (!prev || (!prev.clean && rec.clean)) planned.set(key, { base, ...rec });
+    };
+    for (const e of entries) {
+      if (e.type !== '人物' || e.variant_type !== 'derivative') { keep.push(e); continue; }
+      const base = byName.get(assetNameKey(e.variant_of_name));
+      const raw = String(e.state_description || e.variant_label || '').trim();
+      const label = variantOutfitLabel(e.variant_label || raw);
+      if (!base || !label || label === '换装') continue;
+      const kind = VARIANT_STATE_WORDS.includes(label) ? 'state' : 'outfit';
+      add(base, {
+        kind, label, clean: false,
+        change: kind === 'outfit' ? `换穿${label}` : cleanStateChange(raw, label),
+      });
+    }
+    for (const m of mains) {
+      for (const v of collectScriptVariants(source, m.name)) add(m, { ...v, clean: true });
+    }
+    const perBase = new Map();
+    for (const rec of planned.values()) {
+      const { base, kind, label } = rec;
+      const baseKey = assetNameKey(base.name);
+      const count = perBase.get(baseKey) || 0;
+      // 每个角色最多 3 个真实变化，防止状态词把变体列表刷爆
+      if (count >= 3) continue;
+      perBase.set(baseKey, count + 1);
+      const change = kind === 'outfit' ? (rec.change || `换穿${label}`) : cleanStateChange(rec.change, label);
+      keep.push({
+        type: '人物',
+        name: characterVariantName(base.name, label),
+        variant_type: 'derivative',
+        variant_of_name: base.name,
+        variant_label: label,
+        state_description: change,
+        description: assetDesc.buildVariantDescription(base.name, change),
+        image_prompt: buildVariantPrompt(base.name, extractWardrobeText(base.description || ''), change, ''),
+        gender: base.gender,
+        age: base.age,
+        role: base.role || '',
+        aliases: [],
+        episodes: [...(base.episodes || [])],
+        __key: `人物|变体|${assetNameKey(base.name)}|${assetNameKey(label)}`,
+      });
+    }
+    return keep;
+  }
+
+  // ── 道具变体（2026-12-14，对标梦漫：完好→折断/破碎/破损/染血出衍生图）──
+  // 场景变体由确定性场景链路生成（见 buildDeterministicScenes），LLM 提取的场景会被整体替换，
+  // 所以这里不再给场景建变体，避免产生一批马上被淘汰的孤儿变体。
+  const PROP_STATE_RULES = [
+    { re: /折断|断裂|断成|碎成两截|碎成两段|砸断|斩断|打断|击断/, label: '折断', change: '断成两截' },
+    { re: /破碎|砸碎|击碎|劈碎|摔碎|打碎|撞碎/, label: '破碎', change: '碎裂成多块' },
+    { re: /破损|损坏|裂口|缺口|崩口/, label: '破损', change: '出现缺口与破损' },
+    { re: /裂开|开裂|裂纹/, label: '裂开', change: '表面出现裂纹' },
+    { re: /染血|沾血|血迹|血污/, label: '染血', change: '表面沾有血迹' },
+    { re: /烧毁|烧焦|焚毁|焦黑/, label: '烧毁', change: '表面焦黑、边缘碳化' },
+    { re: /浸湿|打湿|淋湿|湿透/, label: '浸湿', change: '表面被水浸透' },
+    { re: /翻倒|倾倒|倒地/, label: '翻倒', change: '倾倒在地上' },
+  ];
+  // 道具变体：只认「物件名 + 近距状态词」，且排除鞘/柄/盖这类部件，避免把刀鞘裂开算到刀头上。
+  function collectPropStates(source, name) {
+    const nm = String(name || '').trim();
+    if (!nm) return [];
+    const out = [];
+    const seen = new Set();
+    const DAMAGE = new Set(['折断', '破碎', '破损', '裂开']);
+    for (const s of String(source || '').split(/[。！？；\n]/)) {
+      if (!s.includes(nm)) continue;
+      const idx = s.indexOf(nm);
+      const near = s.slice(Math.max(0, idx - 6), idx + nm.length + 12);
+      const next = s.charAt(idx + nm.length);
+      for (const r of PROP_STATE_RULES) {
+        if (seen.has(r.label) || !r.re.test(near)) continue;
+        // 同一句话里「摔碎/断成两截」只算一个损坏状态，避免同一事件建两条变体
+        if (DAMAGE.has(r.label) && out.some((o) => DAMAGE.has(o.label))) continue;
+        if (/^[鞘柄盖口身面角边环带座底头尾穗匣盒]$/.test(next)) continue;
+        seen.add(r.label);
+        out.push({ label: r.label, change: r.change });
+      }
+      if (out.length >= 2) break;
+    }
+    return out;
+  }
+  function buildPropVariantPrompt(base, change) {
+    const baseText = String(base.image_prompt || base.description || '').replace(/\s+/g, ' ').slice(0, 220);
+    return `【道具变体·基于原版原图修改】沿用原版道具的形制、材质、颜色、尺寸比例、拍摄角度与背景，不得换成另一件物品。原道具：${baseText || base.name}。仅允许变化：${change}。`;
+  }
+  // 道具变体：只给 LLM 提取出的道具补变体；场景变体由确定性场景链路生成。
+  function normalizePropVariants(entries, source) {
+    const list = entries.slice();
+    // 同义标签合并：模型写「碎裂/破碎」时不再重复建一条
+    const canonLabelOf = (label) => canonicalPropStateLabel(String(label || '').trim());
+    const add = (v) => {
+      const exists = list.find((e) => e.name === v.name);
+      if (exists) {
+        // 更早的链路（单集确定性兜底）也会建同名变体，但描述是剧本原文、缺「基于主版名」前缀，
+        // 落地时会被变体描述校验丢弃。这里用规范化描述覆盖它，避免「变体建了却存不进去」。
+        if (!String(exists.description || '').trim().startsWith('基于')) Object.assign(exists, v);
+        return;
+      }
+      const dup = list.some((e) => e && e.type === v.type && e.variant_type === 'derivative'
+        && assetNameKey(e.variant_of_name) === assetNameKey(v.variant_of_name)
+        && assetNameKey(canonLabelOf(e.variant_label)) === assetNameKey(canonLabelOf(v.variant_label)));
+      if (!dup) list.push(v);
+    };
+    for (const b of entries.filter((e) => e.type === '道具' && e.variant_type !== 'derivative')) {
+      for (const st of collectPropStates(source, b.name).slice(0, 2)) {
+        add({
+          type: '道具', name: `${b.name}（${st.label}）`,
+          description: assetDesc.buildVariantDescription(b.name, st.change),
+          image_prompt: buildPropVariantPrompt(b, st.change),
+          variant_type: 'derivative', variant_of_name: b.name, variant_label: st.label,
+          state_description: st.change, episodes: [...(b.episodes || [])],
+          __key: `道具|变体|${assetNameKey(b.name)}|${assetNameKey(st.label)}`,
+        });
+      }
+    }
+    // 主版=完好：给某道具建了「（折断/破碎/破损…）」衍生图之后，把主版描述里的状态句剥离。
+    // 否则主版图本身就是坏的（如描述写「断裂成两截」），衍生图再坏一次，两张图没差别
+    // （对标梦漫：环首刀 = 完好，环首刀（折断）= 断成两截）。
+    const CLAUSE_RE = {
+      折断: /折断|断裂|断成|碎成两|断口|折成/,
+      破碎: /破碎|碎成|碎裂|摔碎|砸碎|碎片|裂纹|断口|成数块|成多块/,
+      破损: /破损|凹陷|损坏|缺口|磕碰|磨损/,
+      裂开: /裂开|开裂|裂纹/,
+      染血: /血/,
+      烧毁: /烧毁|焦黑|焦糊|焚毁/,
+      浸湿: /湿透|浸湿|打湿|淋湿|湿漉/,
+      翻倒: /翻倒|倾倒|倒地/,
+    };
+    for (const b of list.filter((e) => e.type === '道具' && e.variant_type !== 'derivative')) {
+      const labels = [...new Set(list.filter((e) => e.type === '道具' && e.variant_type === 'derivative'
+        && assetNameKey(e.variant_of_name) === assetNameKey(b.name))
+        .map((e) => canonicalPropStateLabel(e.variant_label)))];
+      if (!labels.length) continue;
+      const res = labels.map((l) => CLAUSE_RE[l]).filter(Boolean);
+      if (!res.length) continue;
+      const strip = (text) => {
+        const src = String(text || '');
+        if (!src) return src;
+        const keep = src.split(/[，,；;。]/).map((x) => x.trim())
+          .filter((x) => x && !res.some((re) => re.test(x)));
+        const out = keep.join('，').replace(/[，,]{2,}/g, '，').replace(/^[，,]+|[，,]+$/g, '').trim();
+        return out.length >= 8 ? out : `${b.name}，完好状态，材质与工艺符合年代，纯色背景，产品级特写`;
+      };
+      b.description = strip(b.description);
+      b.image_prompt = strip(b.image_prompt);
+    }
+    return list;
   }
 
   // 最长公共子串长度：判断同一实体的不同叫法（黑衣人/黑衣男子、瓷瓶/金纹瓷瓶）。
@@ -676,14 +1011,53 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const ev = genderEvidence(name, text);
     return ev ? ev.gender : '';
   }
-  // 剧本里「林夏（女声·青年）」这种音色标注是最硬的性别证据，优先于其他推断。
+  // 剧本里「林夏（女声·青年）」「林薇（青年女音 骂）」这类音色标注是最硬的性别证据，优先于其他推断。
+  // 旧正则只认「女声」，写成「女音/青年女音」就判不出来，女性角色会被当成男性出图。
   function genderFromVoiceTag(name, text) {
     const nm = String(name || '').trim();
     const t = String(text || '');
     if (!nm || !t) return '';
     const esc = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const m = new RegExp(esc + '\\s*[（(]\\s*(男|女)声').exec(t);
-    return m ? m[1] : '';
+    const m = new RegExp(esc + '\\s*[（(][^）)]{0,8}?(男|女)(?:声|音)').exec(t);
+    if (m) return m[1];
+    const m2 = new RegExp(esc + '\\s*[（(]\\s*(男|女)(?:声|音)').exec(t);
+    return m2 ? m2[1] : '';
+  }
+  // 名字用字兜底：只在没有任何剧本证据时使用，防止女性角色按男性出图。
+  const NAME_FEMALE_CHARS = '婉媚菲薇晴琳瑶婷娜芳娟玲丽媛妍悦霜雪梅兰菊荷莲蓉萍霞艳娇怡欣彤琪萱蕊蕾姗妮姝倩诗萌茜露婧娅婕妤雅静慧敏洁颖筱婷妙嫣小';
+  const NAME_MALE_CHARS = '浩强军伟刚勇磊峰涛超鹏杰斌亮明建国志宏宇轩昊睿泽凯威龙虎彪森岩山川海波阳锋钢坚定鑫旭辉震毅';
+  function genderFromName(name) {
+    const n = String(name || '').replace(/[（(][^）)]*[）)]/g, '').trim();
+    if (!n || n.length < 2) return '';
+    const last = n.slice(-1);
+    const f = NAME_FEMALE_CHARS.includes(last);
+    const m = NAME_MALE_CHARS.includes(last);
+    if (f && !m) return '女';
+    if (m && !f) return '男';
+    return '';
+  }
+  // 同一句里的亲属/身份称谓：「大舅哥林浩」→男，「妈，陈默…」→女。
+  function genderFromRelation(name, text) {
+    const nm = String(name || '').trim();
+    const t = String(text || '');
+    if (!nm || !t) return '';
+    const FEM = /(妈妈|母亲|娘|姐姐|妹妹|嫂子|媳妇|妻子|老婆|女儿|姑姑|姨妈|阿姨|女生|女孩|女人|少女|妇)/;
+    const MALE = /(爸爸|父亲|哥哥|弟弟|大舅哥|舅舅|叔叔|丈夫|老公|儿子|男生|男孩|男人|少年|汉子)/;
+    for (const line of t.split(/[。！？；\n]/)) {
+      if (!line.includes(nm)) continue;
+      const f = FEM.test(line);
+      const m = MALE.test(line);
+      if (f && !m) return '女';
+      if (m && !f) return '男';
+    }
+    return '';
+  }
+  // 综合判断：音色标注 > 句内代词/称谓 > 亲属关系 > 名字用字。
+  function inferGenderSmart(name, text) {
+    return genderFromVoiceTag(name, text)
+      || inferGender(name, text)
+      || genderFromRelation(name, text)
+      || genderFromName(name);
   }
   // 主版基准锁定：删掉「；后续…」「后续状态为…」这类跨集叙述，主版只留首次出镜造型。
   function stripLaterStates(text) {
@@ -736,9 +1110,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // 不归一的话同一道具在不同集会各建一条变体（环首刀（折断）+ 环首刀（断裂））。
   function canonicalPropStateLabel(raw) {
     const t = String(raw || '').trim();
+    if (/碎成两截|碎成两段|断成两截|断成两段/.test(t)) return '折断';
     if (/折断|断裂|碎裂|断成|砸断|斩断|打断|击断/.test(t)) return '折断';
     if (/破损|损坏|裂口/.test(t)) return '破损';
-    if (/破碎|砸碎|击碎|劈碎|摔碎|打碎|撞碎/.test(t)) return '破碎';
+    if (/破碎|砸碎|击碎|劈碎|摔碎|打碎|撞碎|碎裂/.test(t)) return '破碎';
     if (/裂开|开裂/.test(t)) return '裂开';
     return t;
   }
@@ -848,7 +1223,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       '【绝对不变】脸型、五官（眉眼鼻唇）、肤色、妆容、身形、气质与神态，任何情况下都必须与原版参考图完全一致（年龄已由原版人物主体确定，此处不再重复描述）。',
       '【版式与原版完全一致】参考图是什么排版，变体就必须是什么排版：原版若是全身三视图加左侧面部特写，变体必须同样是全身三视图加左侧面部特写；每个小图的位置、视角、朝向、大小比例、背景、留白都与参考图原版一一对应，禁止改成单张、禁止减少格数、禁止重新构图。',
       wardrobe ? `原版服装（保留不变的部分）：${wardrobe}。` : '',
-      state ? `【唯一允许改变】本状态服饰变化（依据剧本）：${state}。` : '',
+      state ? `【唯一允许改变】本状态变化（依据剧本）：${state}。` : '',
       head ? `【剧情特别说明的发型/头饰变化，仅此一处允许改】${head}；未写在其中的发型、头饰一律保持原版原图不变。` : '【发型头饰】剧本未特别说明发型或头饰变化，发型、发色、发丝状态、头饰、发髻必须与原版参考图完全一致，禁止改动。',
       '以原版参考图为底做局部修改：只改上面【唯一允许改变】写出的服饰，脸型五官肤色身形、发型头饰与三视图排版一律照抄原版参考图，禁止重新生成另一张脸，禁止整张图重画。',
     ].filter(Boolean).join('');
@@ -1723,7 +2098,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const projectId = pid(req);
     try { healStalledAssetImages(projectId); } catch (_) {}
     try { syncAssetReferenceImages(projectId); } catch (_) {}
-    const rows = S.listExtractedAssets(projectId);
+    // 已失效（重提取未覆盖/重复合并）与拼图索引行不下发：旧实现把 obsolete 的行也发给前端，
+    // 页面上就会出现「餐厅×5、客厅×5」这种假重复，看着像资产提取重复且不全。
+    const rows = S.listExtractedAssets(projectId).filter((a) => !a.obsolete && !a.sheet_index);
     const decorated = decorateAssetsForClient(rows);
     // 列表里把 base64 图落成 /static URL，避免几十 MB 的响应导致分镜页导入画布失败。
     res.json(decorated.map((row) => {
@@ -1773,8 +2150,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     ok(res, { asset: a });
   });
   router.post('/extracted-assets/import-table', (req, res) => {
+    // 这里必须有明确的 projectId：早前前端漏传时 pid(req) 退化成 ''，
+    // 资产被静默写进一个空字符串的幽灵项目，页面读真实项目自然「导入后毫无变化」。
+    const projectId = pid(req);
+    if (!projectId) return fail(res, '导入失败：缺少项目标识，请刷新页面后重试', 400, { code: 'missing_project_id' });
     const items = Array.isArray(req.body?.assets) ? req.body.assets : [];
-    const created = items.map((a) => S.upsertExtractedAsset(pid(req), a));
+    const created = items.map((a) => S.upsertExtractedAsset(projectId, a));
     ok(res, { count: created.length, total_count: created.length, partial: false, import_review: [], asset_episode_numbers: [] });
   });
   // ---------- 站位图清单（station_manifest）----------
@@ -1833,25 +2214,45 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         .map((l) => l.trim())
         .filter((l) => {
           if (!l) return false;
-          if (l.startsWith('▲')) return true;
+          // 剧本里画面描写行有的用 ▲，有的用 △（分场分镜格式很常见），两种都要算叙述。
+          if (/^[▲△]/.test(l)) return true;
           if (!hasSections) return false;
           if (/^(#|\*\*|---|【|（|\()/.test(l)) return false;
           if (/^[^：:]{1,30}[：:]\s*[“"「『]/.test(l)) return false;
           if (/^[“"「『]/.test(l)) return false;
           return true;
         })
-        .map((l) => l.replace(/^▲\s*/, '').trim())
+        .map((l) => l.replace(/^[▲△]\s*/, '').trim())
         .filter(Boolean);
       // 对白行形如「角色（情绪）："台词"」，收集本场说话人，供人物参考图精确匹配。
       const speakers = [];
+      // 出场人物名单：「人物：陈默、林薇、林菲」这类整行标注是剧本给的最稳定信号。
+      // 只在名单里、全程不说话的配角也必须进人物资产，否则会出现「剧本标了、资产没有」。
+      const castNames = [];
       for (const line of cur.lines) {
-        const cleanLine = line.trim().replace(/^\*\*/, '').replace(/\*\*$/, '').replace(/^\*\*/, '');
+        const cleanLine = line.trim().replace(/\*\*/g, '').trim();
+        const castMatch = cleanLine.match(/^(?:出场人物|登场人物|人物|角色)\s*[：:]\s*(.+)$/);
+        if (castMatch) {
+          for (const raw of castMatch[1].split(/[、，,／/|；;]+/)) {
+            const nm = raw.replace(/[（(][^）)]*[）)]/g, '').replace(/[\s"'“”‘’]+/g, '').trim();
+            if (!nm || nm.length > 12) continue;
+            if (/^(无|略|同上|全员|众人|群众|群演|路人|路人甲|所有人)$/.test(nm)) continue;
+            castNames.push(nm);
+          }
+          continue;
+        }
         const m = cleanLine.match(/^([^：:▲【】（）()*\s]{1,12})(?:[（(][^）)]*[）)])?\s*[：:]\s*(?:\*\*)?\s*["“「『]/);
         if (m && !/^(场景|画面|镜头|字幕|旁白|画外音|音效|BGM|地点|时间|人物)$/.test(m[1])
           && !/^第[0-9一二两三四五六七八九十百零〇]+集$/.test(m[1])
           && !/^(片名|标题|黑场|淡入|淡出|全片终|剧终|完|待续|闪回|回忆|转场)/.test(m[1])) speakers.push(m[1].trim());
       }
-      scenes.push({ episode, sceneNo: cur.sceneNo, heading: cur.heading, location: cur.location || '', sectionPlace, shotTitle: cur.shotTitle || '', narrative, speakers: [...new Set(speakers)] });
+      const people = [...new Set([...castNames, ...speakers])];
+      // 「客厅 / 一楼储藏间」这类同一场戏里的多个空间要各自建场景，否则会漏掉后一个地点。
+      const heads = [{ heading: cur.heading, location: cur.location || '' }, ...(cur.moreScenes || [])];
+      for (const hd of heads) {
+        if (!hd || !hd.heading) continue;
+        scenes.push({ episode, sceneNo: cur.sceneNo, heading: hd.heading, location: hd.location || '', sectionPlace, shotTitle: cur.shotTitle || '', narrative, speakers: people });
+      }
       cur = null;
     };
     for (const line of lines) {
@@ -1863,6 +2264,50 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         episode = episodeNumberAny(epMatch[1]) || 1;
         lastSceneTime = '';
         continue;
+      }
+      // 分场分镜剧本格式：「4-1 日 内 餐厅」「**4-2 日 内 客厅 / 一楼储藏间**」。
+      // 旧解析只认【场景N：】与 ## S01，这种剧本会被整部兜底成「第1集」，
+      // 于是场景资产为 0、站位全叠成一集。这里按「集-场 + 时段 + 内外 + 地点」建场。
+      {
+        // 剧本常用 Markdown 写法「### **4-1 日 内 餐厅**」，要先去掉 # 与 ** 再匹配，
+        // 否则整部剧本一场都识别不到 → 场景/人物资产为空、提取直接判失败。
+        const seqLine = line.replace(/^\s*#{1,6}\s*/, '').replace(/^#+\s*/, '')
+          .replace(/^\s*\*+\s*/, '').replace(/\s*\*+\s*$/, '').replace(/\s*#+\s*$/, '').trim();
+        const seqMatch = seqLine.match(/^(\d+)\s*[-－—]\s*(\d+)\s+(.+)$/);
+        if (seqMatch && /(内|外)/.test(seqMatch[3])) {
+          // 「客厅 / 一楼储藏间」是一个场次里的两个空间，要拆成两个场景资产，
+          // 只取第一个会让剧本明确写了的地点整段丢失。
+          const segs = seqMatch[3].split(/[／/｜|、]+/).map((x) => x.trim()).filter(Boolean);
+          const parseSeg = (seg) => {
+            const ws = seg.split(/[\s·•,，]+/).filter(Boolean);
+            const io = ws.filter((w) => /^(内|外|内外|内景|外景)$/.test(w));
+            const tm = ws.filter((w) => SCENE_TIME_PART.test(w) && !/^(内|外|内外|内景|外景)$/.test(w));
+            const pl = ws.filter((w) => !io.includes(w) && !tm.includes(w)).join(' ');
+            return { io, tm, pl };
+          };
+          const first = parseSeg(segs[0] || '');
+          const rest = segs.slice(1).map(parseSeg).filter((x) => x.pl);
+          const inout = first.io.length ? first.io : (rest.find((x) => x.io.length)?.io || []);
+          const times = first.tm.length ? first.tm : (rest.find((x) => x.tm.length)?.tm || []);
+          const place = first.pl;
+          if (place) {
+            if (cur) flush();
+            episode = Number(seqMatch[1]) || 1;
+            cur = {
+              sceneNo: Number(seqMatch[2]) || scenes.length + 1,
+              heading: place,
+              location: [place, ...inout, ...times].filter(Boolean).join(' '),
+              shotTitle: '',
+              lines: [],
+              // 同场次的其它空间：共用本场叙述与人物，但各自成场景。
+              moreScenes: rest.map((x) => ({
+                heading: x.pl,
+                location: [x.pl, ...(x.io.length ? x.io : inout), ...(x.tm.length ? x.tm : times)].filter(Boolean).join(' '),
+              })),
+            };
+            continue;
+          }
+        }
       }
       if (hasSections) {
         const secMatch = line.match(/^\s*##\s*S(\d+)\s*[｜|]\s*(.*)$/);
@@ -2157,11 +2602,197 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     ].join('\n');
   }
 
-  async function buildStationAssets(S, projectId, source) {
-    const projectAssets = S.listExtractedAssets(projectId).filter((a) => !a.obsolete && !a.sheet_index);
+  // 分镜块 → 站位资产：转分镜时已规划 station_num / 机位 / 轴线 / 人物走位，
+  // 这里直接按分镜块生成站位（一块一张），保证与分镜页、视频画布的「第X集-站位N」一一对应。
+  // 不再从剧本段落另起一套编号，避免站位数量和顺序与分镜对不上。
+  function buildStationAssetsFromStoryboard(S, projectId, projectAssets, prefix) {
+    let doc = null;
+    try { doc = S.getStoryboard(projectId); } catch (_) { return []; }
+    const episodes = (doc && doc.episodes) || {};
+    const keys = Object.keys(episodes)
+      .map((k) => ({ k, n: episodeNumberAny(k) }))
+      .filter((x) => Number.isFinite(x.n))
+      .sort((a, b) => a.n - b.n);
+    const pick = (type, name) => {
+      const key = normName(name);
+      if (!key) return null;
+      const exact = projectAssets.find((a) => a.type === type && normName(a.name) === key);
+      if (exact) return exact;
+      return projectAssets.find((a) => a.type === type && (normName(a.name).includes(key) || key.includes(normName(a.name)))) || null;
+    };
+    const out = [];
+    for (const { k, n: ep } of keys) {
+      const blocks = Array.isArray(episodes[k]) ? episodes[k] : [];
+      const used = new Set();
+      let cursor = 1;
+      blocks.forEach((b, bi) => {
+        if (!b || typeof b !== 'object') return;
+        const shots = Array.isArray(b.shots) ? b.shots : [];
+        if (!shots.length) return;
+        let no = Number(b.station_num);
+        if (!Number.isFinite(no) || no <= 0 || used.has(no)) {
+          while (used.has(cursor)) cursor += 1;
+          no = cursor;
+        }
+        used.add(no);
+        const sceneName = String(b.scene_name || '').trim();
+        const namesOf = (arr) => (Array.isArray(arr) ? arr : [])
+          .map((x) => (typeof x === 'string' ? x : (x && x.name) || '')).map((x) => String(x || '').trim()).filter(Boolean);
+        const refChars = [...new Set(namesOf(b.characters).map((n) => (pick('人物', n) || {}).name || n))];
+        const refProps = [...new Set(namesOf(b.props).map((n) => (pick('道具', n) || {}).name || n))];
+        const sceneAsset = pick('场景', sceneName);
+        const plan = b.station_plan && typeof b.station_plan === 'object' ? b.station_plan : {};
+        const first = shots[0] || {};
+        // 旧分镜没有 station_plan 时，用首镜的机位/景别补一份，站位图至少不会丢机位信息。
+        const camFallback = [first.camera_angle, first.camera_movement, first.shot_type].filter(Boolean).join('，');
+        const planLines = [
+          String(plan.camera_position || '').trim() ? `机位：${String(plan.camera_position).trim()}`
+            : (camFallback ? `机位：${camFallback}` : ''),
+          String(plan.axis || '').trim() ? `轴线：${String(plan.axis).trim()}` : '',
+          String(plan.blocking || '').trim() ? `人物走位：${String(plan.blocking).trim()}`
+            : (refChars.length ? `人物走位：出场人物 ${refChars.join('、')}，位置与朝向按分镜画面执行` : ''),
+        ].filter(Boolean);
+        const stationPlan = planLines.join('\n');
+        const picture = stationStillFrame(String(first.action || first.description || first.prompt || ''), refChars);
+        const id = prefix + crypto.createHash('sha1')
+          .update([projectId, 'block', ep, no, sceneName].join('|')).digest('hex').slice(0, 12);
+        const signature = crypto.createHash('sha1')
+          .update([projectId, ep, no, sceneName, refChars.join('|')].join('|')).digest('hex').slice(0, 16);
+        const asset = {
+          id, type: '人物站位',
+          name: `第${ep}集-站位${no}`,
+          display_name: `第${ep}集 站位${no}`,
+          description: `${sceneName || '场景'}。出场人物：${refChars.join('、') || '无'}。${stationPlan ? `站位：${stationPlan}。` : ''}画面：${picture}`,
+          image_prompt: `${sceneName || ''}。出场人物：${refChars.join('、') || '无'}。${stationPlan ? `站位：${stationPlan}。` : ''}画面：${picture}`,
+          station_plan: stationPlan,
+          episodes: [`第${ep}集`],
+          status: 'idle',
+          ref_scene_name: sceneAsset ? sceneAsset.name : sceneName,
+          ref_scene_names: sceneAsset ? [sceneAsset.name] : (sceneName ? [sceneName] : []),
+          ref_characters: refChars,
+          ref_props: refProps,
+          station_signature: signature,
+          expected_subject_count: refChars.length,
+          sort_order: Number(ep) * 100000 + no,
+          scene_order: no,
+          scene_name: sceneName || '全剧',
+          source_heading: sceneName,
+          source_scene_nos: [bi + 1],
+          source_block_index: bi + 1,
+          source_shot_ids: shots.map((s) => s && s.id).filter(Boolean),
+        };
+        const old = S.getExtractedAsset(id);
+        if (old && old.image_url) {
+          asset.image_url = old.image_url;
+          asset.status = old.status || 'done';
+          for (const key of ['task_id', 'task_phase', 'task_message', 'task_error', 'remote_image_url']) {
+            if (old[key] !== undefined) asset[key] = old[key];
+          }
+        }
+        out.push(asset);
+      });
+    }
+    // 每个场景内的站位序号/总数（前端按场景分组展示站位 x/y）
+    const totals = {};
+    out.forEach((a) => { totals[a.scene_name] = (totals[a.scene_name] || 0) + 1; });
+    const seen = {};
+    out.forEach((a) => {
+      seen[a.scene_name] = (seen[a.scene_name] || 0) + 1;
+      a.in_scene_index = seen[a.scene_name];
+      a.scene_station_total = totals[a.scene_name];
+    });
+    return out;
+  }
+
+  // 站位图自动生成：转分镜保存 / 识别站位后立即出图。
+  // 只补「还没有图」的站位；提示词与参考图都走 buildStationManifest + submitImageGeneration，
+  // 即人物/场景资产图作为参考（图生图），参考不齐就跳过并写明原因，绝不退化成纯文生图。
+  const stationAutoState = new Map();
+  async function autoGenerateStationImages(projectId) {
+    const stations = S.listExtractedAssets(projectId)
+      .filter((a) => a && a.type === '人物站位' && !a.obsolete);
+    let submitted = 0, skipped = 0, failed = 0;
+    for (const a of stations) {
+      if (a.image_url) continue;
+      if (a.status === 'generating' || a.status === 'waiting_base') { skipped++; continue; }
+      let manifest = null;
+      try { manifest = buildStationManifest(a); } catch (_) {}
+      const refUrls = ((manifest && manifest.ref_urls) || []).filter(Boolean).slice(0, STATION_MAX_REFERENCE_IMAGES);
+      if (!manifest || manifest.blocked_by_assets || !refUrls.length) {
+        skipped++;
+        try {
+          S.patchExtractedAsset(a.id, {
+            task_phase: '等待参考图',
+            task_message: (manifest && manifest.blocking_reason) || '站位图需要人物和场景资产图作为参考，未自动生成',
+            task_error: '',
+          });
+        } catch (_) {}
+        continue;
+      }
+      const body = {
+        id: a.id, asset_type: '人物站位', asset_name: a.name,
+        ref_urls: refUrls, auto_station: true,
+      };
+      const job = S.createJob({ project_id: projectId, kind: 'asset_image', status: 'processing', request: body });
+      try {
+        await submitImageGeneration(body, projectId, job);
+        submitted++;
+      } catch (e) {
+        failed++;
+        try {
+          S.updateJob(job.id, { status: 'failed', error: e.message });
+          S.patchExtractedAsset(a.id, { status: 'failed', task_error: e.message });
+        } catch (_) {}
+      }
+    }
+    return { submitted, skipped, failed, total: stations.length };
+  }
+  function scheduleStationAutoImages(projectId, accountId) {
+    if (!projectId) return;
+    const prev = stationAutoState.get(projectId);
+    if (prev && prev.timer) clearTimeout(prev.timer);
+    const state = { timer: null, running: false };
+    // 转分镜按集连续保存，4 秒防抖：等这一批分镜存完再统一建站位、出图。
+    state.timer = setTimeout(() => {
+      const run = async () => {
+        if (state.running) return;
+        state.running = true;
+        try {
+          const script = S.getScript(projectId);
+          await buildStationAssets(S, projectId, String(script.content || ''));
+          const result = await autoGenerateStationImages(projectId);
+          log.info?.('站位图自动生成', { project_id: projectId, ...result });
+        } catch (e) {
+          log.warnw?.('站位图自动生成失败', { project_id: projectId, error: e.message });
+        } finally {
+          state.running = false;
+        }
+      };
+      if (accountId) void requestContext.runWithUser({ account_id: accountId }, run); else void run();
+    }, 4000);
+    stationAutoState.set(projectId, state);
+  }
+
+  async function buildStationAssets(S, projectId, source) {    const projectAssets = S.listExtractedAssets(projectId).filter((a) => !a.obsolete && !a.sheet_index);
+    const prefix = 'asset_station_' + crypto.createHash('sha1').update(String(projectId)).digest('hex').slice(0, 10) + '_';
+    // 优先按分镜块生成站位：转分镜已规划站位，站位图必须紧跟分镜，不能再从剧本段落另编号。
+    const boardAssets = buildStationAssetsFromStoryboard(S, projectId, projectAssets, prefix);
+    if (boardAssets.length) {
+      const keepIds = new Set(boardAssets.map((a) => a.id));
+      for (const old of S.listExtractedAssets(projectId)) {
+        if (old.type === '人物站位' && !keepIds.has(old.id)) S.deleteExtractedAsset(old.id);
+      }
+      const assets = boardAssets.map((a) => S.upsertExtractedAsset(projectId, a));
+      return {
+        assets,
+        scene_count: new Set(boardAssets.map((a) => a.ref_scene_name).filter(Boolean)).size,
+        beat_count: boardAssets.length,
+        skipped_empty: 0,
+        source: 'storyboard',
+      };
+    }
     const scenes = parseScriptStations(source);
     if (!scenes.length) throw new Error('剧本里没有找到场景标记（【场景N：...】），无法识别站位');
-    const prefix = 'asset_station_' + crypto.createHash('sha1').update(String(projectId)).digest('hex').slice(0, 10) + '_';
     // 按剧情节拍归并（2026-12-08 第六轮）：不再一段一站位。
     // 断香剧本 18 个【场景N】段里有 11 段都在山神庙中央，按段落建资产就是 11 张重名站位图；
     // 先让模型按剧情判断哪些相邻段落属于同一场调度（换场地/换人/大幅位移才另起），模型失败才回退。
@@ -2354,7 +2985,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   function sceneEnvironmentPrompt(heading, narrative, projectId) {
     const ENV_WORDS = /院|廊|门|楼|桌|椅|窗|墙|瓦|砖|阶|柱|梁|庭|路|甬道|花轿|灯笼|烛|供桌|牌位|竹|树|花|池|井|床|柜|案|帘|地面|台阶|屋|房|室|堂|厅|厢|阁|亭|桥|巷|街/;
     // 含这些词说明这句话在写人物动作/情绪，不是环境本身
-    const HUMAN_ACTION = /(站|走|来|去|进|出|抬|停|望|看|说|问|答|喊|笑|哭|攥|握|指|跪|磕|躲|迎|护|转|伸|收|垂|僵|颤|背后|身侧|面前|眼神|脸色|嘴唇|手指|手背|衣袖|胸口|肩背|手|众人|仆妇|姑娘|人影|身影|视线|低头|归来|一支|只簪|穿着|衣裙|衣袍)/;
+    const HUMAN_ACTION = /(站|走|来|去|进|出|抬|停|望|看|说|问|答|喊|笑|哭|攥|握|指|跪|磕|躲|迎|护|转|伸|收|垂|僵|颤|换|坐|躺|敷|聊|端|泼|踹|捂|扯|探|抖|哼|骂|喝|围坐|下楼|上楼|吃饭|背后|身侧|面前|眼神|脸色|嘴唇|手指|手背|衣袖|胸口|肩背|手|众人|仆妇|姑娘|人影|身影|视线|低头|归来|一支|只簪|穿着|衣裙|衣袍)/;
     const lines = (Array.isArray(narrative) ? narrative : String(narrative || '').split(/[；\n]/))
       .map((s) => String(s || '').replace(/^[\s▲●·\-]+/, '').trim())
       .filter(Boolean);
@@ -2427,11 +3058,22 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   }
   function inferPropCandidates(text) {
     const out = [];
-    const black = new Set(['石壁', '石柱', '石砖', '地面', '墙面', '横梁', '香灰', '香火', '烟气', '山雾', '雾气', '血', '血水', '手臂', '手掌', '手腕', '脸颊', '额头', '肩膀', '膝盖', '脚', '眼', '嘴', '脸', '身体', '供桌', '庙门', '山道', '村口', '神台']);
-    const suffix = /(刀|剑|鞘|牌|盏|炉|碗|杯|瓶|罐|盒|匣|符|绳|链|骨|烛|灯|镜|珠|玉|簪|帕|囊|袋|杖|枪|弓|箭|甲|盔|面具|书|信|纸|笔|墨|砚|钱|银|钥|匙|锁|鼎|壶|盘|碟|匙|勺|扇|伞|箱|柜|幡|旗|碑|印|令|简|册|台|叶|钉|丹|香|粉|药|位|佩|机|单|套)$/;
+    const black = new Set(['石壁', '石柱', '石砖', '地面', '墙面', '横梁', '香灰', '香火', '烟气', '山雾', '雾气', '血', '血水', '汗水', '口水', '泪水', '手臂', '手掌', '手腕', '脸颊', '额头', '肩膀', '膝盖', '脚', '眼', '嘴', '脸', '身体', '供桌', '庙门', '山道', '村口', '神台']);
+    // 现代/都市剧本的道具也要能兜到：旧后缀表只认古装器具（刀剑炉盏），
+    // 冰水、汤、面膜、拖鞋、睡裙、坐垫这类会整类漏掉。
+    const suffix = /(刀|剑|鞘|牌|盏|炉|碗|杯|瓶|罐|盒|匣|符|绳|链|骨|烛|灯|镜|珠|玉|簪|帕|囊|袋|杖|枪|弓|箭|甲|盔|面具|书|信|纸|笔|墨|砚|钱|银|钥|匙|锁|鼎|壶|盘|碟|匙|勺|扇|伞|箱|柜|幡|旗|碑|印|令|简|册|台|叶|钉|丹|香|粉|药|位|佩|机|单|套|鞋|靴|袜|裙|袍|裤|衫|恤|内衣|底裤|内裤|面膜|坐垫|靠垫|抱枕|沙发|茶几|餐桌|椅子|凳子|汤|冰水|茶水|咖啡|牛奶|果汁|毛巾|浴巾|被子|枕头|手机|钥匙|钱包|梳子|雨伞)$/;
     const trim = (s) => s.replace(/^(漆黑|雪亮|暗红|暗黑|黑色|白色|红色|青色|旧的|旧|残|断|破|小|大|半|一|两|几|那|这|褪色|粗布|青铜|铁|木|石|陶|瓷|整块|整个|半块)/, '').trim();
     const add = (raw, snippet) => {
-      const n = trim(String(raw || '').trim()).replace(/[，。；：、！？\s]/g, '');
+      let n = trim(String(raw || '').trim()).replace(/[，。；：、！？\s]/g, '');
+      // 「端起一杯冰水」会被截成「杯冰水」这类量词粘连，去掉开头多出来的量词/容器字。
+      if (n.length > 2 && /^[杯碗盘碟瓶罐包袋只双张块枚把条件]/.test(n)) n = n.slice(1);
+      // 部件并入整体物件：沙发扶手 → 沙发；剥不出整体名的直接丢弃。
+      const partHit = /(扶手|靠背|椅背|桌腿|椅腿|桌角|桌脚|椅脚|把手|拉手|轮子|灯罩|瓶盖)$/.exec(n);
+      if (partHit) {
+        const parent = n.slice(0, n.length - partHit[1].length);
+        if (parent.length < 2) return;
+        n = parent;
+      }
       if (!n || n.length < 2 || n.length > 8) return;
       if (black.has(n) || !suffix.test(n)) return;
       if (out.some((x) => x.name === n)) return;
@@ -2440,7 +3082,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const patterns = [
       /(?:腰悬|腰间挂着|系着|挂着|佩着)([\u4e00-\u9fa5]{1,6})/g,
       /(?:拿起|抓起|握着|握紧|捧着|端着|放下|递给|给|扔出|砸碎|砸断|刺入|插进|悬在|摆在|放在|摆着|放着|供着|抄起|举起|拎起|端起|拖着|拎着|推着)([\u4e00-\u9fa5]{1,6})/g,
-      /(?:一小包|一包|一袋|一块|一枚|一把)([\u4e00-\u9fa5]{1,6})/g,
+      /(?:一小包|一包|一袋|一块|一枚|一把|一杯|一碗|一碟|一瓶|一罐|一条|一件|一双|一只|一张)([\u4e00-\u9fa5]{1,6})/g,
+      /(?:端起|舀起|盛了?|倒了?|泼了?|敷着|披着|换上|换好|穿着|穿着一条|只穿)(?:一[条件双只杯碗])?([\u4e00-\u9fa5]{1,6})/g,
       /([\u4e00-\u9fa5]{1,6}(?:刀|剑|鞘|牌|盏|炉|碗|骨))(?=系着|挂|放|被|早已|已经|折断|断裂|碎裂)/g,
     ];
     for (const re of patterns) {
@@ -2506,6 +3149,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         if (sceneTimeOf(p.heading) !== sceneTimeOf(heading)) return false;
         if (pa === pb) return true;
         if (pa.includes(pb) || pb.includes(pa)) return Math.abs(pa.length - pb.length) <= 2;
+        // 短地名（餐厅/客厅、卧房/客房）只差一个字时最长公共子串也很短，
+        // 旧的「公共子串 ≥ 较短名 -1」会把不同房间误并成一条（客厅被吞进餐厅）。
+        if (Math.min(pa.length, pb.length) < 4) return false;
         return commonSubstrLen(pa, pb) >= Math.min(pa.length, pb.length) - 1;
       });
       if (alias) {
@@ -2521,37 +3167,225 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 若一个都不剩（说明这部剧场景写法不在白名单），整体不过滤，避免出现 0 场景。
     const keptPending = pending.filter((x) => isScenePlaceName(x.heading));
     const finalPending = keptPending;
-    for (const { g, heading } of finalPending) {
-      let best = null, bestScore = 0;
-      for (const a of llmList) {
-        const score = sceneNameScore(heading, a.name || '');
-        if (score > bestScore) { bestScore = score; best = a; }
+    // ── 同一地点合并为「主版 + 时段/天气/状态衍生图」（2026-12-14 对标梦漫）──
+    // 梦漫一个地点只有一张主版（山神庙），时段与破坏状态都是它的衍生图
+    // （山神庙（夜晚）/（破损崩塌）/（香火熄灭））。旧实现把「X 内 日」「X 内 夜」
+    // 当成两条互不相干的主版，既重复，出图时也各画一版，和梦漫对不上。
+    const placeOfHeading = (h) => {
+      const parts = String(h || '').split(/[\s·•,，]+/).filter(Boolean);
+      const keep = parts.filter((p) => !SCENE_TIME_PART.test(p) && !/^(?:雨|雪|晴|雨天|雪天|雨夜|雪夜)$/.test(p));
+      return (keep.length ? keep : parts).join(' ').trim() || String(h || '').trim();
+    };
+    // 时段标签只认标题里的时段词，避免「夜市」「日光温室」这类地点名被误判成夜晚/白天。
+    const timeLabelOfHeading = (h) => {
+      const toks = String(h || '').split(/[\s·•,，]+/)
+        .filter((x) => SCENE_TIME_PART.test(x) || /^(?:雨|雪|晴|雨天|雪天|雨夜|雪夜)$/.test(x));
+      const joined = toks.join('');
+      if (!joined) return '';
+      const night = /夜/.test(joined);
+      if (/雨|雪/.test(joined)) return (/雨/.test(joined) ? '雨' : '雪') + (night ? '夜' : '天');
+      if (night) return '夜晚';
+      if (/晨|黎明|早/.test(joined)) return '清晨';
+      if (/昏|傍晚/.test(joined)) return '黄昏';
+      if (/日|白天|午后|上午|下午/.test(joined)) return '白天';
+      return '';
+    };
+    const placeGroups = new Map();
+    for (const item of finalPending) {
+      const place = placeOfHeading(item.heading) || item.heading;
+      const key = assetNameKey(place);
+      if (!placeGroups.has(key)) placeGroups.set(key, { place, items: [] });
+      placeGroups.get(key).items.push(item);
+    }
+    const sceneIdOf = (name) => 'asset_scene_' + crypto.createHash('sha1')
+      .update([projectId, 'scene', name].join('|')).digest('hex').slice(0, 16);
+    // 旧版场景名带「内 日 / 内 夜」，合并后主版名变了，这里把旧图迁移过来，避免重提丢图。
+    let oldSceneRows = [];
+    try {
+      oldSceneRows = S.listExtractedAssets(projectId).filter((x) => x && x.type === '场景');
+    } catch (_) { oldSceneRows = []; }
+    const legacySceneOf = (headings) => {
+      for (const h of headings) {
+        const hit = oldSceneRows.find((x) => assetNameKey(x.name) === assetNameKey(h) && (x.image_url || x.remote_image_url));
+        if (hit) return hit;
       }
-      const envPrompt = sceneEnvironmentPrompt(heading, best?.image_prompt || best?.description || g.narrative.slice(0, 6), projectId);
-      // id 只由 projectId + 场景名决定：重提时同名场景稳定复用同一条资产和已生成的图。
-      const id = 'asset_scene_' + crypto.createHash('sha1')
-        .update([projectId, 'scene', heading].join('|')).digest('hex').slice(0, 16);
-      const old = S.getExtractedAsset(id);
-      const asset = {
-        id, type: '场景', name: heading,
-        description: envPrompt,
-        image_prompt: envPrompt,
-        // 场景别名：继承 LLM 同名场景的 aliases，并保留用户此前手动改过的值。
-        aliases: normalizeAliases([...(old?.aliases || []), ...(best?.aliases || [])]),
-        episodes: [...g.episodes].sort((x, y) => episodeNumberAny(x) - episodeNumberAny(y)),
-        status: 'idle',
-        scene_no: g.firstNo,
-        // 归并进本场景的原分镜标题（神像右臂/香灰侵蚀…），后续接"关联镜次"用
-        source_shot_titles: [...(g.shotTitles || [])].slice(0, 20),
+      return null;
+    };
+    for (const { place, items } of placeGroups.values()) {
+      // 同地点所有时段并成一条主版：分集、原分镜标题、叙述都合并。
+      const episodesSet = new Set();
+      const shotTitleSet = new Set();
+      const narrative = [];
+      for (const it of items) {
+        for (const e of it.g.episodes) episodesSet.add(e);
+        for (const t of it.g.shotTitles) shotTitleSet.add(t);
+        narrative.push(...it.g.narrative.slice(0, 6));
+      }
+      let best = null, bestScore = 0;
+      for (const it of items) {
+        for (const a of llmList) {
+          const score = sceneNameScore(it.heading, a.name || '');
+          if (score > bestScore) { bestScore = score; best = a; }
+        }
+      }
+      const headingAliases = items.map((it) => it.heading);
+      // 只认「去时段后名字完全一致」的 LLM 场景：山神庙的 LLM 场景不能拿来当山神庙外的描述。
+      const strictLlm = llmList.find((a) => assetNameKey(placeOfHeading(a.name || '')) === assetNameKey(place)) || null;
+      const envPrompt = sceneEnvironmentPrompt(
+        place,
+        (strictLlm?.image_prompt || strictLlm?.description) || narrative.slice(0, 6),
+        projectId,
+      );
+      // 描述只放「这个空间长什么样」；空镜/电影感这类是出图指令，只留在 image_prompt。
+      // 旧实现把两者混在一起，面板上就出现「现代都市场景，写实电影感，纯空镜环境画面…」。
+      const SCENE_TAIL_RE = /[，,]?\s*(现代都市场景|中式古装场景)?[，,]?\s*写实电影感[，,]?\s*纯空镜环境画面[^。]*$/;
+      const leakRe = /\*\*|▲|△|镜\s*\d|人物：|音效：|男音|女音/;
+      const DAMAGE_RE = /烧毁|焚毁|焦黑|废墟|灰烬|坍塌|崩塌|倒塌|塌陷|熄灭|破损|残破|破败|荒废/;
+      const cleanDescOf = (a) => {
+        const d = String((a && a.description) || '').replace(SCENE_TAIL_RE, '').trim();
+        return (d && !leakRe.test(d) && d.length <= 120 && !DAMAGE_RE.test(d)) ? d : '';
       };
-      if (old && old.image_url) {
-        asset.image_url = old.image_url;
-        asset.status = old.status || 'done';
-        for (const k of ['task_id', 'task_phase', 'task_message', 'task_error', 'remote_image_url']) {
-          if (old[k] !== undefined) asset[k] = old[k];
+      // 只有「破损后」描述时，把带破坏词的分句剥掉，剩下的常态部分仍可作主版描述，
+      // 避免主版描述退化成「空间结构完整、陈设正常」这种占位话。
+      const neutralDescOf = (a) => {
+        const d = String((a && a.description) || '').replace(SCENE_TAIL_RE, '').trim();
+        if (!d || leakRe.test(d) || d.length > 120 || !DAMAGE_RE.test(d)) return '';
+        const keep = d.split(/[，,；;。]/).map((x) => x.trim()).filter((x) => x && !DAMAGE_RE.test(x));
+        const out = keep.join('，').replace(/[，,]{2,}/g, '，').replace(/^[，,]+|[，,]+$/g, '').trim();
+        return out.length >= 8 ? out : '';
+      };
+      // 主版只表现「这个空间原本长什么样」：模型常把火灾/崩塌后的状态写进主版，
+      // 那样主版图本身就是烧毁的，再出「（烧毁）」衍生图就完全重复。破坏状态一律交给衍生图。
+      let envDesc = cleanDescOf(strictLlm);
+      if (!envDesc) {
+        // 退一步只认「清理时段后完全一致」（分数 1.2），不接受仅包含关系的近似场景。
+        const cand = llmList.map((a) => ({ a, s: sceneNameScore(place, a.name || '') }))
+          .sort((x, y) => y.s - x.s)
+          .find((x) => x.s >= 1.1 && cleanDescOf(x.a));
+        if (cand) envDesc = cleanDescOf(cand.a);
+      }
+      if (!envDesc) envDesc = neutralDescOf(strictLlm) || (bestScore >= 1.1 ? neutralDescOf(best) : '') || '';
+      if (!envDesc) {
+        const fromNarrative = String(envPrompt).replace(SCENE_TAIL_RE, '').replace(/[，,]\s*$/, '').trim();
+        envDesc = (fromNarrative && !DAMAGE_RE.test(fromNarrative) && !leakRe.test(fromNarrative))
+          ? fromNarrative
+          : '';
+      }
+      if (!envDesc) envDesc = `${place}，空间结构完整、陈设正常，光线与年代基调统一`;
+      // 主版出图同样要常态：叙述里只有火灾后/崩塌后画面时，提示词退回「地点 + 空镜模板」。
+      const imagePrompt = (DAMAGE_RE.test(String(envPrompt)) && !DAMAGE_RE.test(String(envDesc)))
+        ? sceneEnvironmentPrompt(place, '', projectId)
+        : envPrompt;
+      // 主版名保留「内 日 / 内 夜」：用户要靠它一眼分辨室内白天/室内夜晚，不能只剩光秃秃的地点名。
+      const baseName = items[0].heading;
+      // id 只由 projectId + 主版名决定：重提时同名场景稳定复用同一条资产和已生成的图。
+      const id = sceneIdOf(baseName);
+      const old = S.getExtractedAsset(id);
+      const episodes = [...episodesSet].sort((x, y) => episodeNumberAny(x) - episodeNumberAny(y));
+      const asset = {
+        id, type: '场景', name: baseName,
+        description: envDesc,
+        image_prompt: imagePrompt,
+        // 场景别名：剧本原始场景标题（含内外景/时段）+ LLM 同名场景的别名，
+        // 站位按「公寓客厅 内 夜」这种旧标题也能找回这张主版图。
+        aliases: normalizeAliases([...(old?.aliases || []), ...headingAliases, ...(best?.aliases || [])]),
+        episodes,
+        status: 'idle',
+        scene_no: items[0].g.firstNo,
+        // 归并进本场景的原分镜标题（神像右臂/香灰侵蚀…），后续接"关联镜次"用
+        source_shot_titles: [...shotTitleSet].slice(0, 20),
+      };
+      const img = (old && old.image_url) ? old : legacySceneOf(headingAliases);
+      if (img) {
+        asset.image_url = img.image_url;
+        if (img.remote_image_url) asset.remote_image_url = img.remote_image_url;
+        asset.status = img.status || 'done';
+        for (const k of ['task_id', 'task_phase', 'task_message', 'task_error']) {
+          if (img[k] !== undefined) asset[k] = img[k];
         }
       }
       out.push(asset);
+      // ── 衍生图：时段/天气（白天→夜晚）+ 剧本写明的破坏状态，最多 3 张（与梦漫一致）──
+      const variants = [];
+      const seenLabels = new Set();
+      const baseLabel = timeLabelOfHeading(items[0].heading);
+      for (const it of items.slice(1)) {
+        const label = timeLabelOfHeading(it.heading);
+        if (!label || label === baseLabel || seenLabels.has(label)) continue;
+        seenLabels.add(label);
+        // 时段衍生图直接沿用剧本标题（公寓客厅 内 夜），名字本身就写明室内/室外与白天/夜晚。
+        variants.push({ label, name: it.heading, change: `时间与光线变为${label}，空间结构、陈设位置与拍摄机位保持不变` });
+      }
+      // 破坏状态只认「同一行剧本里同时出现本地点和状态词」的情况：
+      // 用 ±200 字窗口会把隔壁房间道具的「凹陷破损」算到卧室头上（实测误建过「公寓卧室（破损）」）。
+      const placeToken = String(place).split(/\s+/).sort((a, b) => b.length - a.length)[0] || String(place);
+      const sourceLines = String(source || '').split(/\n/);
+      const STATE_RULES = [
+        { re: /烧毁|焚毁|焦黑|化为废墟|化为灰烬/, label: '烧毁' },
+        { re: /倒塌|塌陷|崩塌|坍塌|塌了|炸毁/, label: '破损崩塌' },
+        { re: /香火熄灭|烛火熄灭|油灯熄灭|灯火熄灭|香火断了|香火断绝/, label: '香火熄灭' },
+        { re: /破损|残破|破败|荒废|落满灰尘/, label: '破损' },
+      ];
+      // 一行只算一次状态变化：同一句「烧毁…崩塌…」不重复出「（烧毁）」和「（破损崩塌）」两张。
+      const usedStateLines = new Set();
+      for (const rule of STATE_RULES) {
+        if (variants.length >= 3) break;
+        if (seenLabels.has(rule.label)) continue;
+        let snippet = '';
+        let matchedLine = '';
+        for (const line of sourceLines) {
+          if (usedStateLines.has(line)) continue;
+          if (!line.includes(placeToken) || !rule.re.test(line)) continue;
+          snippet = line.replace(/^[▲△\s]+/, '').replace(/^【[^】]*】\s*/, '').trim();
+          matchedLine = line;
+          break;
+        }
+        // 「香火熄灭」常写成不带地点名的独立叙述行（▲ 香火熄灭，供桌蒙上灰），
+        // 这类词本身就绑定庙/祠/龛，允许在 ±80 字窗口内命中。
+        if (!snippet && rule.label === '香火熄灭') {
+          let from = 0;
+          while (!snippet) {
+            const i = source.indexOf(placeToken, from);
+            if (i < 0) break;
+            const near = source.slice(Math.max(0, i - 80), i + 80);
+            const hit = near.match(rule.re);
+            if (hit) {
+              snippet = near.slice(Math.max(0, hit.index - 10), hit.index + hit[0].length + 24)
+                .replace(/^[▲△\s]+/, '').replace(/\s+/g, ' ').trim();
+            }
+            from = i + placeToken.length;
+          }
+        }
+        if (!snippet) continue;
+        if (matchedLine) usedStateLines.add(matchedLine);
+        seenLabels.add(rule.label);
+        variants.push({ label: rule.label, change: `空间状态变为${rule.label}（${snippet.slice(0, 36)}）` });
+      }
+      for (const v of variants.slice(0, 3)) {
+        const vname = v.name || `${baseName}（${v.label}）`;
+        const vid = 'asset_scene_variant_' + crypto.createHash('sha1')
+          .update([projectId, 'scene_variant', vname].join('|')).digest('hex').slice(0, 16);
+        const vold = S.getExtractedAsset(vid);
+        const vAsset = {
+          id: vid, type: '场景', name: vname,
+          description: assetDesc.buildVariantDescription(baseName, v.change),
+          image_prompt: buildObjectVariantPrompt(baseName, v.change, '场景'),
+          episodes: [...episodes],
+          status: 'idle',
+          variant_type: 'derivative', variant_of: id, variant_of_name: baseName,
+          variant_label: v.label, state_description: v.change,
+          scene_no: items[0].g.firstNo,
+        };
+        if (vold && vold.image_url) {
+          vAsset.image_url = vold.image_url;
+          if (vold.remote_image_url) vAsset.remote_image_url = vold.remote_image_url;
+          vAsset.status = vold.status || 'done';
+          for (const k of ['task_id', 'task_phase', 'task_message', 'task_error']) {
+            if (vold[k] !== undefined) vAsset[k] = vold[k];
+          }
+        }
+        out.push(vAsset);
+      }
     }
     if (!out.length) {
       // 确定性解析失败时回退 LLM 场景，绝不能留下"第N集"占位名或 0 场景。
@@ -2698,7 +3532,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const baseBody = stationStillFrame(stripStationHeading(a.description || a.image_prompt || a.prompt), refCharacters);
     // 用户在「生图设置」里编辑的画面描述（api_prompt）优先于原始描述
     const savedPrompt = stationStillFrame(stripStationHeading(a.api_prompt), refCharacters);
-    const prompt = savedPrompt || stationStillFrame(stripStationHeading(a.image_prompt || a.description || a.prompt), refCharacters);
+    // 站位由转分镜规划：机位/轴线/人物走位必须原样带进生图提示词，只取「画面：」会丢掉走位，
+    // 生成结果就会和分镜的机位、人物位置对不上。
+    const planText = String(a.station_plan || '').trim();
+    const prompt = savedPrompt || (planText ? `${planText}\n画面：${baseBody}` : baseBody);
     // 站位图必须以同项目的人物 / 场景资产为参考。以前 blocked 写死 false，
     // 缺资产时也会静默提交一张纯文本生图，用户看不到任何"需要补充"的提示。
     // 场景参考图排第一：场景决定环境与光线，人物/道具随后；弹窗「实际参考图顺序」与
@@ -2745,15 +3582,17 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       ...missingTypes.map(t => `${t}资产（项目里还没有此类资产）`),
       ...noImageNames.map(n => `${n}（尚未生成图片）`),
     ];
-    // 以前只要缺任一类型就直接 blocked，导致人物图都齐了、只差一张场景图时
-    // 整个站位图都不生成（界面显示「站位图空缺」）。现在只要有至少一张可用参考图就放行，
-    // 缺失项降级成 warning 提示，不再阻断出图。
-    const blockedByAssets = refs.length === 0 && (missingTypes.length > 0 || noImageTypes.length > 0);
+    // 只要一张可用参考图都凑不出来就必须拦截：以前还要求「缺类型或缺图」才拦截，
+// 于是「人物/场景都有图但本站位一个都没匹配上」会静默退化成纯文本生图，
+// 出图人物和场景跟资产完全对不上。缺失项本身仍降级成 warning，不再单独阻断。
+    // 站位图必须「人物 + 场景资产都有图」才允许生成：只要求 refs 非空时会漏掉
+    // 「场景资产没图、但人物有图」的情况，出图场景与资产对不上。
+    const blockedByAssets = refs.length === 0 || missingTypes.length > 0 || noImageTypes.length > 0;
     const warningText = missing.length
       ? `以下素材缺图，本次未作为参考：${missing.join('、')}`
       : '';
     const blockingReason = blockedByAssets
-      ? `站位图需要根据人物和场景资产生成。${missingTypes.length ? '缺少资产定义：' + missingTypes.join('、') + '。' : ''}${noImageTypes.length ? '这些资产尚未生成图片：' + noImageTypes.join('、') + '。' : ''}请先到资产页补充。`
+      ? `站位图需要根据人物和场景资产生成。${missingTypes.length ? '缺少资产定义：' + missingTypes.join('、') + '。' : ''}${noImageTypes.length ? '这些资产尚未生成图片：' + noImageTypes.join('、') + '。' : ''}${!missingTypes.length && !noImageTypes.length ? '当前站位没有匹配到可用的人物 / 场景参考图。' : ''}请先到资产页补充，或在「参考图」里手动勾选。`
       : '';
     return {
       prompt,
@@ -2793,6 +3632,21 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       missing_types: m.missing_types,
       no_image_types: m.no_image_types,
       reference_count: m.reference_count,
+      action: { label: '去补充人物 / 场景资产', href: '/asset-gen?projectId=' + encodeURIComponent(projectId || '') },
+    };
+  }
+  // 显式提交的参考图必须至少有一张：站位图不能退化成纯文本生图。
+  // 服务端兜底注入只是防「前端漏传」，用户主动清空参考图后不应再自动补齐。
+  function stationMissingRefsError(item, projectId) {
+    const type = String(item?.asset_type || '');
+    const asset = item?.id ? S.getExtractedAsset(item.id) : null;
+    if (type !== '人物站位' && (!asset || asset.type !== '人物站位')) return null;
+    const refs = Array.isArray(item?.ref_urls) ? item.ref_urls.filter(Boolean) : [];
+    if (refs.length) return null;
+    return {
+      error: '站位图必须至少传入 1 张参考图（人物或场景）才能生成',
+      code: 'station_missing_reference_images',
+      reference_count: 0,
       action: { label: '去补充人物 / 场景资产', href: '/asset-gen?projectId=' + encodeURIComponent(projectId || '') },
     };
   }
@@ -2880,6 +3734,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     delete b.reset_prompt;
     // 恢复原始描述：清空用户编辑过的画面描述，并恢复使用基准站位图
     if (resetPrompt) { b.api_prompt = ''; b.use_base = true; }
+    // 前端编辑面板把集数写成 E04；这里统一成「第4集」，否则同一资产会出现两种集数写法。
+    if (Array.isArray(b.episodes)) {
+      b.episodes = [...new Set(b.episodes.map((e) => {
+        const m = String(e).trim().match(/^E(\d+)$/i);
+        return m ? `第${Number(m[1])}集` : String(e).trim();
+      }).filter(Boolean))];
+    }
     const current = S.getExtractedAsset(req.params.id);
     if (current && current.variant_type === 'derivative' && current.variant_of && typeof b.description === 'string') {
       const base = S.getExtractedAsset(current.variant_of);
@@ -3318,6 +4179,113 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return parts.filter(Boolean).join('\n');
   }
 
+  // 站位参考图在提示词里的「文件N是谁」声明依赖真实上传顺序：
+  // 前端可能带 ref_urls（asset://id 或 /static 地址），后台自动继续时可能不带，
+  // 这里统一还原成「第几张 = 哪个资产」，编号与实际提交顺序严格一一对应。
+  function stationRefAssetOf(raw, projectAssets) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    const m = s.match(/^asset:\/\/(.+)$/);
+    if (m) {
+      const id = decodeURIComponent(m[1]);
+      const hit = projectAssets.find((a) => String(a && a.id) === id);
+      if (hit) return hit;
+      try { return S.getExtractedAsset(id); } catch (_) { return null; }
+    }
+    return projectAssets.find((a) => a && (String(a.image_url || '') === s
+      || String(a.station_ref_url || '') === s)) || null;
+  }
+  function stationSubmittedRefs(rawRefs, projectId, dbAsset) {
+    let projectAssets = [];
+    try { projectAssets = S.listExtractedAssets(projectId) || []; } catch (_) { projectAssets = []; }
+    const list = Array.isArray(rawRefs) ? rawRefs : [];
+    if (list.length) {
+      return list.map((raw, i) => {
+        const asset = stationRefAssetOf(raw, projectAssets);
+        return {
+          index: i + 1, asset,
+          name: String((asset && asset.name) || '').trim(),
+          type: String((asset && asset.type) || '').trim(),
+        };
+      });
+    }
+    // 没带 ref_urls：退回 manifest 的结构化参考图（顺序同为 场景→人物→道具）
+    try {
+      const refs = (dbAsset ? buildStationManifest(dbAsset) : null)?.refs || [];
+      return refs.map((r, i) => ({
+        index: i + 1, asset: assetByIdSafe(r.asset_id),
+        name: String(r.name || '').trim(), type: String(r.type || '').trim(),
+      }));
+    } catch (_) { return []; }
+  }
+  // 【本张站位图的人物与画面约束】块。框架（不是固定文案）：
+  //   1) 单帧约定：一次只画一个时刻的一幅完整画面，不拼图、不把连续动作画成多个同一人物；
+  //   2) 出场角色与可见范围：名单去重，逐个完整入画；有群体角色才补群像约定；
+  //   3) 逐张参考图的职责：场景图校正建筑/陈设/光线，角色图校正外形与服装，道具图校正形制与尺寸；
+  //   4) 收尾：站位只按「画面」段执行，画外人物与画面段之外的物件不得添加。
+  // 文案全部由实际参考图推导，不绑定某一部剧的场景/角色。
+  const STATION_IDENTITY_SLOTS = ['gender_age', 'body', 'hair', 'face', 'features', 'skin', 'wardrobe', 'signature'];
+  const STATION_GROUP_RE = /(群|众|人群|众人|群像|百姓|村民|士兵|兵卒|侍卫|宾客|随从|仆从|人马|军队|弟子|长老)/;
+  function stationIdentityFeature(asset) {
+    const desc = String((asset && asset.description) || '');
+    let parsed = {};
+    try { parsed = assetPrompt.parseIdentity(desc) || {}; } catch (_) { parsed = {}; }
+    // 描述里没有结构化身份时，退回资产上的 identity 字段（导入 / 老资产）
+    const stored = (asset && asset.identity && typeof asset.identity === 'object') ? asset.identity : {};
+    const placeholder = /未描写|未提及|未设定|未提供|无原文外貌依据|无外貌依据|无描写|不详|未知|无资料|无$/;
+    const parts = [];
+    for (const slot of STATION_IDENTITY_SLOTS) {
+      const raw = String(parsed[slot] || stored[slot] || '').trim();
+      if (!raw) continue;
+      for (const piece of raw.split(/[，,]/).map((x) => x.trim())) {
+        if (!piece || placeholder.test(piece)) continue;
+        if (!parts.includes(piece)) parts.push(piece);
+      }
+    }
+    return parts.join('，').replace(/[。.]$/, '');
+  }
+  function stationRefConstraintBlock(entries, dbAsset) {
+    const refs = Array.isArray(entries) ? entries.filter(Boolean) : [];
+    if (!refs.length) return { fileLine: '', block: '' };
+    const fileLine = '文件' + refs.map((e, i) => `${i + 1}是${e.name || '参考图'}`).join('，文件') + '。';
+    const chars = refs.filter((e) => e.type === '人物' && e.name);
+    const props = refs.filter((e) => e.type === '道具' && e.name);
+    const sceneRef = refs.find((e) => e.type === '场景' && e.name);
+    // 场景参考图缺失时用剧本标题兜底，保证「场景以谁为准」始终有指向
+    const sceneName = sceneRef ? sceneRef.name : String((dbAsset && dbAsset.ref_scene_name) || '').trim();
+    const cast = chars.length
+      ? chars.map((e) => e.name)
+      : (Array.isArray(dbAsset && dbAsset.ref_characters)
+        ? dbAsset.ref_characters.map((n) => String(n || '').trim()).filter(Boolean) : []);
+    const lines = [
+      '【本张站位图的人物与画面约束】',
+      '只生成一个时刻的一幅完整画面；不分屏、不拼图，不把连续动作画成多个同一人物。',
+    ];
+    if (cast.length) {
+      lines.push(`本张出场角色：${cast.join('、')}。每个角色只出现一次，不得分身、不得重复出现在两处。`);
+      if (cast.some((n) => STATION_GROUP_RE.test(n))) {
+        lines.push('名单中的群体角色按群像整体表现，不把同一张脸复制成多个人。');
+      }
+      lines.push(`可见范围：${cast.join('、')}${cast.length > 1 ? '均' : ''}完整入画，不被画面边缘裁切。`);
+    }
+    if (sceneName) {
+      const at = sceneRef ? `文件${sceneRef.index}的` : '';
+      lines.push(`场景以${at}场景设定图${sceneName ? `（${sceneName}）` : ''}为准：建筑结构、陈设位置、材质与光线方向照抄，不得新增画面段之外的建筑、门窗与家具。`);
+    }
+    for (const e of chars) {
+      lines.push(`${e.name}的外形、发型与服装以文件${e.index}的角色设定图校正，不得与其他角色互换。该设定图的多视角都属于同一角色，不能复制成多人，也不能贴进背景当路人。`);
+      const feature = stationIdentityFeature(e.asset);
+      if (feature && feature.length >= 8) lines.push(`${e.name}身份特征：${feature}。`);
+      // 描述里只有「女性，中年」这类残句时不写，改成交给设定图，避免模型自由发挥脸和衣服。
+      else lines.push(`${e.name}身份特征：以文件${e.index}的角色设定图为唯一依据，外形与服装逐项对照，不得重新设计。`);
+    }
+    for (const e of props) {
+      lines.push(`${e.name}的形制、材质与尺度以文件${e.index}的道具设定图为准，不得改变比例与结构。`);
+    }
+    lines.push('人物位置、朝向、相互距离与遮挡关系严格按「画面」段执行；画外人物、以及画面段之外的角色与陈设不得添加。');
+    return { fileLine, block: lines.join('\n') };
+  }
+
   // 真正提交一次资产生图（2026-12-08 第二轮 r1-4）：
   // 拼提示词 → 风格注入 → 调底层生图 → 写 job.response → patch 资产。
   // job 由调用方先建好；「首次提交」与「变体等待主版完成后自动继续」共用此函数，
@@ -3413,6 +4381,17 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const dbAsset = assetByIdSafe(b.id);
     const assetType = String((dbAsset && dbAsset.type) || b.asset_type || '');
     let refUrls = await ensureVariantBaseRef(b.id, await resolveImageRefUrls(b.ref_urls));
+    // 前端漏传 / 后台自动继续时，站位图不能退化成纯文生图：按结构化参考图兜底注入，
+    // 否则提示词里声明了「文件1是…」却没有图，模型只能凭空编人。
+    if (assetType === '人物站位' && !refUrls.length && dbAsset) {
+      try {
+        const fallbackRefs = ((buildStationManifest(dbAsset) || {}).refs || [])
+          .map((r) => String(r.url || '')).filter(Boolean).slice(0, STATION_MAX_REFERENCE_IMAGES);
+        if (fallbackRefs.length) refUrls = await resolveImageRefUrls(fallbackRefs);
+      } catch (e) {
+        log.warnw?.('站位参考图兜底失败', { asset_id: b.id || null, error: e.message });
+      }
+    }
     // 严格对齐梦漫：站位参考图直接用资产库原图（多视图拼图），不做裁剪。
     // 一致性靠「文件N是谁」前缀 + 结构化字段绑定 + 主体数校验保证。
     // 历史 swapStationRefCrops 裁剪链路已停用（函数保留仅为不再引用的旧数据兼容）。
@@ -3428,13 +4407,27 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (assetType === '人物站位') {
       const src = String((dbAsset && (dbAsset.image_prompt || dbAsset.description))
         || b.image_prompt || b.prompt || b.asset_name || '');
-      rawPrompt = stationPromptWithTemplate(assetPrompt.stripStyleText(src).text,
-        (dbAsset && dbAsset.station_prompt_override) || b.station_prompt_override);
+      const override = (dbAsset && dbAsset.station_prompt_override) || b.station_prompt_override;
+      const body = assetPrompt.stripStyleText(src).text;
+      // 参考图张数以真正提交的为准（可能被上限截断），编号始终跟 ref_urls 顺序对齐。
+      // 一张图都没带上时不写「文件N」声明，避免提示词指向不存在的参考图。
+      let entries = refUrls.length ? stationSubmittedRefs(b.ref_urls, projectId, dbAsset) : [];
+      if (refUrls.length && entries.length > refUrls.length) entries = entries.slice(0, refUrls.length);
+      const framed = stationRefConstraintBlock(entries, dbAsset);
+      const parts = [];
+      if (framed.fileLine && !/文件\s*1\s*是/.test(body)) parts.push(framed.fileLine);
+      parts.push(body);
+      if (framed.block && body.indexOf('【本张站位图的人物与画面约束】') < 0) parts.push(framed.block);
+      rawPrompt = stationPromptWithTemplate(parts.filter(Boolean).join('\n'), override);
       const edited = String((dbAsset && dbAsset.edited_image_prompt) || '').trim();
       if (edited) rawPrompt += '\n' + assetPrompt.stripStyleText(edited).text;
     } else if (assetType === '人物') {
       const template = projectPromptTemplate(projectId, '人物');
-      if (dbAsset && dbAsset.variant_type === 'derivative') {
+      const editedPrompt = String((dbAsset && dbAsset.edited_image_prompt) || '').trim();
+        if (editedPrompt) {
+          // 人物也支持自定义出图提示词（对齐梦漫：提示词单独一栏，可改、自动保存、出图直接用它）
+          rawPrompt = [assetPrompt.stripStyleText(editedPrompt).text, template].filter(Boolean).join('\n');
+        } else if (dbAsset && dbAsset.variant_type === 'derivative') {
         // 变体：身份逐字复制主版，只允许改服饰/状态；身份字段不读变体自身。
         const baseAsset = assetByIdSafe(dbAsset.variant_of);
         const composed = assetPrompt.composeVariantPrompt(baseAsset, dbAsset, { template });
@@ -3612,6 +4605,11 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       no_image_types: blocked.no_image_types, reference_count: blocked.reference_count,
       action: blocked.action,
     });
+    // 一张参考图都没传的站位图直接拒绝，避免静默退化成纯文本生图。
+    const missingRefs = stationMissingRefsError(b, projectId);
+    if (missingRefs) return fail(res, missingRefs.error, 409, {
+      code: missingRefs.code, reference_count: 0, action: missingRefs.action,
+    });
     // 变体生图强制主版有图（2026-12-08 第二轮），绕过前端直接调接口也拦住。
     const variantBlocked = variantBaseBlockError(b.id, projectId);
     if (variantBlocked) {
@@ -3676,7 +4674,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const tasks = new Array(items.length);
     // 参考图还原可能是网络 IO（远程图转 base64），串行提交会让整批等待很久。
     // 这里按前端传入的 concurrency 做有界并发，加快整批任务的创建与返回。
-    const concurrency = Math.max(1, Math.min(4, Number(req.body?.concurrency) || 3));
+    // 2026-12-15 通道池：同模型多密钥并发后，服务端上限从 4 提到 9（与前端批次上限一致）；
+    // 关闭通道池（单通道模式）时仍按原 4 路上限，避免把单个 key 压出 429。
+    const batchLimit = channelPool.isEnabled(db) ? 9 : 4;
+    const concurrency = Math.max(1, Math.min(batchLimit, Number(req.body?.concurrency) || 3));
     async function submitOne(index) {
       const item = items[index];
       const blocked = stationBlockError(item.asset_type, item.id, projectId);
@@ -3684,6 +4685,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         tasks[index] = {
           id: item.id, task_id: null, status: 'failed', error: blocked.error,
           code: blocked.code, action: blocked.action,
+        };
+        return;
+      }
+      const missingRefs = stationMissingRefsError(item, projectId);
+      if (missingRefs) {
+        tasks[index] = {
+          id: item.id, task_id: null, status: 'failed', error: missingRefs.error,
+          code: missingRefs.code, action: missingRefs.action,
         };
         return;
       }
@@ -3764,6 +4773,79 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       } catch (_) {}
     }
     return { imageUrl, assetId, status, error, genStatus };
+  }
+
+  // ── 生图后台对账：不依赖前端轮询也要把结果落回资产 ────────────────
+  // 历史表现：image_generations 早已 completed，资产却一直停在「排队提交」。
+  // 原因是回写只发生在 GET /api/tasks/:id 里，前端一停轮询就永远不落库；
+  // 另外 patchExtractedAsset 按 currentAccountId() 过滤，脱离请求上下文会 UPDATE 0 行且不报错。
+  if (!global.__naAssetImageReconcileTimer) {
+    global.__naAssetImageReconcileTimer = setInterval(() => {
+      const rows = (() => {
+        try {
+          return db.prepare(
+            "SELECT id, account_id, request, response FROM na_jobs "
+            + "WHERE kind='asset_image' AND status='processing' AND created_at >= ? ORDER BY created_at DESC LIMIT 40"
+          ).all(new Date(Date.now() - 6 * 3600 * 1000).toISOString());
+        } catch (_) { return []; }
+      })();
+      for (const job of rows) {
+        try {
+          const req = JSON.parse(job.request || '{}');
+          const resp = JSON.parse(job.response || '{}');
+          const assetId = req.id;
+          const genId = Number(resp.gen_id || (resp.raw && resp.raw.id) || 0);
+          if (!assetId) continue;
+          if (!genId) {
+            // 任务卡片建了但底层从没生成出 image_generations（提交阶段中断/进程重启）：
+            // 以前这里直接 continue，资产就永远停在「排队提交」，前端一直转圈。
+            // 超过 10 分钟仍没有生成记录，判定为孤儿任务，把资产放回可重试状态。
+            const ageMs = Date.now() - (Date.parse(job.created_at || '') || 0);
+            if (ageMs < 10 * 60 * 1000) continue;
+            const release = () => {
+              const a = S.getExtractedAsset(assetId) || {};
+              S.patchExtractedAsset(assetId, {
+                status: a.image_url ? 'done' : 'idle',
+                task_id: '', task_phase: '', task_message: '',
+                task_error: '任务未创建成功，请重新生成',
+              });
+              S.updateJob(job.id, { status: 'failed', error: '任务未创建成功，请重新生成', finished_at: S.now() });
+            };
+            if (job.account_id) requestContext.runWithUser({ account_id: job.account_id }, release);
+            else release();
+            continue;
+          }
+          const ig = db.prepare('SELECT id, status, image_url, local_path, error_msg FROM image_generations WHERE id=?').get(genId);
+          if (!ig) continue;
+          if (ig.status === 'completed') {
+            const url = ig.local_path ? '/static/' + ig.local_path : ig.image_url;
+            if (!url) continue;
+            const settle = () => {
+              const saved = S.patchExtractedAsset(assetId, {
+                image_url: url, status: 'done', task_phase: '生成完成',
+                task_message: '图片已生成并保存', task_error: '',
+              });
+              if (saved) S.ensureAssetLibraryLink(saved);
+              // updateJob 同样按 currentAccountId() 过滤，必须留在账号上下文里执行
+              S.updateJob(job.id, { status: 'done', response: { image_url: url }, finished_at: S.now(), error: null });
+            };
+            if (job.account_id) requestContext.runWithUser({ account_id: job.account_id }, settle);
+            else settle();
+          } else if (ig.status === 'failed') {
+            const message = ig.error_msg || '图片服务返回失败';
+            const settle = () => {
+              S.patchExtractedAsset(assetId, { status: 'failed', task_phase: '生成失败', task_error: message });
+              S.updateJob(job.id, { status: 'failed', error: message, finished_at: S.now() });
+            };
+            if (job.account_id) requestContext.runWithUser({ account_id: job.account_id }, settle);
+            else settle();
+          }
+        } catch (error) {
+          log.warnw?.('生图对账失败，跳过该任务', { job: job.id, error: error.message });
+        }
+      }
+    }, 15000);
+    if (global.__naAssetImageReconcileTimer.unref) global.__naAssetImageReconcileTimer.unref();
   }
 
   router.get('/tasks/:id', (req, res) => {
@@ -3913,13 +4995,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       status: done ? 'done' : (failed ? 'failed' : 'processing'),
       done: done || failed,
       assets: j?.response?.assets || [],
-      generated_assets: j?.response?.assets || [],
+      generated_assets: j?.response?.generated_assets || j?.response?.assets || [],
       reference_image_tasks: [],
     };
     // 资产提取结果必须带上剧本版本/覆盖核对信息：前端据此判断旧结果是否
     // 仍对应当前剧本。此前字段缺失导致点击「生成资产」被前端静默拦截，
     // 页面无任何可见反馈，看起来像按钮没反应。
-    for (const key of ['source_script_version', 'coverage_review', 'extraction_stats', 'prop_status', 'dry_run', 'asset_episode_numbers', 'station_count', 'scene_count', 'asset_progress', 'perf']) {
+    for (const key of ['source_script_version', 'coverage_review', 'extraction_stats', 'prop_status', 'dry_run', 'asset_episode_numbers', 'station_count', 'scene_count', 'new_count', 'asset_progress', 'perf']) {
       if (j?.response?.[key] !== undefined) payload[key] = j.response[key];
     }
     // 逐集进度补一份到顶层，兼容只读 phase/progress_percent 的旧前端分支。
@@ -3983,6 +5065,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     try {
       const script = S.getScript(projectId);
       const source = String(script.content || '').trim();
+      // 出场证据只看正文：场景头的「人物：A、B、C」只是名单，正文里没有动作/台词的人
+      // 不是出场角色。名单行参与计数会把只在名单里出现的人建成资产（2026-12-13）。
+      const castLineRe = /^\s*(?:\*\*)?\s*(?:人物|角色|出场人物|主要人物|人物表|本场人物)\s*[:：]/;
+      const evidenceSource = source.split('\n').filter((line) => !castLineRe.test(line)).join('\n');
+      // 场景同理：对白里提到的地名不算出场场景，只有画面/动作描述才算。
+      const dialogueLineRe = /^\s*[\u4e00-\u9fa5A-Za-z0-9·]{1,8}(?:[（(][^）)]{0,20}[）)])?\s*[:：]/;
+      const sceneEvidenceSource = evidenceSource.split('\n').filter((line) => !dialogueLineRe.test(line)).join('\n');
+      // 剧本指纹：剧本没变时锁定已定稿的人物外观（避免重提取换脸）；剧本改了才允许重设。
+      const sourceHash = crypto.createHash('sha1').update(source).digest('hex').slice(0, 12);
     // 全剧对白说话人名单：道具专项有时会把人物当道具吐回来，用这份名单兜底剔除。
     const speakerKeys = new Set();
     {
@@ -4016,16 +5107,25 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 旧实现用 LLM 从全文自由提取，每次条数随机且随机 id 累积，数量永远对不上。
       if (stationOnly) {
         const result = await buildStationAssets(S, projectId, source);
+        // 站位提取只产出站位资产：回包必须带项目完整资产表，
+        // 否则前端用它覆盖本地列表后，人物/场景/道具计数会变成 0，
+        // 只有刷新页面重新拉 /api/extracted-assets 才恢复。
+        const allAssets = S.listExtractedAssets(projectId);
         S.updateJob(genId, { status: 'done', response: {
-          assets: result.assets, generated_assets: result.assets,
+          assets: allAssets, generated_assets: result.assets,
           source_script_version: scriptVersion,
           source_script_matches_current: true,
           coverage_review: { status: 'complete', unresolved: [] },
           asset_episode_numbers: (Array.isArray(body?.episodes) ? body.episodes : [])
             .map(episodeNumberAny).filter(n => Number.isSafeInteger(n) && n > 0),
           station_count: result.assets.length,
+          new_count: result.assets.length,
           scene_count: result.scene_count,
         } });
+        // 识别站位后马上出图：只补缺图，人物/场景资产图作为参考，参考不齐的写明原因。
+        void autoGenerateStationImages(projectId)
+          .then((r) => log.info?.('站位图自动生成', { project_id: projectId, ...r }))
+          .catch((e) => log.warnw?.('站位图自动生成失败', { project_id: projectId, error: e.message }));
         return;
       }
       // 按集分别提取再合并：旧实现把整剧 slice(0,12000) 丢给模型，多集时后面的集
@@ -4043,6 +5143,40 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const t = String(text || '');
         if (t.trim().length > String(episodeMap[n] || '').trim().length) episodeMap[n] = t;
       });
+      // 分场分镜剧本用「4-1 日 内 餐厅」这种场次编号代替「第4集」标题：
+      // 旧逻辑认不出集号，整部剧本兜底成第1集，人物/道具的 episodes 全被写成「第1集」。
+      // 这里按场次头的集号重新切集，且只在剧本没有「第N集」标题时覆盖，避免误伤正常剧本。
+      function splitSceneSeqSections(text) {
+        const out = {};
+        let curEp = 0;
+        let buf = [];
+        const push = () => {
+          if (!curEp) return;
+          const t = buf.join('\n').trim();
+          if (t) out[curEp] = out[curEp] ? out[curEp] + '\n' + t : t;
+        };
+        for (const line of String(text || '').split(/\r?\n/)) {
+          const s = line.replace(/^\s*#{1,6}\s*/, '').replace(/^#+\s*/, '')
+            .replace(/^\s*\*+\s*/, '').replace(/\s*\*+\s*$/, '').replace(/\s*#+\s*$/, '').trim();
+          const m = s.match(/^(\d+)\s*[-－—]\s*\d+\s+(.+)$/);
+          if (m && /(内|外)/.test(m[2])) {
+            const ep = Number(m[1]) || 0;
+            if (ep !== curEp) { push(); curEp = ep; buf = []; }
+            buf.push(line);
+            continue;
+          }
+          if (curEp) buf.push(line);
+        }
+        push();
+        return out;
+      }
+      if (!/^\s*第\s*[0-9一二两三四五六七八九十百零〇]+\s*集/m.test(source)) {
+        const seqEps = splitSceneSeqSections(source);
+        if (Object.keys(seqEps).length) {
+          for (const k of Object.keys(episodeMap)) delete episodeMap[k];
+          Object.entries(seqEps).forEach(([k, t]) => { episodeMap[Number(k)] = t; });
+        }
+      }
       const allEpisodes = Object.keys(episodeMap).map(Number).sort((a, b) => a - b);
       const requested = (Array.isArray(body?.episodes) ? body.episodes : [])
         .map(episodeNumberAny).filter(n => Number.isSafeInteger(n) && n > 0);
@@ -4065,7 +5199,11 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         + '\n\n【人物描述字段要求（服务端强制）】\n'
         + '- description/image_prompt 只写人物外观：性别、年龄感、五官、脸型、发型（款式/颜色/长度）、肤色、体型、服饰、配饰、标志性特征。\n'
         + '- 禁止在人物描述里写：场景与地点、环境与陈设、剧情动作与事件、其他人物、道具互动、情绪事件、镜头语言（景别/运镜/机位）。\n'
-        + '- 同一人物的状态变化（受伤/湿透/换装）写到独立的 state 字段，不要混进 description。';
+        + '- 同一人物的状态变化（受伤/湿透/换装）写到独立的 state 字段，不要混进 description。\n'
+        + '\n【以正文为准：名单不算出场】\n'
+        + '- 角色/场景是否要建资产只看剧本正文：▲ 动作行、画面描述、有明确说话人的台词才算「出场」。\n'
+        + '- 场景头「人物：A、B、C」只是名单，正文里没有动作和台词的不要输出；对白里提到的人名、地名同样不算出场。\n'
+        + '- 只在台词里被提到、从未出场的角色，不要输出。';
       // 后台「场景提取」(code=code) /「道具提取」(code=co) 模板作为品类细则注入。
       // 这两条模板本身是「只提取单品类」的完整 system 提示词，直接当 system 会与三品类提取
       // 冲突，因此只取其细则部分（跳过「本次任务：只提取XX」首句），作为 user prompt 的
@@ -4383,6 +5521,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const propPassPrompt = '只从下面的剧本全文（含对白）提取道具/物件资产，人物与场景一律不要输出。\n'
           + '严格只输出 JSON 数组，每个元素字段：type 固定为"道具"、name、description、image_prompt、episodes。\n'
           + '逐场景扫描：每个场景都检查兵器、祭祀器具、器皿、药品、信物、香具、灯具、绳索、骨片、牌位、饰品；出现一次也列出，宁可多列不要漏。\n'
+          + '现代/都市题材同样要抓全：饮品与食物（冰水、汤、酒、咖啡、面膜类护理品）、穿戴（衬衫、睡裙、睡袍、内衣、底裤、高跟鞋、拖鞋）、家具陈设（餐桌、单人沙发、坐垫、茶几）、容器（杯、碗、瓶）。\n'
+          + '只提完整物件，不拆部件：扶手、靠背、椅背、椅腿、桌腿、把手、抽屉、灯罩、瓶盖这类零件属于所属整体道具，一律并入整体名（沙发扶手 → 沙发），不要单独建卡。\n'
           + 'description 与 image_prompt 只写物件本身的材质、尺寸、颜色、磨损与标志性特征，禁止写人物姓名与动作。\n'
           + 'name 只写物件本体名称，不要写（折断）（碎裂）等状态后缀，也不要写「断裂的XX」「破碎的XX」这类状态前缀，状态变体由系统另行生成。\n'
           + '香火、烟气、灰烬、横梁、石柱、石砖、地面、山雾是环境现象或建筑结构，不算道具；手持小物、祭祀器具、器皿、兵器才算。\n'
@@ -4391,7 +5531,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + `\n第${ep}集剧本：\n` + chunkText.slice(0, 18000);
         const charPassPrompt = '只从下面的剧本全文（含对白）提取人物资产，场景与道具一律不要输出。\n'
           + '严格只输出 JSON 数组，每个元素字段：type 固定为"人物"、name、description、image_prompt、gender、age、role、aliases、evidence、episodes、appearance{build,hair,face,skin}、outfit{top,bottom,outerwear,shoes,accessories}、marks[]、inferred_fields[]。\n'
-          + '剧本里所有有可见动作、有台词、或推动情节的人物都列出来；只在台词里被提到、从未出场的角色也列出并标 role="提及未出场"。\n'
+          + '只列出真正出场的人物：有 ▲ 动作、有画面描述、或有台词的说话人本人；只在台词里被提到、或只出现在场景头「人物：」名单里的人一律不要输出。\n'
           + 'description 是定妆说明：一段话 60–180 字，顺序为年龄段与性别→体型→发型→脸型五官→肤色→服饰→标志特征；只写外貌与服饰，禁止场景、动作、对白、其他人物、剧本符号与"未知"。剧本没写的按身份补全普通外貌并记入 inferred_fields。\n'
           + 'image_prompt 与 description 同源，只能是上面这些外观字段的拼装，单条不超过 120 字；禁止出现场景标题、▲动作行、引号台词、人物动作、地点环境或其他人物姓名。\n'
           + 'gender 必须根据称谓、代词、身份描写、姓名习惯推断为 男/女，只有完全无线索才写"信息未知"。\n'
@@ -4404,13 +5544,26 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           callAssetModel('assets-chars', charPassPrompt, systemPrompt, 8192, 90000),
         ]);
         // 主提取是基底：失败则本集记入 failures（旧口径一致，不做静默降级）。
-        if (!Array.isArray(mainRes.arr) || !mainRes.arr.length) {
-          failures.push(`${chunkLabel}：${mainRes.error || '模型未返回可解析的资产'}`);
-          continue;
+        // 主提取是基底；失败时先用「道具/人物专项」返回兜底，三路全失败才记失败。
+        // 旧实现主提取一失败就 continue，模型偶尔吐一段不可解析的 JSON 就整集没有资产，
+        // 页面表现就是「提取不出资产、生成不了图」。
+        let arr = Array.isArray(mainRes.arr) ? mainRes.arr : [];
+        const salvaged = !arr.length;
+        if (salvaged) {
+          arr = [
+            ...(Array.isArray(propRes.arr) ? propRes.arr.map((x) => ({ ...x, type: '道具' })) : []),
+            ...(Array.isArray(charRes.arr) ? charRes.arr : []),
+          ];
+          if (!arr.length) {
+            failures.push(`${chunkLabel}：${mainRes.error || '模型未返回可解析的资产'}`);
+            continue;
+          }
+          log.warnw?.('主提取失败，已用道具/人物专项结果兜底', {
+            label: chunkLabel, count: arr.length, error: mainRes.error || '',
+          });
         }
-        const arr = mainRes.arr;
-        if (!Array.isArray(propRes.arr)) failures.push(`${chunkLabel}：${propRes.error || '道具补提未返回可解析数组'}`);
-        else for (const x of propRes.arr) arr.push({ ...x, type: '道具' });
+        if (!salvaged && !Array.isArray(propRes.arr)) failures.push(`${chunkLabel}：${propRes.error || '道具补提未返回可解析数组'}`);
+        else if (!salvaged) for (const x of propRes.arr) arr.push({ ...x, type: '道具' });
         // 确定性道具候选：动作句里的强信号补齐模型漏掉的低频道具（逐集扫描并保留集号）。
         for (const cEp of chunkEpNums) {
           for (const c of inferPropCandidates(episodeTextOf(cEp))) {
@@ -4425,8 +5578,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         }
         // 人物专项补提：主 prompt 一次带三类，偶发只回主角、漏掉妇人和幼童这类配角。
         // 失败必须记录并重试，不允许静默吞掉（旧实现 catch 后什么都不做）。
-        if (!Array.isArray(charRes.arr)) failures.push(`${chunkLabel}：${charRes.error || '人物补提未返回可解析数组'}`);
-        else for (const x of charRes.arr) {
+        if (!salvaged && !Array.isArray(charRes.arr)) failures.push(`${chunkLabel}：${charRes.error || '人物补提未返回可解析数组'}`);
+        else if (!salvaged) for (const x of charRes.arr) {
           // 人物专项偶尔会把器物/地点也列进来；尊重模型显式给的 type，别一律强转成人物，
           // 否则「环首刀」「山神庙」会被挂成人物卡。
           const t = String(x?.type || '').trim();
@@ -4463,6 +5616,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           // 产出 "任务判定 / "异常 / "00 / "01 / 系统音 / 系统 这类垃圾人物。
           // 真实人物名不会以引号开头，也不会是纯数字代号或"系统音"这类提示词。
           if (type === '人物') {
+            // 模型历史上被要求把「提及未出场」也列出来；这类不是出场角色，直接拒收。
+            if (/提及未出场|未出场|只在台词|仅被提及/.test(String(a.role || '') + String(a.appearance_status || ''))) continue;
             const junkName = /^["'「“『]/.test(name)                       // 引号开头的字幕文字
               || /^(系统音|系统|旁白|画外音|环境音|音效|BGM|字幕|画面文字)$/i.test(name)
               || /^\d{1,3}$/.test(name);                                   // 纯数字代号 "00/"01
@@ -4512,6 +5667,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             const pp = /^(.+?)[（(]([^（）()]+)[）)]$/.exec(name);
             if (pp && !/^(折断|破损|碎裂|断裂|烧毁|残刀|残破|断牌|断)$/.test(pp[2])) name = pp[1].trim();
             if (!name || name.length > 8) continue;
+            // 部件不是独立道具：「沙发扶手 / 椅背 / 桌腿 / 门把手」属于整体物件的一部分，
+            // 直接并回整体道具（沙发扶手 → 沙发）；剥不出整体名的整条丢弃。
+            const partHit = /(扶手|靠背|椅背|椅座|椅面|坐板|背板|侧板|桌腿|桌脚|桌角|桌沿|椅腿|椅脚|底座|脚垫|垫脚|把手|拉手|轮子|抽屉|灯罩|灯座|瓶盖|瓶塞|壶盖|杯盖|杯垫|软包|骨架)$/.exec(name);
+            if (partHit) {
+              const parentName = name.slice(0, name.length - partHit[1].length).trim();
+              if (parentName.length < 2) continue;
+              name = parentName;
+            }
             if (/[将把被给在向从着了的地得住与和及、]/.test(name)) continue;
             if (/(横梁|石柱|石砖|地面|山雾)/.test(name)) continue;
             if (/^(香火|烟气|灰烬|横梁|粗横梁|石柱|石砖|地面|山雾|神像|泥塑|供桌|庙门|神台|山道|村口|水沟|石渠|茶桌|茶盖|茶盏|粪桶|木盆|石子|紫檀|青瓷)/.test(name)) continue;
@@ -4581,13 +5744,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           if (type === '场景') {
             if (sceneHeadings.length
               ? !sceneHeadings.some((h) => sceneNameScore(h, name) >= 0.5)
-              : narrationOccurrences(name, a.aliases, source) < MIN_NARRATION_OCCURRENCES) continue;
+              : narrationOccurrences(name, a.aliases, sceneEvidenceSource) < MIN_NARRATION_OCCURRENCES) continue;
           } else if (type === '道具') {
             // 道具来自「只提道具」的专项补提，已从叙述段取材；其名字与剧本字面常不完全一致
             // （「玄铁残片」vs「黑色玄铁片」），不再按字面出现次数砍，否则低频道具整类丢失。
           } else if (variantInfo
-            ? narrationOccurrences(variantInfo.base, a.aliases, source) < MIN_NARRATION_OCCURRENCES
-            : narrationOccurrences(name, a.aliases, source) < MIN_NARRATION_OCCURRENCES) continue;
+            ? narrationOccurrences(variantInfo.base, a.aliases, evidenceSource) < MIN_NARRATION_OCCURRENCES
+            : narrationOccurrences(name, a.aliases, evidenceSource) < MIN_NARRATION_OCCURRENCES) continue;
 
           // 同物异名合并：主提取与道具专项常给出「瓷瓶 / 金纹瓷瓶」「树枝 / 枯树枝」两种写法，
           // 互为子串且长度接近时并入已有条目，避免同一物件出现多张卡。
@@ -4832,15 +5995,25 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         for (const raw of (sc.speakers || [])) {
           const nm = String(raw || '').trim();
           if (!nm || nm.length > 12) continue;
+          if (/^(无|略|同上|全员|众人|群众|群演|路人|路人甲|所有人|旁白|画外音)$/.test(nm)) continue;
           const k = '人物|' + assetNameKey(nm);
           if (merged.has(k)) continue;
+          // 「林薇（睡袍）」这类变体已覆盖本名时不再重复建一条原版。
+          const nk0 = assetNameKey(nm);
+          const covered = [...merged.values()].some((v) => v.type === '人物' && v.variant_type !== 'derivative'
+            && ((v.aliases || []).some((al) => assetNameKey(al) === nk0)
+              || (Math.min(assetNameKey(v.name).length, nk0.length) <= 4 && commonSubstrLen(assetNameKey(v.name), nk0) >= 2)));
+          if (covered) continue;
           const idx = source.indexOf(nm);
           const snippet = idx >= 0
-            ? source.slice(Math.max(0, idx - 40), idx + 180).replace(/\s+/g, ' ').trim()
-            : nm;
+            ? source.slice(Math.max(0, idx - 60), idx + 220).replace(/\s+/g, ' ').trim()
+            : '';
+          // 不再把剧本原文当描述/提示词（原文会被生图模型当画面内容，且校验后只剩「身着常见日常服装」）。
+          // 这里只留原文依据，外貌由后面的「外观设定」统一设计。
           merged.set(k, {
-            type: '人物', name: nm, description: snippet, image_prompt: snippet,
-            gender: inferGender(nm, snippet) || '信息未知', age: inferApproxAge({}), role: '配角', aliases: [],
+            type: '人物', name: nm, description: '', image_prompt: '',
+            gender: inferGenderSmart(nm, snippet || source), age: '', role: '配角', aliases: [],
+            evidence: snippet,
             episodes: [`第${sc.episode}集`],
           });
         }
@@ -4866,11 +6039,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             if (samePerson) continue;
             const idx = source.indexOf(nm);
             const snippet = idx >= 0
-              ? source.slice(Math.max(0, idx - 40), idx + 180).replace(/\s+/g, ' ').trim()
-              : nm;
+              ? source.slice(Math.max(0, idx - 60), idx + 220).replace(/\s+/g, ' ').trim()
+              : '';
             merged.set(k, {
-              type: '人物', name: nm, description: snippet, image_prompt: snippet,
-              gender: inferGender(nm, snippet) || '信息未知', age: inferApproxAge({}), role: '配角', aliases: [],
+              type: '人物', name: nm, description: '', image_prompt: '',
+              gender: inferGenderSmart(nm, snippet || source), age: '', role: '配角', aliases: [],
+              evidence: snippet,
               episodes: [`第${tn}集`],
             });
           }
@@ -4953,14 +6127,23 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           const parsed = assetDesc.parseFieldsFromText(
             [e.image_prompt, e.description].filter(Boolean).join('，'), e.gender, e.age,
           );
-          // 声线标注优先：剧本里「林菲（女声·青年…）」「富二代（男声·青年…）」比模型推断更可靠
+          // 声线标注优先：剧本里「林菲（女声·青年…）」「林薇（青年女音 骂）」比模型推断更可靠。
+          // 旧正则只认「女声」且顺序写死，写成「青年女音」就判不出来（女性角色被当成男性出图）。
           const tagSrc = `${e.evidence || ''} ${e.description || ''} ${String(source || '').slice(0, 8000)}`;
           try {
             const nmEsc = String(e.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const gM = nmEsc && tagSrc.match(new RegExp(nmEsc + '\\s*[（(]\\s*(男声|女声)'));
-            if (gM) e.gender = gM[1] === '男声' ? '男' : '女';
-            const aM = nmEsc && tagSrc.match(new RegExp(nmEsc + '\\s*[（(]\\s*(?:男声|女声)\\s*[·，,]?\\s*(儿童|少年|青年|中年|老年)'));
-            if (aM) e.age = aM[1];
+            const tagM = nmEsc ? tagSrc.match(new RegExp(nmEsc + '\\s*[（(]([^）)]{0,16})')) : null;
+            if (tagM) {
+              const tag = tagM[1];
+              const g = tag.match(/(男|女)(?:声|音)/);
+              if (g) e.gender = g[1];
+              const a = tag.match(/儿童|少年|青年|中年|老年/);
+              if (a) e.age = a[0];
+            }
+            if (!e.gender || e.gender === '信息未知') {
+              const smart = inferGenderSmart(e.name, `${tagSrc}`);
+              if (smart) e.gender = smart;
+            }
           } catch (_) {}
           const fields = {
             gender: e.gender,
@@ -5117,7 +6300,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           for (const e of entries.filter((x) => x.type === '人物' && x.variant_type !== 'derivative')) {
             const nm = String(e.name || '').trim();
             if (!nm) continue;
-            const re = new RegExp(`${nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^。；\\n]{0,30}?(?:换上|换穿|换成|改穿|穿上|披上)(?:了)?(?:一[条件套双])?([^，。；\\n]{2,16})`, 'g');
+            const re = new RegExp(`${nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^。；\\n]{0,30}?(?:换上|换穿|换成|改穿|穿上|披上|换好)(?:了)?(?:一[条件套双])?([^，。；\\n]{2,16})`, 'g');
             let m; let hit = '';
             while ((m = re.exec(srcText))) { if (m[1]) { hit = m[1].trim(); break; } }
             if (!hit || /主版|原版/.test(hit)) continue;
@@ -5137,11 +6320,23 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           if (e.type !== '人物' || e.variant_type !== 'derivative') continue;
           const base = mains.find((m) => assetNameKey(m.name) === assetNameKey(e.variant_of_name));
           const baseWardrobe = base ? String(base.description || base.wardrobe || base.__descFields?.outfit?.top || '') : '';
-          const change = String(e.state_description || e.variant_label || '').trim()
+          const baseNameForVariant = e.variant_of_name || (base && base.name) || '';
+          // 变体标签（如「睡袍」）就是变化本身：只用它拼描述，避免把主版外貌重复一遍导致校验失败。
+          const label = (String(e.name || '').match(/[（(]([^）)]+)[）)]/) || [])[1] || '';
+          // 剧本没写这个角色换这身衣服 → 丢弃，避免「苏媚（睡袍）」这种张冠李戴的变体。
+          const grounded = !label || !baseNameForVariant
+            || new RegExp(`${baseNameForVariant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^。；\\n]{0,30}?${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(String(source || ''));
+          if (!grounded) {
+            entries.splice(i, 1);
+            log.warnw?.('变体在剧本中找不到换装依据，已丢弃', { name: e.name });
+            continue;
+          }
+          const change = (label ? `换穿${label}` : '')
+            || String(e.state_description || e.variant_label || '').trim()
             || String(e.description || '').replace(/^基于[^，,]{1,20}[，,：:]/, '').trim();
           const vd = assetDesc.validateVariantDescription(
-            assetDesc.buildVariantDescription(e.variant_of_name || (base && base.name) || '', change),
-            e.variant_of_name || (base && base.name) || '', baseWardrobe,
+            assetDesc.buildVariantDescription(baseNameForVariant, change),
+            baseNameForVariant, baseWardrobe,
           );
           if (!vd.ok) {
             // 与主版无差异或全是脏内容：不建这个变体（宁可不建）
@@ -5154,6 +6349,178 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         }
       } catch (e) {
         log.warnw?.('人物 description 规范化失败，保留原值', { error: e.message });
+      }
+      // ── 人物外观设定（2026-12-12）────────────────────────────────────────
+      // 剧本绝大多数只写「谁说了什么」，不写长相。旧链路拿不到外貌字段就退化成
+      // 「中年，身着常见日常服装。」，面板没信息、生图还会按默认形象乱出（女角色出成男性）。
+      // 这里对字段不足的人物统一设计一套固定外观，写入 description / appearance / outfit / marks。
+      try {
+        const mains = entries.filter((e) => e.type === '人物' && e.variant_type !== 'derivative');
+        const mainNames = mains.map((e) => e.name).filter(Boolean);
+        const thinOf = (e) => {
+          const f = e.__descFields || {};
+          const ap = f.appearance || {};
+          const of = f.outfit || {};
+          const filled = [ap.build, ap.hair, ap.face, ap.skin, of.top, of.bottom, of.shoes]
+            .filter((x) => String(x || '').trim()).length;
+          const desc = String(e.description || '');
+          const ipText = String(e.image_prompt || '');
+          // 「【外貌设定】…原文未写明…」这类半成品描述也算不合格：面板上全是免责话，出图也用不了。
+          const meta = /【外貌设定】|【一致性】|原文未写明|信息未知|未明确|未描述|无法确定|不添加|不得|禁止|无具体|不补充/.test(desc)
+            || /无明确|未明确|信息未知|均无|未描述|原文未写明/.test(ipText);
+          return meta || filled < 4 || !desc || /常见日常服装|待补充/.test(desc) || desc.length < 24;
+        };
+        const thin = mains.filter(thinOf);
+        if (thin.length) {
+          const era = detectStoryEra(projectId, String(source || '').slice(0, 4000));
+          const lines = thin.map((e) => {
+            const ev = String(e.evidence || '').replace(/\s+/g, ' ').slice(0, 70);
+            return '- ' + e.name + '｜性别：' + (e.gender || '未定') + '｜年龄：' + (e.age || '未定') + (ev ? '｜剧本依据：' + ev : '');
+          });
+          // 剧本里点名的服饰是硬事实（如「薄纱底裤」「真丝短睡裙」「尖头高跟鞋」「换好睡袍」），
+          // 造型必须沿用，不能改材质、换款式，也不能凭想象另加一套（2026-12-13 用户反馈）。
+          const outfitHints = String(source || '').split(/\n+/).map((s) => s.trim())
+            .filter((s) => s && /穿|换好|换上|只穿|裹着|敷|高跟鞋|睡裙|睡袍|内衣|底裤|衬衫|西装|裙|拖鞋|领带/.test(s))
+            .slice(0, 14).join('\n').slice(0, 1000);
+          const designPrompt = [
+            '为下面每个角色设计一套固定外观（用于角色定妆照与全剧一致性）。剧本没写外貌时，按性别、年龄、身份与该剧题材合理设定，不要留空。',
+            '严格只输出 JSON 数组，元素字段：name、gender（男|女）、age（儿童|少年|青年|中年|老年）、'
+              + 'appearance{build（体型身高）,hair（发型发色发长）,face（脸型与眉眼鼻唇下颌）,skin（肤色与质感）}、'
+              + 'outfit{top,bottom,outerwear,shoes,accessories}、marks[]、inferred_fields[]。',
+            '每一项都要写具体：发型写发色+长度+样式；五官写脸型+眉+眼+鼻；肤色写深浅与质感；服饰写颜色+材质+款式（例：浅灰色棉布窄袖衬衫、深灰细布长裤、黑色布鞋）。',
+            '禁止空字符串，禁止「未知/日常服装/普通/常规」这类笼统写法；禁止写动作、场景、对白、剧情；同一部剧所有角色的风格、年代感必须统一。',
+            era === 'ancient' ? '本剧为古装/年代题材：服饰用中式古装或年代装，不要现代服装。'
+              : (era === 'modern' ? '本剧为现代题材：服饰用当代日常装，不要古装。' : ''),
+            '角色清单（已给出的性别/年龄必须沿用，不得改动）：',
+            lines.join('\n'),
+            outfitHints ? '剧本原文里的服饰线索（人物服装必须与之完全一致，禁止改材质/换款式/另加一套；冲突时以剧本为准）：\n' + outfitHints : '',
+            '剧本只给出名字、没有外貌描写的角色，也要按性别/年龄/身份给出一套具体、正向、可用于出图的外观（发型+脸型五官+肤色+服装），可以美化，但不得与剧本已写的任何信息矛盾。',
+            '禁止输出否定式或占位式描述：不得出现「不添加…」「不得…」「禁止…」「未明确」「原文未写明」「信息未知」这类句子，描述里必须全是具体的视觉信息。',
+            '',
+            '剧本片段（仅供判断身份与气质）：',
+            String(source || '').slice(0, 5000),
+          ].filter(Boolean).join('\n');
+          let arr = null;
+          try {
+            const r = await callAssetModel('assets-look-design', designPrompt,
+              '你是影视剧人物造型指导，只输出 JSON 数组；描述必须是可直接执行的视觉设定。', 4096, 90000);
+            arr = r && r.arr;
+          } catch (_) { arr = null; }
+          const lookByName = new Map();
+          for (const x of (Array.isArray(arr) ? arr : [])) {
+            const nm = String(x && x.name || '').replace(/[（(][^）)]*[）)]/g, '').trim();
+            if (nm) lookByName.set(assetNameKey(nm), x);
+          }
+          for (const e of thin) {
+            const x = lookByName.get(assetNameKey(e.name));
+            if (!x) continue;
+            // 剧本音色/关系判出的性别优先，模型只补空值，避免把女性角色改回男性。
+            const gender = normalizeGenderValue(e.gender) || normalizeGenderValue(x.gender) || '';
+            const age = normalizeAge(e.age) || normalizeAge(x.age) || '';
+            const fields = {
+              gender, age_group: age,
+              appearance: (x.appearance && typeof x.appearance === 'object') ? x.appearance : {},
+              outfit: (x.outfit && typeof x.outfit === 'object') ? x.outfit : {},
+              marks: Array.isArray(x.marks) ? x.marks : [],
+              inferred_fields: Array.isArray(x.inferred_fields) ? x.inferred_fields : [],
+            };
+            // 剧本点名的内衣材质是硬事实：模型常把「薄纱/蕾丝底裤」写成棉质、莫代尔，这里强制覆盖。
+            if (/(薄纱|蕾丝)底裤/.test(String(source || '')) && fields.outfit) {
+              const fix = (s) => (typeof s === 'string' && /底裤|内裤/.test(s) ? '薄纱蕾丝底裤' : s);
+              fields.outfit = {
+                ...fields.outfit,
+                bottom: fix(fields.outfit.bottom),
+                accessories: fix(fields.outfit.accessories),
+              };
+            }
+            const built = assetDesc.buildDescription(fields);
+            if (!built || built.length < 20) continue;
+            const v = assetDesc.validateDescription(built, { name: e.name, gender, age, otherNames: mainNames });
+            e.__descFields = fields;
+            e.appearance = fields.appearance;
+            e.outfit = fields.outfit;
+            e.marks = fields.marks;
+            if (gender) e.gender = gender;
+            if (age) e.age = age;
+            e.description = built;
+            e.desc_audit = {
+              version: assetDesc.DESC_SPEC_VERSION, ok: v.ok, designed: true,
+              reasons: v.reasons, coverage: v.coverage,
+            };
+            // 生图提示词必须与描述同源：旧链路保留了模型写的「外貌均无明确画面描述」这类空话，
+            // 出图就会画成路人脸。设计完成后统一用拼好的描述当提示词。
+            e.image_prompt = built;
+          }
+          log.info?.('人物外观设定完成', { projectId, designed: thin.length, got: lookByName.size });
+        }
+      } catch (err) {
+        log.warnw?.('人物外观设定失败，保留原描述', { error: err.message });
+      }
+      // ── 场景/道具描述净化（2026-12-13）────────────────────────────────
+      // 确定性兜底会把剧本叙述（含人物动作、镜号、台词）写进场景/道具描述，于是
+      // 「餐厅」的描述变成「林薇泼水」，「冰水」的描述变成一整段剧本。这里统一重写。
+      try {
+        const SCENE_TAIL = /[，,]?\s*(现代都市场景|中式古装场景)?[，,]?\s*写实电影感[，,]?\s*纯空镜环境画面[^。]*$/;
+        const stripTail = (s) => String(s || '').replace(SCENE_TAIL, '').replace(/[，,]\s*$/, '').trim();
+        const looksLikeScript = (s) => {
+          const t = String(s || '');
+          return /\*\*|▲|△|镜\s*\d|人物：|音效：|男音|女音|》：/.test(t) || t.length > 110;
+        };
+        for (const e of entries) {
+          if (e.type === '场景') e.description = stripTail(e.description);
+        }
+        const charNames = entries.filter((e) => e.type === '人物').map((e) => String(e.name || '')).filter(Boolean);
+        const hasCharName = (s) => charNames.some((n) => n && String(s || '').includes(n));
+        // 「材质/颜色未明确」这类空描述对出图没用，必须一起重写。
+        const weakText = (s) => /未明确|未描述|无法确定|信息不明|未知|动作|镜头|剧情|台词/.test(String(s || ''));
+        const rewrite = async (list, kind) => {
+          const isScene = kind === '场景';
+          const todo = list.filter((e) => looksLikeScript(e.description)
+            || String(e.description || '').trim().length < 12
+            || weakText(e.description)
+            || (isScene && hasCharName(e.description)));
+          if (!todo.length) return;
+          const prompt = [
+            isScene
+              ? '为下面每个「场景」写一段纯环境视觉描述：空间类型、建筑结构与布局、主要陈设与材质、光线来源与色调、年代感。'
+              : '为下面每个「道具」写一段纯外观描述：材质、颜色、形状、尺寸、磨损或当前状态。',
+            isScene ? '禁止写人物、动作、剧情、台词、镜号；画面是空镜，30-80 字。'
+              : '禁止写人物、动作、剧情；只写物体本身，20-60 字。',
+            '禁止出现「未明确/未描述/无法确定/信息不明」这类说明句：剧本没写就按题材、年代与使用场景补出最合理的一套具体外观（材质+颜色+形状+尺寸），保持克制、不堆装饰。',
+            '风格统一、句式一致，只输出 JSON 数组，元素字段：name、description。',
+            '条目（name｜剧本上下文，仅供判断用途，不要照抄进描述）：',
+            ...todo.map((e) => `- ${e.name}｜${String(e.evidence || e.description || '').replace(/\s+/g, ' ').slice(0, 60)}`),
+          ].join('\n');
+          let arr = null;
+          try {
+            const r = await callAssetModel(isScene ? 'assets-scene-desc' : 'assets-prop-desc', prompt,
+              '你是影视美术指导，只输出 JSON 数组，描述必须是可直接执行的视觉设定。', 2048, 60000);
+            arr = r && r.arr;
+          } catch (_) { arr = null; }
+          const byName = new Map();
+          for (const x of (Array.isArray(arr) ? arr : [])) {
+            const nm = String((x && x.name) || '').replace(/[（(][^）)]*[）)]/g, '').trim();
+            const d = stripTail(x && x.description);
+            const weak = (s) => /未明确|未描述|无法确定|信息不明|未知|动作|镜头|剧情|台词/.test(String(s || ''));
+            if (nm && d && !looksLikeScript(d) && !weak(d)) byName.set(assetNameKey(nm), d);
+          }
+          for (const e of todo) {
+            const d = byName.get(assetNameKey(e.name));
+            if (d) {
+              e.description = d;
+            } else if (isScene) {
+              e.description = `${e.name}，无人物空镜，陈设与年代基调统一，光线自然`;
+            } else {
+              e.description = `${e.name}，单件道具，材质与工艺符合年代，纯色背景，产品级特写`;
+            }
+            e.image_prompt = e.description;
+          }
+          log.info?.('场景/道具描述重写完成', { kind, total: todo.length, got: byName.size });
+        };
+        await rewrite(entries.filter((e) => e.type === '场景'), '场景');
+        await rewrite(entries.filter((e) => e.type === '道具'), '道具');
+      } catch (err) {
+        log.warnw?.('场景/道具描述重写失败', { error: err.message });
       }
       // 每个主版最多留的状态变体：人物 1 个、场景 2 个、道具 1 个。
       {
@@ -5181,7 +6548,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           const k = assetNameKey(e.variant_of_name);
           const n = (seen.get(k) || 0) + 1;
           seen.set(k, n);
-          const cap = e.type === '人物' ? 1 : e.type === '场景' ? 2 : 1;
+          const cap = e.type === '人物' ? 3 : e.type === '场景' ? 2 : 1;
           if (n > cap) { dropped.push(e.name); entries.splice(i, 1); i--; }
         }
         if (dropped.length) log.warnw?.('变体超出上限已丢弃', { count: dropped.length, names: dropped.slice(0, 10) });
@@ -5281,7 +6648,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           if (!base) continue;
           if (entries.some((e) => e.type === '道具' && e.variant_type === 'derivative' && assetNameKey(e.variant_of_name) === assetNameKey(base))) continue;
           const escOf = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const BREAK = '折断|砸断|断裂|碎裂|裂开|断成两截|破碎|砸碎|击碎|劈碎|斩断|摔碎|打碎|撞碎';
+          const BREAK = '折断|砸断|断裂|碎裂|裂开|断成两截|碎成两截|碎成两段|断成两段|破碎|砸碎|击碎|劈碎|斩断|摔碎|打碎|撞碎';
           const suffixRe = (nm) => new RegExp(escOf(nm) + `([^。！？；\\n]{0,12}?)(${BREAK})`);
           const prefixRe = (nm) => new RegExp(`(${BREAK})([^。！？；\\n]{0,8}?)${escOf(nm)}`);
           let hit = null;
@@ -5403,12 +6770,25 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const upsertOne = (a, isVariant, baseAsset) => {
         const old = isVariant ? existingVariantByKey.get(a.__key) : existingByKey.get(a.__key);
         // 同一资产可能跨多集出现：按单集重新生成时要在旧绑定基础上追加。
-        const episodes = [...new Set([...(Array.isArray(old?.episodes) ? old.episodes : []), ...(Array.isArray(a.episodes) ? a.episodes : [])])]
+        // 场景/道具的集数完全由剧本决定，不能继承旧数据——旧数据里写错的「第1集」会一直粘着。
+        const episodes = (a.type === '人物'
+          ? [...new Set([...(Array.isArray(old?.episodes) ? old.episodes : []), ...(Array.isArray(a.episodes) ? a.episodes : [])])]
+          : [...new Set(Array.isArray(a.episodes) && a.episodes.length ? a.episodes : (Array.isArray(old?.episodes) ? old.episodes : []))])
           .sort((x, y) => episodeNumberAny(x) - episodeNumberAny(y));
+        // 集数只允许出现剧本里真实存在的集：旧数据里的「第1集」会一直粘着，
+        // 导致资产页筛选出现根本不存在的集（2026-12-13 反馈）。
+        const validEps = new Set(parseScriptStations(String(source || '')).map((sc) => episodeTag(sc.episode)));
+        if (validEps.size && episodes.length) {
+          const kept = episodes.filter((x) => validEps.has(String(x)));
+          if (kept.length !== episodes.length) { episodes.length = 0; episodes.push(...kept); }
+          if (!episodes.length) episodes.push(...validEps);
+        }
         const descText0 = String(isVariant ? withVariantBasePrefix(baseAsset?.name, a.description) : a.description || '');
         // 最后一道闸：人物描述不合格绝不入库，直接用最小干净描述兜底（宁可简短，也不放剧本原文）
         let descText = descText0;
-        if (!isVariant && a.type === '人物' && descText0) {
+        // 外观设计步骤产出的描述是「按字段拼好的」，不再走校验兜底，否则会被削成只剩下装下装。
+        const designed = !!(a.desc_audit && a.desc_audit.designed) || !!a.appearance;
+        if (!isVariant && !designed && a.type === '人物' && descText0) {
           const chk0 = assetDesc.validateDescription(descText0, { name: a.name, gender: a.gender, age: a.age });
           if (!chk0.ok) {
             const f0 = a.__descFields || assetDesc.parseFieldsFromText(descText0, a.gender, a.age);
@@ -5428,6 +6808,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             pending_confirm: !(normalizeGenderValue(a.gender) || normalizeGenderValue(old?.gender) || normalizeGenderValue(baseAsset?.gender)),
             desc_audit: a.desc_audit || null,
             role: a.role || old?.role || baseAsset?.role || '',
+            // 结构化外观/服饰/特征：编辑弹窗直接读这三项，缺了面板就是空的。
+            ...(isVariant ? {} : {
+              appearance: (a.appearance && Object.keys(a.appearance).length)
+                ? a.appearance : ((a.__descFields && a.__descFields.appearance) || old?.appearance || null),
+              outfit: (a.outfit && Object.keys(a.outfit).length)
+                ? a.outfit : ((a.__descFields && a.__descFields.outfit) || old?.outfit || null),
+              marks: (Array.isArray(a.marks) && a.marks.length)
+                ? a.marks : (((a.__descFields && a.__descFields.marks) || old?.marks) || []),
+            }),
             aliases: normalizeAliases([...(a.aliases || []), ...(old?.aliases || [])], a.name),
             // 原文依据 + 推断标记（2026-12-08 第二轮）：evidence 为空但描述含服饰词，
             // 视为"推断·待确认"，需用户在卡片上确认后才可用于生图（交互在第二轮）。
@@ -5461,6 +6850,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             })()),
           } : {}),
           episodes,
+          source_hash: sourceHash,
           status: old?.status || 'idle',
         };
         if (isVariant) {
@@ -5502,6 +6892,34 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           const m = t.match(/^(儿童|少年|青年|中年|老年)[，,]\s*/);
           next.description = m ? `${m[1]}，${next.gender}性，${t.slice(m[0].length)}` : `${next.gender}性，${t}`;
         }
+        // 重新提取必须「非破坏性」：人物外观/服装/描述一旦确定就固定，不能每提取一次换一张脸，
+        // 否则已经出好的定妆照会和资产对不上（2026-12-13 用户反馈）。
+        // 剧本没变时锁定已定稿的人物外观；但旧描述如果是「原文未写明/信息未知」这类半成品，必须允许修复。
+        const oldDescBad = /【外貌设定】|【一致性】|原文未写明|信息未知|未明确|未描述|无法确定|不添加|不得|禁止|\*\*|▲|音效：/.test(String(old?.description || ''));
+        // 旧提示词是「信息未知/无明确画面描述」的，属于要修复的坏数据：描述与提示词一起重做，不能只换一个。
+        const oldPromptBad = /无明确|未明确|信息未知|均无|未描述|原文未写明/.test(String(old?.image_prompt || ''));
+        if (old && a.type === '人物' && !isVariant && !oldDescBad && !oldPromptBad && (!old.source_hash || old.source_hash === sourceHash)) {
+          for (const key of ['description', 'appearance', 'outfit', 'marks', 'api_prompt']) {
+            const cur = old[key];
+            const empty = cur == null
+              || (typeof cur === 'string' && !cur.trim())
+              || (typeof cur === 'object' && !Array.isArray(cur) && !Object.keys(cur).length);
+            if (!empty) next[key] = cur;
+          }
+        }
+        // 造型锁定只锁外貌，不锁「穿错的那套」：主版服饰必须回到首次出镜造型，
+        // 否则旧项目重新提取后仍是后续换装服，变体永远和主版重叠。
+        if (!isVariant && a.type === '人物' && a.__firstOutfit) {
+          const fixedDesc = rewriteOutfitClause(next.description, a.__firstOutfit);
+          if (fixedDesc) next.description = fixedDesc;
+          next.image_prompt = next.description;
+          next.outfit = a.outfit || next.outfit;
+          next.wardrobe = `身穿${a.__firstOutfit}`;
+        }
+        // 不变量：原版人物的出图提示词 = 面板上的描述，避免「描述一套、出图另一套」。
+        if (next.type === '人物' && !isVariant && String(next.description || '').length > 40) {
+          next.image_prompt = next.description;
+        }
         for (const key of ['image_url', 'remote_image_url', 'task_id', 'task_phase', 'task_message']) {
           if (old && old[key] !== undefined) next[key] = old[key];
         }
@@ -5516,6 +6934,42 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         return S.upsertExtractedAsset(projectId, next);
       };
 
+      // ── 主版造型锁定为首次出镜那一套（2026-12-14）────────────────────────
+      // 模型/合成常把后续换装（睡袍、家居服）写进主版，导致主版与变体重叠、定妆照漂移。
+      try {
+        const srcText = String(source || '');
+        for (const e of entries) {
+          if (e.type !== '人物' || e.variant_type === 'derivative') continue;
+          const first = firstOutfitFromSource(srcText, e.name);
+          if (!first) continue;
+          const desc = rewriteOutfitClause(e.description, first);
+          if (desc) { e.description = desc; e.image_prompt = desc; }
+          e.outfit = outfitObjectFromText(first, e.outfit);
+          e.wardrobe = `身穿${first}`;
+          e.__firstOutfit = first;
+        }
+      } catch (err) {
+        log.warnw?.('首次出镜造型锁定失败，保留原值', { error: err.message });
+      }
+      // ── 变体归一化：同义标签合并、与主版同款丢弃、只留剧本真实变化 ──────
+      try {
+        const normalized = normalizeCharacterVariants(entries, source);
+        entries.length = 0;
+        entries.push(...normalized);
+        // 变体统一标注：名字（变体--受伤）/（变体--睡袍），服饰与状态都算变体。
+        annotateCharacterVariantNames(entries);
+      } catch (err) {
+        log.warnw?.('变体归一化失败，保留原值', { error: err.message });
+      }
+      // ── 道具变体：完好→折断/破碎/破损/染血（场景变体由确定性场景链路生成）──
+      try {
+        const all = normalizePropVariants(entries, source);
+        entries.length = 0;
+        entries.push(...all);
+      } catch (err) {
+        log.warnw?.('道具变体归一化失败，保留原值', { error: err.message });
+      }
+
       const assets = [];
       const baseAssets = [];
       // 先落原版，再落变体：变体必须能找到原版 id，绝不产生孤儿变体。
@@ -5524,7 +6978,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const out = upsertOne(a, false, null);
         assets.push(out);
         nameToId.set(out.type + '|' + assetNameKey(out.name), out.id);
-        if (out.type === '人物') baseAssets.push(out);
+        // 所有类型的主版都要进索引：道具变体的描述校验要用「基于主版名」把主版名剥掉，
+        // 否则「接香盏」这种名字自带动作字的道具会被误判「含动作/事件」而丢弃变体。
+        baseAssets.push(out);
       }
       for (const a of entries) {
         if (a.variant_type !== 'derivative') continue;
@@ -5537,114 +6993,76 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const saved = upsertOne({ ...a, variant_of: baseId }, true, baseAsset);
         if (saved) assets.push(saved);
       }
-      // 兜底补变体：直接从剧本换装句生成，不依赖模型或上游条目处理
-      {
-        const scriptFull = String((S.getScript(projectId) || {}).content || source || '');
-        const reCache = new Map();
-        for (const b of baseAssets) {
-          if (!b || b.type !== '人物') continue;
-          const nm = String(b.name || '').trim();
-          if (!nm) continue;
-          let re = reCache.get(nm);
-          if (!re) {
-            re = new RegExp(`${nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^。；\\n]{0,30}?(?:换上|换穿|换成|改穿|穿上|披上)(?:了)?(?:一[条件套双])?([^，。；\\n]{2,16})`, 'g');
-            reCache.set(nm, re);
-          }
-          let m; let hit = '';
-          while ((m = re.exec(scriptFull))) { if (m[1]) { hit = m[1].trim(); break; } }
-          if (!hit || /主版|原版/.test(hit)) continue;
-          const vLabel = variantOutfitLabel(hit);
-          const vName = `${nm}（${vLabel}）`;
-          if (assets.some((x) => x && x.name === vName)) continue;
-          const dup = db.prepare("SELECT id FROM na_extracted_assets_v2 WHERE project_id=? AND type='人物' AND json_extract(data,'$.name')=?").get(projectId, vName);
-          if (dup) continue;
-          const vText = assetDesc.buildVariantDescription(nm, `换穿${hit}`);
-          const vSaved = upsertOne({
-            type: '人物', name: vName, description: vText,
-            variant_type: 'derivative', variant_of_name: nm, variant_label: vLabel,
-            state_description: `换穿${hit}`, gender: b.gender, age: b.age,
-            episodes: Array.isArray(b.episodes) ? b.episodes : [],
-          }, true, b);
-          if (vSaved) { assets.push(vSaved); log.info?.(`已按剧本换装句补建变体 ${vName}`); }
+      // 换装兜底已并入 normalizeCharacterVariants（全剧本扫描 + 同义标签归一），这里不再重复补建。
+      // 清理本轮未再生成的旧变体（例：主版修正为首次造型后，「西装」不再算变化）。
+      try {
+        const freshIds = new Set(assets.filter((x) => x && x.type === '人物' && x.variant_type === 'derivative').map((x) => x.id));
+        const mainKeys = new Set(assets.filter((x) => x && x.type === '人物' && x.variant_type !== 'derivative').map((x) => assetNameKey(x.name)));
+        for (const old of S.listExtractedAssets(projectId)) {
+          if (!old || old.type !== '人物' || old.variant_type !== 'derivative' || old.obsolete) continue;
+          if (freshIds.has(old.id)) continue;
+          if (mainKeys.size && !mainKeys.has(assetNameKey(old.variant_of_name || ''))) continue;
+          S.upsertExtractedAsset(projectId, { ...old, obsolete: true, obsolete_reason: '变体重算：本轮未再出现该变化（保留可回滚）' });
         }
+      } catch (err) {
+        log.warnw?.('旧变体清理失败', { error: err.message });
       }
       // 「生成资产」一并产出站位与场景：这两类都是剧本里写死的结构化信息，
       // 按剧本【场景N：】确定性生成，不交给 LLM（LLM 时提时不提会导致数量随机波动）。
-      // 人物/道具仍走 LLM。用户之前每次站位/场景数量都在变，就是因为都交给了 LLM 随机吐。
-      let stationAssets = [];
+      // 人物/道具仍走 LLM。
+      // 站位图不进资产提取：站位是「剧本转分镜」之后的产物，由分镜页的
+      // /extract-positioning 调 buildStationAssets 生成，避免提取阶段先吐出一批站位。
       let sceneCount = 0;
       let deterministicScenes = [];
       try {
-        const stationResult = await buildStationAssets(S, projectId, source);
-        stationAssets = stationResult.assets;
-        sceneCount = stationResult.scene_count;
         const llmScenes = assets.filter((a) => a.type === '场景');
         deterministicScenes = buildDeterministicScenes(S, projectId, source, llmScenes).map((a) => S.upsertExtractedAsset(projectId, a));
-        const scenePositions = deterministicScenes.map((sc) => {
-          let count = 0;
-          let from = 0;
-          while (true) {
-            const i = source.indexOf(sc.name, from);
-            if (i < 0) break;
-            count++;
-            from = i + sc.name.length;
-          }
-          return { scene: sc, count };
-        });
-        const mainScene = scenePositions.sort((a, b) => b.count - a.count)[0]?.scene;
-        for (const base of [...deterministicScenes]) {
-          if (base.variant_type === 'derivative' || base.id !== mainScene?.id) continue;
-          const positions = [];
-          let from = 0;
-          while (true) {
-            const i = source.indexOf(base.name, from);
-            if (i < 0) break;
-            positions.push(i);
-            from = i + base.name.length;
-          }
-          const hits = [];
-          for (const label of (/庙|寺|祠|神龛|香炉|殿|堂|观/.test(base.name) ? ['破损崩塌', '崩塌', '香火熄灭', '熄灭'] : ['破损崩塌', '崩塌'])) {
-            let count = 0;
-            let snippet = '';
-            for (const pos of positions) {
-              const near = source.slice(Math.max(0, pos - 160), pos + 240);
-              let j = 0;
-              while ((j = near.indexOf(label, j)) >= 0) {
-                count++;
-                if (!snippet) {
-                  snippet = near.slice(Math.max(0, j - 30), j + label.length + 50)
-                    .replace(/\s+/g, ' ').trim();
-                }
-                j += label.length;
-              }
+        // ── 末端统一修复（跨项目通用）──────────────────────────────────
+        // 无论描述是哪条链路写进来的（LLM/确定性兜底/历史脏数据），只要还残留
+        // 剧本原文、镜号、免责话（原文未写明/未明确），都在这里改写成可用的视觉描述。
+        try {
+          const badRe = /\*\*|▲|△|镜\s*\d|人物：|音效：|男音|女音|纯空镜环境画面|【外貌设定】|【一致性】|原文未写明|未明确|未描述|无法确定|信息不明|信息未知/;
+          const all = S.listExtractedAssets(projectId)
+            .filter((x) => x && !x.obsolete && ['场景', '道具'].includes(x.type) && badRe.test(String(x.description || '')));
+          for (const kind of ['场景', '道具']) {
+            const list = all.filter((x) => x.type === kind);
+            if (!list.length) continue;
+            const isScene = kind === '场景';
+            const prompt = [
+              isScene
+                ? '为下面每个「场景」写一段纯环境视觉描述：空间类型、建筑结构与布局、主要陈设与材质、光线来源与色调、年代感。30-80 字。'
+                : '为下面每个「道具」写一段纯外观描述：材质、颜色、形状、尺寸、磨损或当前状态。20-60 字。',
+              '禁止写人物、动作、剧情、台词、镜号；禁止写「未明确/未描述/无法确定/信息不明」这类免责话，剧本没写就按题材年代补一套最合理的外观。',
+              '只输出 JSON 数组，元素字段：name、description。',
+              '条目：',
+              ...list.map((x) => `- ${x.name}｜${String(x.description || '').replace(/\s+/g, ' ').slice(0, 60)}`),
+            ].join('\n');
+            let arr = null;
+            try {
+              const r = await callAssetModel(isScene ? 'assets-scene-fix' : 'assets-prop-fix', prompt,
+                '你是影视美术指导，只输出 JSON 数组。', 2048, 60000);
+              arr = r && r.arr;
+            } catch (_) { arr = null; }
+            const map = new Map();
+            for (const x of (Array.isArray(arr) ? arr : [])) {
+              const nm = String((x && x.name) || '').replace(/[（(][^）)]*[）)]/g, '').trim();
+              const d = String((x && x.description) || '').trim();
+              if (nm && d && d.length >= 10 && !badRe.test(d)) map.set(assetNameKey(nm), d);
             }
-            if (count) hits.push({ label, snippet });
-          }
-          hits.sort((a, b) => b.count - a.count);
-          for (const hit of hits.slice(0, 2)) {
-            const vname = base.name + '（' + hit.label + '）';
-            if (deterministicScenes.some((x) => assetNameKey(x.name) === assetNameKey(vname))) continue;
-            const id = 'asset_scene_variant_' + crypto.createHash('sha1')
-              .update([projectId, 'scene_variant', vname].join('|')).digest('hex').slice(0, 16);
-            const old = S.getExtractedAsset(id);
-            const sv = {
-              id, type: '场景', name: vname,
-              description: '基于' + base.name + '，' + hit.snippet,
-              image_prompt: buildObjectVariantPrompt(base.name, hit.label, '场景'),
-              episodes: [...(base.episodes || [])],
-              status: old?.status || 'idle',
-              variant_type: 'derivative', variant_of: base.id,
-              variant_label: hit.label, state_description: hit.label,
-            };
-            if (old && old.image_url) {
-              sv.image_url = old.image_url;
-              for (const k of ['task_id', 'task_phase', 'task_message', 'task_error', 'remote_image_url']) {
-                if (old[k] !== undefined) sv[k] = old[k];
-              }
+            for (const x of list) {
+              const d = map.get(assetNameKey(x.name))
+                || (isScene ? `${x.name}，无人物空镜，陈设与年代基调统一，光线自然`
+                  : `${x.name}，单件道具，材质与工艺符合年代，纯色背景，产品级特写`);
+              try { S.patchExtractedAsset(x.id, { description: d, image_prompt: d }); } catch (_) {}
             }
-            deterministicScenes.push(S.upsertExtractedAsset(projectId, sv));
+            log.info?.('末端描述修复完成', { kind, total: list.length, got: map.size });
           }
+        } catch (err) {
+          log.warnw?.('末端描述修复失败', { error: err.message });
         }
+        sceneCount = parseScriptStations(source).length;
+        // 场景的时段/破坏状态衍生图已并入 buildDeterministicScenes（每个地点都能出），
+        // 这里不再给「出现次数最多的那个场景」单独补建，避免与主链路重名重复。
       } catch (e) {
         log.warnw?.('station/scene sync skipped', { error: e.message, projectId });
       }
@@ -5665,7 +7083,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           S.upsertExtractedAsset(projectId, { ...old, obsolete: true, obsolete_reason: '场景重新提取未覆盖（保留可回滚）' });
         }
       }
-      const allAssets = deriveSceneRelations([...kept, ...deterministicScenes, ...stationAssets]);
+      const allAssets = deriveSceneRelations([...kept, ...deterministicScenes]);
       // 关系字段落库：新提取的场景带出镜角色/关联场景/关联道具，供前端弹窗与分镜复用。
       for (const sc of allAssets) {
         if (!sc || sc.type !== '场景' || !sc.id) continue;
@@ -5683,7 +7101,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       }
       S.updateJob(genId, { status: 'done', response: {
         assets: allAssets, generated_assets: allAssets,
-        station_count: stationAssets.length, scene_count: sceneCount,
+        station_count: 0, scene_count: sceneCount,
         source_script_version: scriptVersion,
         source_script_matches_current: true,
         coverage_review: { status: failures.length ? 'partial' : 'complete', unresolved: failures },
@@ -5773,13 +7191,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const provider = String(row.provider || '').trim() || 'metaso';
       const explicit = String(row.api_protocol || '').trim().toLowerCase();
       const isH3 = explicit === 'minimax_h3' || /minimax[-_ ]?h3/i.test(name);
-      // 飞拓渠道：每条记录一个型号，规格存在 settings 里
+      // 渠道型配置（飞拓 fanke / OpenAI Video 中转站 / pipi 网关）：每条记录一个型号，规格存在 settings 里
+      let rowSettings = null;
+      try {
+        rowSettings = typeof row.settings === 'string' ? JSON.parse(row.settings || '{}') : (row.settings || {});
+      } catch (_) { rowSettings = null; }
       let fankeSpec = null;
-      if (explicit === 'fanke') {
-        try {
-          const st = typeof row.settings === 'string' ? JSON.parse(row.settings || '{}') : (row.settings || {});
-          fankeSpec = st && (st.resolutions || st.durations) ? st : null;
-        } catch (_) {}
+      if (explicit === 'fanke' || explicit === 'openai_video' || explicit === 'pipi') {
+        fankeSpec = rowSettings && (rowSettings.resolutions || rowSettings.durations) ? rowSettings : null;
       }
       const capabilities = isH3
         ? ['text_to_video', 'image_to_video', 'first_frame', 'last_frame', 'multi_reference', 'reference_video', 'reference_audio']
@@ -5804,6 +7223,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         constraints.max_prompt_chars = Number(fankeSpec.prompt_max_chars) || 2000;
         capabilities.push('reference_video', 'reference_audio', 'multi_reference');
         constraints.input_types = ['text','image','first_frame','ref_videos','audio_urls'];
+        if (explicit === 'openai_video' && fankeSpec.frames !== false) {
+          for (const cap of ['first_frame', 'last_frame']) if (!capabilities.includes(cap)) capabilities.push(cap);
+          constraints.input_types = ['text','image','first_frame','last_frame','ref_videos','audio_urls'];
+        }
       } else if (isH3) {
         constraints.durations = Array.from({ length: 12 }, (_, i) => i + 4);
         constraints.duration_min = 4;
@@ -5815,17 +7238,28 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         constraints.max_reference_videos = 3;
         constraints.max_reference_audios = 3;
       }
+      const zeroCost = explicit === 'openai_video'
+        ? (() => {
+            const rates = {};
+            for (const r of constraints.available_resolutions || []) rates[r] = 0;
+            return { currency: 'CREDITS', unit: 'second', rates };
+          })()
+        : undefined;
       models.push({
         id: provider + ':' + name,
         name,
-        label: (fankeSpec && fankeSpec.display_name) || name,
+        // label 用渠道配置里的显示名（如「Pipi · Seedance 2.0（海外）」），不要退回模型 ID，
+      // 否则视频模型下拉里分不出国内/海外线路。
+      label: (rowSettings && rowSettings.display_name) || (fankeSpec && fankeSpec.display_name) || name,
         model: name,
         provider,
         kind: 'video',
         channel_id: row.id,
         availability: 'ready',
+        ...(rowSettings && rowSettings.region ? { region: rowSettings.region } : {}),
         capabilities,
         constraints,
+        ...(zeroCost ? { cost: zeroCost } : {}),
       });
     }
     if (!models.length) {
@@ -6467,6 +7901,25 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         emotion: String(row.emotion || ''),
         dialogue: String(row.dialogue || ''),
         duration,
+        // 站位规划：每镜都带，分镜块按 station_num 聚合，站位图直接用这份走位
+        station_num: (row.station_num != null && String(row.station_num).trim() !== '' && Number.isFinite(Number(row.station_num)))
+          ? Number(row.station_num) : null,
+        camera_position: String(row.camera_position || ''),
+        axis: String(row.axis || ''),
+        blocking: String(row.blocking || ''),
+      };
+    };
+    const stationPlanOf = (meta, shots) => {
+      const pick = (key) => {
+        const own = String(meta?.[key] || '').trim();
+        if (own) return own;
+        const hit = (Array.isArray(shots) ? shots : []).find((s) => String(s?.[key] || '').trim());
+        return String(hit?.[key] || '').trim();
+      };
+      return {
+        camera_position: pick('camera_position'),
+        axis: pick('axis'),
+        blocking: pick('blocking'),
       };
     };
     const blockFromShots = (shots, meta, index) => ({
@@ -6475,6 +7928,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       characters: Array.isArray(meta?.characters) ? meta.characters : [],
       props: Array.isArray(meta?.props) ? meta.props : [],
       station_num: meta?.station_num ?? null,
+      station_plan: stationPlanOf(meta, shots),
       duration: round1(shots.reduce((sum, shot) => sum + (Number(shot?.duration) || 0), 0)) || 1,
       prompt: String(meta?.prompt || ''),
       shots,
@@ -6487,6 +7941,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       characters: row.characters,
       props: row.props,
       station_num: row.station_num,
+      camera_position: row.camera_position,
+      axis: row.axis,
+      blocking: row.blocking,
       prompt: row.prompt,
       source_heading: row.source_heading,
       source_prompt: row.source_prompt,
@@ -6538,6 +7995,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           output.push({
             ...row,
             id: String(groups.length > 1 ? `${row.id || `sb_${stamp}_${i}`}_${gi}` : (row.id || `sb_${stamp}_${i}`)),
+            station_num: row.station_num ?? null,
+            station_plan: stationPlanOf(row, group.shots),
             duration: round1(group.seconds) || 1,
             shots: group.shots,
           });
@@ -6584,7 +8043,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   }
   function enrichScenesWithAssets(scenes, groups) {
     if (!Array.isArray(scenes) || !groups) return scenes;
-    return scenes.map((block) => {
+    const list = scenes.map((block) => {
       if (!block || typeof block !== 'object') return block;
       const text = [
         block.scene_name || '',
@@ -6605,6 +8064,36 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       }
       return { ...block, scene_name: sceneName, characters, props, station_num: stationNum };
     });
+    // 站位号兜底：模型没给或给了重复号时，按分镜块顺序补成每集 1..N。
+    // 站位资产也按同样的块顺序编号（第X集-站位N），两边才能一一对应；
+    // 旧项目读取时同样会走到这里，重新打开分镜页即可拿到稳定站位号。
+    const usedStation = new Set();
+    let stationCursor = 1;
+    for (const block of list) {
+      if (!block || typeof block !== 'object') continue;
+      let n = Number(block.station_num);
+      if (!Number.isFinite(n) || n <= 0 || usedStation.has(n)) {
+        while (usedStation.has(stationCursor)) stationCursor += 1;
+        n = stationCursor;
+      }
+      usedStation.add(n);
+      block.station_num = n;
+      const p = block.station_plan && typeof block.station_plan === 'object' ? block.station_plan : {};
+      if (!String(p.camera_position || '').trim() && !String(p.axis || '').trim() && !String(p.blocking || '').trim()) {
+        const shots = Array.isArray(block.shots) ? block.shots : [];
+        const hit = shots.find(s => s && (s.camera_position || s.axis || s.blocking)) || {};
+        const first = shots[0] || {};
+        block.station_plan = {
+          camera_position: String(hit.camera_position || '').trim()
+            || [first.camera_angle, first.camera_movement, first.shot_type].filter(Boolean).join('，'),
+          axis: String(hit.axis || '').trim(),
+          blocking: String(hit.blocking || '').trim()
+            || (Array.isArray(block.characters) && block.characters.length
+              ? `出场人物：${block.characters.join('、')}；位置与遮挡按各镜画面执行` : ''),
+        };
+      }
+    }
+    return list;
   }
   function normalizeStoryboardEpisodes(episodes, groups) {
     if (!episodes || typeof episodes !== 'object') return {};
@@ -6639,6 +8128,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     doc.episode_rev[ep] = currentRev + 1;
     if (req.body?.inherited_prompt != null) doc.inherited_prompt = String(req.body.inherited_prompt);
     S.saveStoryboard(projectId, doc);
+    // 转分镜保存后立刻按分镜块规划站位并自动出图（只补缺图，参考人物/场景资产图）。
+    scheduleStationAutoImages(projectId, requestContext.currentAccountId() || '');
     res.json({ ok: true, rev: doc.episode_rev[ep], scenes });
   });
   router.delete('/storyboard', (req, res) => {
@@ -6785,6 +8276,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
 3 镜头语言：shot_type（大远景/远景/全景/中景/中近景/近景/特写/大特写）、camera_angle（平视/俯视/仰视/斜角/过肩/POV）、camera_movement（固定/推/拉/摇/移/跟/升/降/环绕/手持/甩镜/急推），相邻镜头景别不重复。【近景固定拍摄】近景/特写/大特写一律固定机位，camera_movement 写「固定」，不得推拉摇移；运镜只在中景以上的建立/跟随镜头里按动机使用。
 4 声音：sound（环境音+动作音）、narration（旁白，无则写空字符串 ""）、dialogue（台词原文整行，含说话人、语气、情绪；无则写空字符串 ""）。【空台词不写】旁白/台词为空时输出 ""，禁止写「无」「无台词」「无旁白」占位。
 5 时间：duration（见下）、rhythm（快切/常速/长镜头/静默留白/加速累积/骤停/余波留白，仅作内部元数据，不写进展示文本）。
+6 站位规划（每镜必填，供站位图直接使用）：station_num（集内站位号，从1开始；同一场景、同一机位、人物站位不变的连续镜头用同一个号，换场地/换机位/主要人物进出场/大幅位移就加1）、camera_position（机位方位与高度，如「场景南侧，平视1.5米，距主表演区约4米」）、axis（轴线：谁在画面左、谁在右，机位在轴线的哪一侧，禁止镜像）、blocking（人物在画面左/中/右、前/中/后景、朝向、相互距离约几步，以及关键道具的位置）。同一站位的 camera_position、axis、blocking 必须前后完全一致，不得随镜头变化；每个站位至少 2 个镜头。
 
 【导演思维】
 - 开场用大远景/远景建立空间，再全景/中景交代关系，逐步推向近景、特写；情绪越强景别越近、镜头越短。
@@ -6805,7 +8297,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
 - 【每块镜数·强制】每个视频块内至少 2 个镜号：禁止一个块只放一个镜头；内容太少时与相邻镜头合并成块，不要单独成块。
 - 场景总时长 = 各镜头时长之和，输出前核对一致。
 
-【输出字段】shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、duration、rhythm。
+【输出字段】shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、duration、rhythm、station_num、camera_position、axis、blocking。
 对白行形如「角色名（声线，情感）："台词"」时，dialogue 必须逐字照抄整行原文，一字不改；没有台词、旁白写空字符串 ""，禁止写「无」。
 
 【生成后自检，不通过就重写】
@@ -6848,14 +8340,15 @@ ${String(text).slice(0, 30000)}`;
 - scene_name / characters / props 只能使用资产表登记的原文名称；剧本有但资产表没有的实体不要写进这三个字段，但台词仍必须逐字照抄。资产表已提供，禁止以任何理由停止生成。
 - 【scene_name 只写场景名】scene_name 只能填一个资产表登记的场景名称（如「山神庙」「山神庙檐下」「山神庙（崩塌）」），禁止在 scene_name 里写括号内的画面描述、氛围词、机位、光线或任何额外说明；这些细节一律写进 description。
 - 按剧本顺序逐条覆盖每条 ▲ 动作行和每句台词，不得省略、合并丢失或跳过；镜头数量由内容量决定，不设上限。
-- 每镜必须写全 17 个字段：shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、duration、rhythm。description 与 performance 合计 3~5 句可见细节，不写抽象氛围词。
+- 每镜必须写全 21 个字段：shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、duration、rhythm、station_num、camera_position、axis、blocking。description 与 performance 合计 3~5 句可见细节，不写抽象氛围词。
 - 景别有节奏变化，相邻镜头不重复；必须有建立镜头、反应镜头、插入特写，对话/对峙用过肩或 POV。
 - 【近景固定拍摄】景别为近景、特写、大特写时一律固定机位，camera_movement 写「固定」，不得推拉摇移；运镜只在中景以上的建立/跟随镜头里按动机使用。
 - 【空台词不写】narration（旁白）、dialogue（台词）为空时一律输出空字符串 ""，禁止写「无」「无台词」「无旁白」等占位文字；有台词时整行照抄。
 - 动作戏按起势→蓄力→出手→冲击→反应→余波一招一式拆开，关键动作至少 3 镜，冲击接触点 1~1.5s。
 - 单镜 duration 只能是 1~3 秒的 0.5 倍数，禁止超过 3s；插入特写/反应 1~1.5s，常规 2~3s。台词≤12 字放一镜，>12 字拆成多镜（说话者→听者反应→说话者）。视频块总时长≤15s，不切断完整动作或台词。
 - 【视频块下限·强制】视频块（连续镜号的合并单元，即一个视频生成单元）总时长最低 4s，禁止输出不足 4s 的块；每块至少 2 个镜号，禁止一块只放一个镜头。
-- 生成后自检：▲ 与台词无遗漏、字段齐全、单镜 1~3s、块 4~15s 且每块≥2 镜、相邻景别不重复、近景固定机位、每镜有声音、动作戏已拆细、有反应镜头和插入特写、场景总时长等于各镜之和。不合格就改到合格再输出。
+- 【站位规划·强制】每镜必须写 station_num、camera_position、axis、blocking：同一站位号内机位、轴线、人物走位完全一致；换场地/换机位/主要人物进出场/大幅位移才换站位号；站位号在每集内从 1 连续编号，不得跳号、不得重复；每个站位至少 2 个镜头。站位描述只写位置与朝向，不写情绪和剧情评价。
+- 生成后自检：▲ 与台词无遗漏、字段齐全、单镜 1~3s、块 4~15s 且每块≥2 镜、相邻景别不重复、近景固定机位、每镜有声音、站位号连续且同站位机位/轴线/走位一致、动作戏已拆细、有反应镜头和插入特写、场景总时长等于各镜之和。不合格就改到合格再输出。
 - 严格只输出 JSON 数组，不要 Markdown、不要解释。`;
       let prompt;
       if (sbTemplate) {
