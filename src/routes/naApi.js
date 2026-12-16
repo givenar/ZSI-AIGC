@@ -2188,6 +2188,30 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       return { ...row, image_url: materializeAssetImageUrl(req, image), has_image: true };
     }));
   });
+  // 站位图批量状态：页面只发一个请求，统一轮询所有进行中的任务（2–3 秒），
+  // 不再每张图各开一个轮询。只返回当前账号自己的资产，别人的 id 一律不下发（等同 404）。
+  router.post('/extracted-assets/station-status', (req, res) => {
+    const ids = Array.isArray(req.body?.ids)
+      ? Array.from(new Set(req.body.ids.map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 300)
+      : [];
+    const tasks = [];
+    for (const id of ids) {
+      let a = null;
+      try { a = S.getExtractedAsset(id); } catch (_) {}
+      if (!a || a.type !== '人物站位') continue;
+      tasks.push({
+        id: a.id, name: a.name || '',
+        status: a.status || '', task_phase: a.task_phase || '',
+        task_progress: a.task_progress === undefined ? null : a.task_progress,
+        task_message: a.task_message || '', task_error: a.task_error || '',
+        task_id: a.task_id || '', updated_at: a.updated_at || '',
+        image_url: a.image_url || '', has_image: !!a.image_url,
+        continuity: a.continuity_refs || null,
+        continuity_upstream_updated: !!a.continuity_upstream_updated,
+      });
+    }
+    res.json({ ok: true, server_time: new Date().toISOString(), tasks });
+  });
   router.get('/extracted-assets/episode-table', (req, res) => {
     const projectId = pid(req);
     const script = S.getScript(projectId);
@@ -3559,6 +3583,177 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if ((out.length < 18 || !hasName) && parts[1]) out += parts[1];
     return out.slice(0, 200);
   }
+  // ── 站位延续：引用上一张同场景站位图 ────────────────────────────────
+  // 目标：同一集里同一场景的多张站位图保持空间布局/陈设/道具位置/光线一致，
+  // 人物外貌仍以人物主版资产为准，人物位置与动作按本镜文字重新安排。
+  // 防漂移：默认同时引用「场景锚点（该场景第一张已完成）+ 上一张」，引用链深度最多 2 张。
+  const STATION_CONTINUITY_MAX_REFS = 2;
+  function stationEpisodeKeyOf(a) {
+    const eps = Array.isArray(a && a.episodes) ? a.episodes : [];
+    const first = String(eps[0] || '').trim();
+    const m = first.match(/第\s*(\d+)\s*集/) || String((a && a.name) || '').match(/第\s*(\d+)\s*集/);
+    if (m) return Number(m[1]);
+    return null;
+  }
+  function stationIndexOf(a) {
+    const name = String((a && a.name) || '').normalize('NFKC');
+    const m = name.match(/第\s*\d+\s*集\s*[-_·]?\s*站位(?:图)?\s*(\d+)/);
+    if (m) return Number(m[1]);
+    const so = Number(a && a.sort_order);
+    return Number.isFinite(so) ? so : Number.MAX_SAFE_INTEGER;
+  }
+  function stationSceneKeyOf(a) {
+    return normName(String((a && (a.ref_scene_name || a.scene_name || a.source_heading)) || ''));
+  }
+  // 去掉日/夜等时段词后的场景名：用于识别「同场景但换了时段」。
+  function stationSceneBaseKeyOf(a) {
+    return stationSceneKeyOf(a).replace(/(黎明|清晨|白天|上午|午后|下午|傍晚|夜晚|夜|日|晨|昏)/g, '');
+  }
+  function stationTimeWordOf(text) {
+    const m = String(text || '').match(/(黎明|清晨|白天|上午|午后|下午|傍晚|夜晚|夜|日|晨|昏)/);
+    return m ? m[1] : '';
+  }
+  function stationisContinuityRef(r) {
+    return !!(r && r.continuity);
+  }
+  // 两张站位图的共享要素：同场景 / 共同人物 / 共同道具（用于面板标注「共享了什么」）。
+  function stationSharedElements(self, other) {
+    const tags = [];
+    const s1 = stationSceneKeyOf(self);
+    const s2 = stationSceneKeyOf(other);
+    const sameScene = !!s1 && s1 === s2;
+    if (sameScene) tags.push('同一场景「' + String(self.ref_scene_name || self.scene_name || '').trim() + '」');
+    const otherChars = new Set((Array.isArray(other.ref_characters) ? other.ref_characters : []).map(normName));
+    const chars = (Array.isArray(self.ref_characters) ? self.ref_characters : [])
+      .filter((n) => otherChars.has(normName(n)));
+    if (chars.length) tags.push('人物 ' + chars.join('、'));
+    const otherProps = new Set((Array.isArray(other.ref_props) ? other.ref_props : []).map(normName));
+    const props = (Array.isArray(self.ref_props) ? self.ref_props : [])
+      .filter((n) => otherProps.has(normName(n)));
+    if (props.length) tags.push('道具 ' + props.join('、'));
+    return { tags, sameScene, sharedCharacters: chars, sharedProps: props };
+  }
+  // 候选：本集内「已完成（有图）」的站位图，按镜头顺序；默认推荐锚点 + 上一张。
+  function buildStationContinuity(a, projectAssets) {
+    const list = Array.isArray(projectAssets) ? projectAssets : [];
+    const episodeNo = stationEpisodeKeyOf(a);
+    const selfIndex = stationIndexOf(a);
+    const selfScene = stationSceneKeyOf(a);
+    const selfTime = stationTimeWordOf(a.ref_scene_name || a.scene_name || a.source_heading || '');
+    const done = list.filter((x) => x && x.id !== a.id && x.type === '人物站位' && !x.obsolete && !x.sheet_index
+      && (x.image_url || x.remote_image_url)
+      && ['done', 'completed', 'succeeded', 'success'].includes(String(x.status || '')))
+      .filter((x) => (episodeNo == null ? true : stationEpisodeKeyOf(x) === episodeNo));
+    done.sort((x, y) => (stationIndexOf(x) - stationIndexOf(y)) || String(x.created_at || '').localeCompare(String(y.created_at || '')));
+    const sameScene = selfScene ? done.filter((x) => stationSceneKeyOf(x) === selfScene) : [];
+    // 时段变化（日→夜）时空间布局不能直接沿用，只推荐资产图。
+    const timeChanged = sameScene.filter((x) => {
+      const t = stationTimeWordOf(x.ref_scene_name || x.scene_name || x.source_heading || '');
+      return !!selfTime && !!t && t !== selfTime;
+    });
+    const sameSceneSameTime = sameScene.filter((x) => !timeChanged.includes(x));
+    const anchor = sameSceneSameTime.length ? sameSceneSameTime[0] : null;
+    // 「上一张」必须是镜头顺序上在本张之前的同场景已完成站位（不能引用后面的镜头，
+    // 否则会形成前向依赖、且与「延续上一张」的语义不符）。
+    const previous = sameSceneSameTime
+      .filter((x) => x.id !== (anchor && anchor.id) && stationIndexOf(x) < selfIndex)
+      .slice(-1)[0] || null;
+    const candidates = [];
+    const pushCandidate = (x, recommended) => {
+      if (!x || candidates.some((c) => c.id === x.id)) return;
+      const shared = stationSharedElements(a, x);
+      candidates.push({
+        id: x.id, name: x.name || '', image_url: x.image_url || x.remote_image_url || '',
+        station_index: stationIndexOf(x),
+        same_scene: shared.sameScene, shared: shared.tags,
+        recommended: !!recommended,
+      });
+    };
+    pushCandidate(anchor, true);
+    pushCandidate(previous, true);
+    // 其余同集已完成站位作为手动候选（最多再列 6 张），标注共享要素但不默认勾选
+    for (const x of done) pushCandidate(x, false);
+    const defaultRefs = [];
+    if (anchor) defaultRefs.push({ station_id: anchor.id, role: 'anchor' });
+    if (previous && previous.id !== (anchor && anchor.id)) defaultRefs.push({ station_id: previous.id, role: 'previous' });
+    let reason = '';
+    const sameSceneBase = selfScene ? done.filter((x) => stationSceneBaseKeyOf(x) === stationSceneBaseKeyOf(a)) : [];
+    if (!sameScene.length) reason = sameSceneBase.length
+      ? '同场景的已完成站位图时段不同（日/夜变化），不推荐延续，只推荐资产图。'
+      : selfScene
+        ? '本集还没有同一场景的已完成站位图，本次只推荐人物/场景资产图。'
+        : '本站位没有识别到场景名，无法判断是否为同一场景，本次只推荐资产图。';
+    else if (timeChanged.length && !sameSceneSameTime.length) reason = '同场景的已完成站位图时段不同（日/夜变化），不推荐延续，只推荐资产图。';
+    const persisted = Array.isArray(a.continuity_refs) ? a.continuity_refs : [];
+    const confirmed = a.continuity_confirmed === true && a.continuity_enabled !== false;
+    const appliedRefs = confirmed ? persisted.map((r, i) => ({
+      station_id: String(r.station_id || r.id || ''), role: String(r.role || 'previous'), order: Number(r.order) || i + 1,
+    })).filter((r) => r.station_id) : [];
+    const chainWarning = appliedRefs.length > STATION_CONTINUITY_MAX_REFS
+      ? '引用链过长可能偏离：建议只保留「锚点 + 上一张」。' : '';
+    return {
+      episode: episodeNo,
+      scene: String(a.ref_scene_name || a.scene_name || a.source_heading || '').trim(),
+      recommended: !!(anchor || previous) && sameSceneSameTime.length > 0,
+      reason,
+      anchor: anchor ? { id: anchor.id, name: anchor.name || '', image_url: anchor.image_url || '' } : null,
+      previous: previous ? { id: previous.id, name: previous.name || '', image_url: previous.image_url || '' } : null,
+      default_refs: defaultRefs,
+      candidates: candidates.slice(0, 8),
+      applied_refs: appliedRefs,
+      enabled: a.continuity_enabled !== false,
+      confirmed,
+      chain_warning: chainWarning,
+      upstream_updated: !!a.continuity_upstream_updated,
+      degraded: !!a.continuity_degraded,
+    };
+  }
+  // 已确认生效的延续引用（旧数据没这些字段时返回空数组 = 按「无引用」兼容读取）。
+  function stationContinuityRefs(a) {
+    if (!a || a.type !== '人物站位') return [];
+    if (a.continuity_enabled === false || a.continuity_confirmed !== true) return [];
+    const list = Array.isArray(a.continuity_refs) ? a.continuity_refs : [];
+    return list.map((r, i) => ({
+      station_id: String((r && (r.station_id || r.id)) || ''),
+      role: String((r && r.role) || 'previous'),
+      order: Number(r && r.order) || i + 1,
+    })).filter((r) => r.station_id).slice(0, 3);
+  }
+  // 依赖门：引用的站位图还没出图 → 等待；已失败 → 本次降级为只用资产图。
+  function stationContinuityGate(a, projectAssets) {
+    const refs = stationContinuityRefs(a);
+    if (!refs.length) return { waiting: false, failed: null, refs: [] };
+    const list = Array.isArray(projectAssets) ? projectAssets : [];
+    for (const ref of refs) {
+      const target = list.find((x) => x && String(x.id) === ref.station_id);
+      if (!target) continue;
+      const hasImage = !!(target.image_url || target.remote_image_url)
+        && ['done', 'completed', 'succeeded', 'success'].includes(String(target.status || ''));
+      if (hasImage) continue;
+      if (String(target.status || '') === 'failed') {
+        return { waiting: false, failed: { id: target.id, name: target.name || '' }, refs };
+      }
+      return { waiting: { id: target.id, name: target.name || '' }, failed: null, refs };
+    }
+    return { waiting: false, failed: null, refs };
+  }
+  function stationContinuityRefUrl(a, refs) {
+    const out = [];
+    try {
+      const projectId = a.project_id || (db.prepare('SELECT project_id FROM na_extracted_assets_v2 WHERE id=?').get(a.id) || {}).project_id || '';
+      const list = S.listExtractedAssets(projectId) || [];
+      for (const ref of refs) {
+        const target = list.find((x) => x && String(x.id) === ref.station_id);
+        if (!target || !(target.image_url || target.remote_image_url)) continue;
+        out.push({
+          station_id: target.id, name: target.name || '', role: ref.role,
+          url: target.image_url || target.remote_image_url,
+        });
+      }
+    } catch (_) {}
+    return out;
+  }
+
   function buildStationManifest(a) {
     // 资产的 project_id 存在表列上、不在 data JSON 里，必须回表查询，
     // 否则 a.project_id 为 undefined、listExtractedAssets('') 取不到任何同项目资产。
@@ -3682,8 +3877,21 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         if (v) refs[i] = { name: v.name, label: `${v.type} · ${v.name}`, url: v.image_url, asset_id: v.id, type: v.type, manual: false };
       }
     }
+    // 延续上一张：已确认生效的站位图引用排在「人物之后、道具之前」，
+    // 列表顺序即实际提交顺序，提示词里的「文件N」编号随之对齐。
+    const continuity = buildStationContinuity(a, projectAssets);
+    const continuityGate = stationContinuityGate(a, projectAssets);
+    const continuityRefs = stationContinuityRefUrl(a, continuityGate.refs)
+      .sort((x, y) => (x.role === 'anchor' ? -1 : y.role === 'anchor' ? 1 : 0));
+    for (const c of continuityRefs) {
+      if (refs.some((r) => String(r.asset_id) === String(c.station_id))) continue;
+      refs.push({
+        name: c.name, label: `延续 · ${c.name}`, url: c.url, asset_id: c.station_id,
+        type: '站位', role: c.role, continuity: true, manual: true,
+      });
+    }
     refs.sort((x, y) => {
-      const w = r => (r.type === '场景' ? 0 : (r.type === '人物' ? 1 : (r.type === '道具' ? 2 : 3)));
+      const w = r => (r.type === '场景' ? 0 : (r.type === '人物' ? 1 : (r.type === '站位' ? 2 : (r.type === '道具' ? 3 : 4))));
       return w(x) - w(y);
     });
     const refsByType = { 人物: [], 场景: [], 道具: [] };
@@ -3723,8 +3931,29 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const blockingReason = blockedByAssets
       ? `站位图需要根据人物和场景资产生成。${missingTypes.length ? '缺少资产定义：' + missingTypes.join('、') + '。' : ''}${noImageTypes.length ? '这些资产尚未生成图片：' + noImageTypes.join('、') + '。' : ''}${!missingTypes.length && !noImageTypes.length ? '当前站位没有匹配到可用的人物 / 场景参考图。' : ''}请先到资产页补充，或在「参考图」里手动勾选。`
       : '';
+    // 参考图数量超限：按「人物主版 > 场景锚点 > 上一张站位图 > 道具」保留，
+    // 被舍弃的素材写进 dropped_refs，由界面提示，不再静默截断。
+    let droppedRefs = [];
+    if (refs.length > STATION_MAX_REFERENCE_IMAGES) {
+      const rank = (r) => (r.type === '人物' ? 0 : (r.type === '场景' ? 1 : (r.continuity ? 2 : (r.type === '道具' ? 3 : 4))));
+      const keep = refs.slice().sort((x, y) => rank(x) - rank(y)).slice(0, STATION_MAX_REFERENCE_IMAGES);
+      const keepIds = new Set(keep.map((r) => String(r.asset_id || r.name)));
+      droppedRefs = refs.filter((r) => !keepIds.has(String(r.asset_id || r.name))).map((r) => r.label || r.name);
+      for (let i = refs.length - 1; i >= 0; i -= 1) {
+        if (!keepIds.has(String(refs[i].asset_id || refs[i].name))) refs.splice(i, 1);
+      }
+    }
+    // 延续指令由服务端统一拼装：用户手写提示词只能追加，不能覆盖这段锁定内容。
+    let promptWithContinuity = prompt;
+    if (continuityRefs.length) {
+      const names = continuityRefs.map((c) => c.name).join('、');
+      promptWithContinuity = [prompt,
+        `延续参考图中的场景空间布局、陈设与道具位置、光线与色调（延续来源：${names}）；`
+        + '人物外貌以人物参考图为准；人物位置和动作按本镜描述重新安排，不得照搬参考站位图里的人物站位。',
+      ].filter(Boolean).join('\n');
+    }
     return {
-      prompt,
+      prompt: promptWithContinuity,
       // 生图设置弹窗用 body 回填可编辑文本，use_base/base_off 控制是否使用基准站位图
       body: savedPrompt || baseBody,
       use_base: a.use_base !== false,
@@ -3746,6 +3975,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       missing,
       unknown: [],
       excluded_required_characters: [],
+      // 延续上一张：等待依赖 / 失败降级 / 锚点与上一张的候选与共享要素，
+      // 面板据此渲染候选卡片、共享标签与「一键全集应用」。
+      waiting: !!continuityGate.waiting,
+      continuity: {
+        ...continuity,
+        waiting: continuityGate.waiting || null,
+        failed: continuityGate.failed || null,
+        applied: continuityRefs,
+        predecessor_name: (continuityGate.waiting && continuityGate.waiting.name)
+          || (continuity.previous && continuity.previous.name) || '',
+        degraded: !!continuityGate.failed || !!continuity.degraded,
+      },
+      dropped_refs: droppedRefs,
+      reference_limit: STATION_MAX_REFERENCE_IMAGES,
     };
   }
   // 站位生图前置校验：返回 null 表示可以生成，否则给出可直接展示的结构化错误。
@@ -3857,6 +4100,96 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const refreshed = S.patchExtractedAsset(a.id, { station_excluded_refs: excluded, manual_ref_asset_ids: manual });
     ok(res, { asset: refreshed, station_manifest: buildStationManifest(refreshed) });
   });
+  // ---------- 站位延续（延续上一张同场景站位图）----------
+  // 读取：本集内已完成站位的候选（含共享要素、锚点、上一张），以及当前已保存的引用。
+  router.get('/extracted-assets/:id/station-continuity', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.type !== '人物站位') return res.json({ ok: true, continuity: null });
+    // 资产的 project_id 存在表列上、不在 data JSON 里，必须回表查询，否则候选永远为空。
+    let projectId = a.project_id || '';
+    if (!projectId) {
+      try { projectId = (db.prepare('SELECT project_id FROM na_extracted_assets_v2 WHERE id=?').get(a.id) || {}).project_id || ''; } catch (_) {}
+    }
+    let projectAssets = [];
+    try { projectAssets = S.listExtractedAssets(projectId) || []; } catch (_) {}
+    res.json({ ok: true, continuity: buildStationContinuity(a, projectAssets) });
+  });
+  // 保存：勾选/取消「延续上一张」。只能引用本项目、当前账号自己的站位图，越权一律 404。
+  router.post('/extracted-assets/:id/station-continuity', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.type !== '人物站位') return fail(res, '只有站位图支持延续上一张', 400);
+    const b = req.body || {};
+    if (Array.isArray(b.refs)) {
+      const seen = new Set();
+      for (const raw of b.refs) {
+        const sid = String((raw && (raw.station_id || raw.id)) || '').trim();
+        if (!sid || seen.has(sid)) continue;
+        seen.add(sid);
+        const target = S.getExtractedAsset(sid);
+        if (!target || target.type !== '人物站位' || String(target.project_id || '') !== String(a.project_id || '')) {
+          return fail(res, '引用的站位图不存在或不属于当前项目', 404);
+        }
+      }
+    }
+    const enabled = b.enabled === undefined ? a.continuity_enabled !== false : !!b.enabled;
+    const refs = Array.isArray(b.refs)
+      ? b.refs.map((r, i) => ({
+        station_id: String((r && (r.station_id || r.id)) || '').trim(),
+        role: String((r && r.role) || 'previous'),
+        order: Number((r && r.order)) || i + 1,
+      })).filter((r) => r.station_id).slice(0, 3)
+      : (Array.isArray(a.continuity_refs) ? a.continuity_refs : []);
+    const refreshed = S.patchExtractedAsset(a.id, {
+      continuity_enabled: enabled,
+      continuity_confirmed: b.confirmed === undefined ? true : !!b.confirmed,
+      continuity_refs: refs,
+      continuity_anchor_id: refs.find((r) => r.role === 'anchor')?.station_id || '',
+      continuity_prev_id: refs.find((r) => r.role === 'previous')?.station_id || '',
+      continuity_chain_warning: refs.length > STATION_CONTINUITY_MAX_REFS ? '引用链过长可能偏离' : '',
+      continuity_upstream_updated: false,
+      continuity_degraded: false,
+      task_message: refs.length ? '已应用延续参考：' + refs.length + ' 张站位图' : '已关闭延续，只使用资产图',
+    });
+    ok(res, { asset: refreshed, station_manifest: buildStationManifest(refreshed) });
+  });
+  // 一键全集应用：为本集所有站位写入「锚点 + 上一张」默认引用（已有手改的保留不动）。
+  router.post('/extracted-assets/station-continuity/apply-episode', (req, res) => {
+    const b = req.body || {};
+    // projectId 允许从 query 或 body 传入（前端 request() 默认带 query，脚本/后台可能放 body）。
+    const projectId = pid(req) || String(b.project_id || b.projectId || '');
+    if (!projectId) return fail(res, '缺少 projectId', 400);
+    const episodeNo = Number(b.episode);
+    const onlyUnconfirmed = b.only_unconfirmed !== false;
+    let list = [];
+    try { list = S.listExtractedAssets(projectId) || []; } catch (_) { list = []; }
+    const stations = list.filter((x) => x && x.type === '人物站位' && !x.obsolete && !x.sheet_index
+      && (Number.isFinite(episodeNo) ? stationEpisodeKeyOf(x) === episodeNo : true))
+      .sort((x, y) => stationIndexOf(x) - stationIndexOf(y));
+    let applied = 0; let skipped = 0; let waiting = 0;
+    const results = [];
+    for (const st of stations) {
+      if (onlyUnconfirmed && st.continuity_confirmed === true) { skipped += 1; continue; }
+      const c = buildStationContinuity(st, list);
+      if (!c.recommended || !c.default_refs.length) { skipped += 1; continue; }
+      const refs = c.default_refs.slice(0, STATION_CONTINUITY_MAX_REFS);
+      S.patchExtractedAsset(st.id, {
+        continuity_enabled: true,
+        continuity_confirmed: true,
+        continuity_refs: refs.map((r, i) => ({ station_id: r.station_id, role: r.role, order: i + 1 })),
+        continuity_anchor_id: refs.find((r) => r.role === 'anchor')?.station_id || '',
+        continuity_prev_id: refs.find((r) => r.role === 'previous')?.station_id || '',
+        continuity_chain_warning: '',
+        continuity_upstream_updated: false,
+        continuity_degraded: false,
+      });
+      applied += 1;
+      results.push({ id: st.id, name: st.name, refs: refs.map((r) => r.station_id) });
+    }
+    ok(res, { applied, skipped, waiting, total: stations.length, results });
+  });
+
   router.patch('/extracted-assets/:id', (req, res) => {
     const b = { ...(req.body || {}) };
     const resetPrompt = !!b.reset_prompt;
@@ -4402,6 +4735,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const at = sceneRef ? `文件${sceneRef.index}的` : '';
       lines.push(`场景以${at}场景设定图${sceneName ? `（${sceneName}）` : ''}为准：建筑结构、陈设位置、材质与光线方向照抄，不得新增画面段之外的建筑、门窗与家具。`);
     }
+    // 延续参考（上一张同场景站位图）：只借空间与陈设，不借人物站位与动作。
+    const continuityRefs = refs.filter((e) => e.type === '人物站位' && e.name);
+    for (const e of continuityRefs) {
+      lines.push(`文件${e.index}是上一张同场景站位图（${e.name}）：只用于延续场景空间布局、陈设与道具位置、光线与色调，以及镜头角度关系；`
+        + '其中人物的位置、朝向与动作不作为本张依据，必须按本段「画面」与站位描述重新安排。');
+    }
+    if (continuityRefs.length) {
+      lines.push('延续要求：人物外貌以各人物参考图（主版资产图）为唯一依据，不得从上一张站位图复制人物脸型与服装细节；'
+        + '人物数量、位置与动作按本镜文字执行，可以与上一张不同。');
+    }
     for (const e of chars) {
       const rawDesc = String((e.asset && e.asset.description) || '');
       const wardrobeRewritten = !!rawDesc && assetPrompt.desexualizeWardrobe(rawDesc) !== rawDesc;
@@ -4775,6 +5118,37 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         code: variantBlocked.code, base_id: variantBlocked.base_id, action: variantBlocked.action,
       });
     }
+    // 延续上一张：引用的站位图还没出图 → 本张进入「等待前张站位」，上级完成后自动放行。
+    const continuityGate = stationContinuityGateFor(b.id, projectId);
+    if (continuityGate.waiting) {
+      // 已经挂起过就直接复用那个任务，避免页面重试时重复建等待任务。
+      let existingWait = null;
+      try {
+        existingWait = db.prepare("SELECT id FROM na_jobs WHERE kind='asset_image' AND status='waiting_station' AND json_extract(request,'$.id')=? ORDER BY created_at DESC LIMIT 1").get(b.id);
+      } catch (_) {}
+      if (existingWait) {
+        return ok(res, {
+          ok: true, pending: true, task_id: existingWait.id, id: existingWait.id, image_url: null,
+          asset_id: b.id || null, phase: 'waiting_previous', progress_percent: 5,
+          message: '等待上一张站位图「' + continuityGate.waiting.name + '」完成后自动继续',
+          waiting_for: continuityGate.waiting.id, idempotent: true,
+        });
+      }
+      const waitJob = S.createJob({ project_id: projectId, kind: 'asset_image', status: 'waiting_station', request: b,
+        response: { waiting_for: continuityGate.waiting.id } });
+      try {
+        S.patchExtractedAsset(b.id, { status: 'waiting_previous', task_id: waitJob.id,
+          task_phase: '等待前张站位',
+          task_message: '等待「' + continuityGate.waiting.name + '」完成后自动继续',
+          task_error: '' });
+      } catch (_) {}
+      return ok(res, {
+        ok: true, pending: true, task_id: waitJob.id, id: waitJob.id, image_url: null,
+        asset_id: b.id || null, phase: 'waiting_previous', progress_percent: 5,
+        message: '等待上一张站位图「' + continuityGate.waiting.name + '」完成后自动继续',
+        waiting_for: continuityGate.waiting.id,
+      });
+    }
     // 幂等兜底：上一次响应丢在网关上时，前端重试不应再建第二个任务（重复扣费）。
     // 只看底层 image_generations 的真实状态；job.status 不会随生图完成更新，
     // 不能拿它判断，否则会把已完成/卡住的任务永远当成"排队中"。
@@ -4864,6 +5238,34 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         return;
       }
       // id 必须是资产 id（前端按它匹配卡片），task_id 是可轮询的任务号。
+      // 延续上一张：上级站位图还没出图时先挂起，成功后自动放行（同链串行、跨链并发）。
+      const continuityGate = stationContinuityGateFor(item.id, projectId);
+      if (continuityGate.waiting) {
+        let existingWait = null;
+        try {
+          existingWait = db.prepare("SELECT id FROM na_jobs WHERE kind='asset_image' AND status='waiting_station' AND json_extract(request,'$.id')=? ORDER BY created_at DESC LIMIT 1").get(item.id);
+        } catch (_) {}
+        if (existingWait) {
+          tasks[index] = { id: item.id, task_id: existingWait.id, status: 'waiting_previous',
+            waiting_for: continuityGate.waiting.id, idempotent: true,
+            message: '等待上一张站位图「' + continuityGate.waiting.name + '」完成后自动继续' };
+          return;
+        }
+        const waitJob = S.createJob({ project_id: projectId, kind: 'asset_image', status: 'waiting_station', request: item,
+          response: { waiting_for: continuityGate.waiting.id } });
+        if (item.id) {
+          try {
+            S.patchExtractedAsset(item.id, { status: 'waiting_previous', task_id: waitJob.id,
+              task_phase: '等待前张站位',
+              task_message: '等待「' + continuityGate.waiting.name + '」完成后自动继续',
+              task_error: '' });
+          } catch (_) {}
+        }
+        tasks[index] = { id: item.id, task_id: waitJob.id, status: 'waiting_previous',
+          waiting_for: continuityGate.waiting.id,
+          message: '等待上一张站位图「' + continuityGate.waiting.name + '」完成后自动继续' };
+        return;
+      }
       const job = S.createJob({ project_id: projectId, kind: 'asset_image', status: 'processing', request: item });
       try {
         await submitImageGeneration(item, projectId, job);
@@ -4921,91 +5323,443 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return { imageUrl, assetId, status, error, genStatus };
   }
 
-  // ── 生图后台对账：不依赖前端轮询也要把结果落回资产 ────────────────
-  // 历史表现：image_generations 早已 completed，资产却一直停在「排队提交」。
-  // 原因是回写只发生在 GET /api/tasks/:id 里，前端一停轮询就永远不落库；
-  // 另外 patchExtractedAsset 按 currentAccountId() 过滤，脱离请求上下文会 UPDATE 0 行且不报错。
-  if (!global.__naAssetImageReconcileTimer) {
-    global.__naAssetImageReconcileTimer = setInterval(() => {
-      const rows = (() => {
-        try {
-          return db.prepare(
-            "SELECT id, account_id, request, response FROM na_jobs "
-            + "WHERE kind='asset_image' AND status='processing' AND created_at >= ? ORDER BY created_at DESC LIMIT 40"
-          ).all(new Date(Date.now() - 6 * 3600 * 1000).toISOString());
-        } catch (_) { return []; }
-      })();
-      for (const job of rows) {
-        try {
-          const req = JSON.parse(job.request || '{}');
-          const resp = JSON.parse(job.response || '{}');
-          const assetId = req.id;
-          const genId = Number(resp.gen_id || (resp.raw && resp.raw.id) || 0);
-          if (!assetId) continue;
-          if (!genId) {
-            // 任务卡片建了但底层从没生成出 image_generations（提交阶段中断/进程重启）：
-            // 以前这里直接 continue，资产就永远停在「排队提交」，前端一直转圈。
-            // 超过 10 分钟仍没有生成记录，判定为孤儿任务，把资产放回可重试状态。
-            const ageMs = Date.now() - (Date.parse(job.created_at || '') || 0);
-            if (ageMs < 10 * 60 * 1000) continue;
-            const release = () => {
-              const a = S.getExtractedAsset(assetId) || {};
-              S.patchExtractedAsset(assetId, {
-                status: a.image_url ? 'done' : 'idle',
-                task_id: '', task_phase: '', task_message: '',
-                task_error: '任务未创建成功，请重新生成',
-              });
-              S.updateJob(job.id, { status: 'failed', error: '任务未创建成功，请重新生成', finished_at: S.now() });
-            };
-            if (job.account_id) requestContext.runWithUser({ account_id: job.account_id }, release);
-            else release();
-            continue;
+  // ── 生图任务统一结算 + 服务端对账（不依赖前端在场）──────────────────
+  // 历史问题：回写只发生在 GET /api/tasks/:id（前端轮询顺带落库）与一个只扫
+  // 「近 6 小时 + status=processing + 前 40 条」的定时器里，于是出现三类永久卡住：
+  //   1) 资产没有 task_id（批量提交 / 重新提取后）→ 任何回写路径都匹配不到这条资产；
+  //   2) 超过 6 小时的存量任务 → 永远不再被扫描（底层图其实早就 completed）；
+  //   3) 底层 image_generations 长期 pending/processing → 资产永远停在「排队提交/生成中」，
+  //      15 分钟超时只写在 /api/tasks/:id 里，站位图页面不走那个接口，所以从不触发。
+  // 现在统一收敛到一个幂等的结算函数：任务完成/失败/超时/中断都由服务端自己落库。
+  const ASSET_IMAGE_TIMEOUT_MS = 20 * 60 * 1000; // 底层 10 分钟超时 + 重试后仍无结果即判失败
+  const ASSET_IMAGE_ORPHAN_MS = 10 * 60 * 1000;  // 连 image_generations 都没建出来
+  function parseJsonLoose(text, fallback) {
+    try { const v = JSON.parse(text || ''); return v == null ? fallback : v; } catch (_) { return fallback; }
+  }
+  function assetOwnerAccountId(assetId) {
+    try {
+      const row = db.prepare('SELECT account_id FROM na_extracted_assets_v2 WHERE id=?').get(String(assetId || ''));
+      return String((row && row.account_id) || '');
+    } catch (_) { return ''; }
+  }
+  function runAsAccount(accountId, fn) {
+    return accountId ? requestContext.runWithUser({ account_id: accountId }, fn) : fn();
+  }
+  // 任务结算的公共出口：任务侧按 job.account_id 落库，资产侧按资产真实归属账号落库。
+  function settleJobRow(rawJob, patch) {
+    const acc = String((rawJob && rawJob.account_id) || '');
+    try { return runAsAccount(acc, () => S.updateJob(rawJob.id, patch)); } catch (_) { return null; }
+  }
+  // 站位图任务结算成功后的下游动作：释放依赖它的任务、给引用它的下游打「上游已更新」。
+  function afterAssetImageSettled(assetId, imageUrl) {
+    try {
+      const waiting = waitingVariantsOf(assetId);
+      if (waiting.length) {
+        setImmediate(() => { void releaseWaitingVariants(assetId).catch((e) => log.errorw?.('释放等待变体失败', { error: e.message, assetId })); });
+      }
+    } catch (_) {}
+    try {
+      const asset = S.getExtractedAsset(assetId);
+      if (asset && asset.type === '人物站位') {
+        // 站位图被重新生成/替换后，引用它的下游只打标，不自动重生成、不覆盖任何已有图。
+        const projectId = String(asset.project_id || '');
+        const rows = projectId
+          ? db.prepare("SELECT id, account_id, data FROM na_extracted_assets_v2 WHERE type='人物站位' AND project_id=?").all(projectId)
+          : [];
+        for (const row of rows) {
+          const d = parseJsonLoose(row.data, null);
+          if (!d || row.id === assetId) continue;
+          const refs = Array.isArray(d.continuity_refs) ? d.continuity_refs : [];
+          if (!refs.some((r) => String(r && (r.station_id || r.id) || '') === String(assetId))) continue;
+          if (d.image_url && d.task_phase === '生成完成' && !d.continuity_upstream_updated) {
+            runAsAccount(row.account_id, () => S.patchExtractedAsset(row.id, {
+              continuity_upstream_updated: true,
+              continuity_upstream_updated_at: new Date().toISOString(),
+              task_message: '上游站位图已更新，建议重新生成本张',
+            }));
           }
-          const ig = db.prepare('SELECT id, status, image_url, local_path, error_msg FROM image_generations WHERE id=?').get(genId);
-          if (!ig) continue;
-          if (ig.status === 'completed') {
-            const url = ig.local_path ? '/static/' + ig.local_path : ig.image_url;
-            if (!url) continue;
-            const settle = () => {
-              const saved = S.patchExtractedAsset(assetId, {
-                image_url: url, status: 'done', task_phase: '生成完成',
-                task_message: '图片已生成并保存', task_error: '',
-              });
-              if (saved) S.ensureAssetLibraryLink(saved);
-              // updateJob 同样按 currentAccountId() 过滤，必须留在账号上下文里执行
-              S.updateJob(job.id, { status: 'done', response: { image_url: url }, finished_at: S.now(), error: null });
-            };
-            if (job.account_id) requestContext.runWithUser({ account_id: job.account_id }, settle);
-            else settle();
-          } else if (ig.status === 'failed') {
-            const message = ig.error_msg || '图片服务返回失败';
-            const settle = () => {
-              S.patchExtractedAsset(assetId, { status: 'failed', task_phase: '生成失败', task_error: message });
-              S.updateJob(job.id, { status: 'failed', error: message, finished_at: S.now() });
-            };
-            if (job.account_id) requestContext.runWithUser({ account_id: job.account_id }, settle);
-            else settle();
-          }
-        } catch (error) {
-          log.warnw?.('生图对账失败，跳过该任务', { job: job.id, error: error.message });
+        }
+        if (typeof releaseWaitingStations === 'function') releaseWaitingStations(assetId);
+      }
+    } catch (e) { log.warnw?.('站位下游标记失败', { assetId, error: e.message }); }
+  }
+  // 等待「上一张站位图」的任务：引用的站位图成功后自动放行；失败则标记 blocked_previous，
+  // 由用户选择「改用资产图参考」或「重试前一张」。只打标，不删除、不覆盖任何已有图片。
+  function waitingStationsOf(stationId) {
+    let rows = [];
+    try {
+      rows = db.prepare("SELECT id, project_id, request FROM na_jobs WHERE kind='asset_image' AND status='waiting_station'").all();
+    } catch (_) { return []; }
+    const out = [];
+    for (const row of rows) {
+      const b = parseJsonLoose(row.request, {});
+      const a = b.id ? S.getExtractedAsset(b.id) : null;
+      if (!a) continue;
+      if (stationContinuityRefs(a).some((r) => String(r.station_id) === String(stationId))) out.push({ ...row, b });
+    }
+    return out;
+  }
+  async function releaseWaitingStations(stationId) {
+    for (const w of waitingStationsOf(stationId)) {
+      try {
+        S.updateJob(w.id, { status: 'processing', response: {} });
+        await submitImageGeneration(w.b, w.project_id, { id: w.id });
+      } catch (e) {
+        S.updateJob(w.id, { status: 'failed', error: e.message });
+        if (w.b.id) {
+          try { S.patchExtractedAsset(w.b.id, { status: 'failed', task_phase: '自动继续失败', task_error: e.message }); } catch (_) {}
         }
       }
-    }, 15000);
+    }
+  }
+  function afterAssetImageFailed(stationId) {
+    try {
+      const waiters = waitingStationsOf(stationId);
+      log.info?.('上游站位失败，处理等待中的下游', { stationId, waiters: waiters.length });
+      for (const w of waiters) {
+        S.updateJob(w.id, { status: 'failed', error: '上一张站位图失败，无法延续' });
+        if (!w.b.id) continue;
+        try {
+          const target = S.getExtractedAsset(w.b.id);
+          if (target && target.image_url) {
+            // 已有图片的站位不降级为失败，只提示“无法延续”，保留原图与状态
+            S.patchExtractedAsset(w.b.id, {
+              task_phase: 'blocked_previous',
+              task_message: '上一张站位图失败，无法延续；当前图片保留，可改用资产图重新生成',
+              continuity_degraded: true,
+              continuity_degraded_reason: '上一张站位图失败，无法延续',
+            });
+          } else {
+            S.patchExtractedAsset(w.b.id, {
+              status: 'failed', task_phase: 'blocked_previous',
+              task_message: '上一张站位图失败，无法延续；可改用资产图作为参考，或先重试前一张',
+              task_error: '上一张站位图失败，无法延续', continuity_degraded: true,
+              continuity_degraded_reason: '上一张站位图失败，无法延续',
+            });
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+  // 生图前置的延续依赖门：返回 waiting 表示要排队等待上级站位图。
+  function stationContinuityGateFor(assetId, projectId) {
+    const a = assetId ? S.getExtractedAsset(assetId) : null;
+    if (!a || a.type !== '人物站位') return { waiting: null, failed: null, refs: [] };
+    let list = [];
+    try { list = S.listExtractedAssets(projectId || a.project_id || '') || []; } catch (_) { list = []; }
+    const gate = stationContinuityGate(a, list);
+    if (gate.failed) {
+      try {
+        S.patchExtractedAsset(a.id, {
+          continuity_degraded: true,
+          continuity_degraded_reason: '上一张站位图「' + gate.failed.name + '」失败，无法延续',
+          task_message: '上一张站位图「' + gate.failed.name + '」失败，本次改用资产图作为参考',
+        });
+      } catch (_) {}
+      return { waiting: null, failed: gate.failed, refs: [] };
+    }
+    return gate;
+  }
+  // 结算单个 asset_image 任务。返回 done/failed/timeout/orphan/already/pending/skipped。
+  // 幂等：重复调用只会重复写同样的值，不会重复提交、不会重复扣费、不会删除任何记录或图片。
+  function settleAssetImageJob(rawJob) {    if (!rawJob || !rawJob.id) return 'skipped';
+    const req = parseJsonLoose(rawJob.request, {});
+    const resp = parseJsonLoose(rawJob.response, {});
+    const assetId = String(req.id || '').trim();
+    if (!assetId) return 'skipped';
+    const jobStatus = String(rawJob.status || '');
+    // 等待主版 / 等待上一张站位的任务由各自的状态机释放，这里不判超时、不改资产。
+    if (jobStatus === 'waiting_base' || jobStatus === 'waiting_station') return 'pending';
+    const terminal = ['done', 'completed', 'failed', 'cancelled'].includes(jobStatus);
+    const genId = Number(resp.gen_id || (resp.raw && resp.raw.id) || 0);
+    const createdMs = Date.parse(rawJob.created_at || '') || 0;
+    const ageMs = createdMs ? Math.max(0, Date.now() - createdMs) : 0;
+    const owner = assetOwnerAccountId(assetId);
+    const accountId = owner || String(rawJob.account_id || '');
+    const result = runAsAccount(accountId, () => {
+      const asset = S.getExtractedAsset(assetId);
+      if (!asset) {
+        // 资产已被删除（用户主动删了资产但任务还在）：任务也要收口，避免永远留在 processing 里反复扫描。
+        if (!['done', 'completed', 'failed', 'cancelled'].includes(String(rawJob.status || ''))) {
+          settleJobRow(rawJob, { status: 'done', error: null, finished_at: S.now() });
+        }
+        return 'no_asset';
+      }
+      const hasImage = !!(asset.image_url || asset.remote_image_url);
+      // 只有「该资产最新的一次生成任务」才允许覆盖已有图片，避免历史任务回放覆盖新图。
+      let latestJobId = '';
+      try {
+        latestJobId = String((db.prepare("SELECT id FROM na_jobs WHERE kind='asset_image' AND json_extract(request,'$.id')=? ORDER BY created_at DESC LIMIT 1").get(assetId) || {}).id || '');
+      } catch (_) {}
+      const isLatestJob = !latestJobId || latestJobId === String(rawJob.id);
+      const keepExisting = () => {
+        if (asset.status !== 'done') {
+          S.patchExtractedAsset(assetId, { status: 'done', task_phase: '生成完成', task_error: '', task_progress: 100 });
+        }
+        // 历史任务回放：图片不覆盖新图，但任务本身要收口，否则会一直留在 processing 里被反复扫描。
+        settleJobRow(rawJob, { status: 'done', error: null, finished_at: S.now() });
+        return 'done';
+      };
+      const finishDone = (url) => {
+        const saved = S.patchExtractedAsset(assetId, {
+          image_url: url, status: 'done', task_phase: '生成完成',
+          task_message: '图片已生成并保存', task_error: '', task_progress: 100,
+        });
+        if (saved) { try { S.ensureAssetLibraryLink(saved); } catch (_) {} }
+        settleJobRow(rawJob, { status: 'done', response: { ...resp, image_url: url }, error: null, finished_at: S.now() });
+        afterAssetImageSettled(assetId, url);
+        return 'done';
+      };
+      // 0) 变体/引用型失败：任务侧已失败时，资产不能继续停在等待
+      if (jobStatus === 'failed' || jobStatus === 'cancelled') {
+        const message = String(rawJob.error || (jobStatus === 'cancelled' ? '任务已取消' : '图片服务返回失败'));
+        if (hasImage) {
+          S.patchExtractedAsset(assetId, { status: 'done', task_phase: '生成完成', task_message: '已有图片，本次未覆盖', task_error: message, task_progress: 100 });
+          return 'already';
+        }
+        S.patchExtractedAsset(assetId, { status: 'failed', task_phase: jobStatus === 'cancelled' ? '已取消' : '生成失败', task_message: message, task_error: message, task_progress: 0 });
+        return 'failed';
+      }
+      // 1) 任务响应里已经带了图片地址：直接补齐资产（「job done 但资产仍等待」的历史形态）
+      const jobImage = String(resp.image_url || '').trim();
+      if (jobImage && !/^data:/i.test(jobImage)) {
+        if (asset.status === 'done' && String(asset.image_url || '') === jobImage) {
+          if (jobStatus !== 'done') settleJobRow(rawJob, { status: 'done', error: null, finished_at: S.now() });
+          return 'already';
+        }
+        if (hasImage && !isLatestJob) return keepExisting();
+        return finishDone(jobImage);
+      }
+      // 2) 有底层生成记录：以 image_generations 为真相
+      if (genId) {
+        let ig = null;
+        try { ig = db.prepare('SELECT id, status, image_url, local_path, error_msg FROM image_generations WHERE id=?').get(genId); } catch (_) {}
+        if (ig && ig.status === 'completed') {
+          const url = ig.local_path ? '/static/' + String(ig.local_path).replace(/^[/\\]+/, '') : String(ig.image_url || '');
+          if (!url || /^data:/i.test(url)) return 'pending';
+          if (hasImage && String(asset.image_url || '') === url && asset.status === 'done') {
+            // 图片已经是这张：只把任务收口（幂等），不再重复写资产。
+            if (jobStatus !== 'done') settleJobRow(rawJob, { status: 'done', error: null, finished_at: S.now() });
+            return 'already';
+          }
+          if (hasImage && !isLatestJob) return keepExisting();
+          const saved = S.patchExtractedAsset(assetId, {
+            image_url: url, status: 'done', task_phase: '生成完成',
+            task_message: '图片已生成并保存', task_error: '', task_progress: 100,
+            asset_id: ig.id, reference_id: ig.id,
+          });
+          if (saved) { try { S.ensureAssetLibraryLink(saved); } catch (_) {} }
+          settleJobRow(rawJob, { status: 'done', response: { ...resp, image_url: url }, error: null, finished_at: S.now() });
+          afterAssetImageSettled(assetId, url);
+          return 'done';
+        }
+        if (ig && ig.status === 'failed') {
+          const message = String(ig.error_msg || '图片服务返回失败');
+          if (hasImage) {
+            S.patchExtractedAsset(assetId, { status: 'done', task_phase: '生成完成', task_message: '已有图片，本次未覆盖', task_error: message, task_progress: 100 });
+            settleJobRow(rawJob, { status: 'failed', error: message, finished_at: S.now() });
+            return 'already';
+          }
+          S.patchExtractedAsset(assetId, { status: 'failed', task_phase: '生成失败', task_message: message, task_error: message, task_progress: 0 });
+          settleJobRow(rawJob, { status: 'failed', error: message, finished_at: S.now() });
+          return 'failed';
+        }
+        if (!ig) return ageMs > ASSET_IMAGE_ORPHAN_MS ? 'orphan_pending' : 'pending';
+        // 底层仍 pending/processing：超过时限判定为僵尸任务，标失败并释放，不删除任何记录与图片
+        if (ageMs > ASSET_IMAGE_TIMEOUT_MS) {
+          const message = `生成超时（已等待 ${Math.round(ageMs / 60000)} 分钟），请重试或检查图片通道`;
+          if (hasImage) {
+            S.patchExtractedAsset(assetId, { status: 'done', task_phase: '生成完成', task_message: '已有图片，本次未覆盖', task_error: message, task_progress: 100 });
+          } else {
+            S.patchExtractedAsset(assetId, { status: 'failed', task_phase: '生成超时', task_message: message, task_error: message, task_progress: 0 });
+          }
+          settleJobRow(rawJob, { status: 'failed', error: message, finished_at: S.now() });
+          try {
+            db.prepare("UPDATE image_generations SET status='failed', error_msg=COALESCE(NULLIF(error_msg,''), ?), updated_at=? WHERE id=? AND status IN ('pending','processing')")
+              .run(message, S.now(), genId);
+          } catch (_) {}
+          return 'timeout';
+        }
+        return 'pending';
+      }
+      // 3) 没有底层生成记录：提交阶段中断（进程重启 / 网关丢包）
+      if (!terminal && ageMs > ASSET_IMAGE_ORPHAN_MS) {
+        const message = '任务未创建成功，请重新生成';
+        S.patchExtractedAsset(assetId, {
+          status: hasImage ? 'done' : 'idle', task_id: '', task_phase: '',
+          task_message: hasImage ? '已有图片，本次未覆盖' : '', task_progress: hasImage ? 100 : 0,
+          task_error: hasImage ? '' : message,
+        });
+        settleJobRow(rawJob, { status: 'failed', error: message, finished_at: S.now() });
+        return 'orphan';
+      }
+      if (terminal && !hasImage) {
+        // 任务已结束却没有任何图片：放回可重试，不再无限等待
+        S.patchExtractedAsset(assetId, {
+          status: 'failed', task_phase: jobStatus === 'cancelled' ? '已取消' : '生成失败',
+          task_message: '任务已结束但没有返回图片，请重新生成',
+          task_error: '任务已结束但没有返回图片，请重新生成', task_progress: 0,
+        });
+        return 'failed';
+      }
+      if (terminal && hasImage && asset.status !== 'done') {
+        S.patchExtractedAsset(assetId, { status: 'done', task_phase: '生成完成', task_error: '', task_progress: 100 });
+        return 'done';
+      }
+      return 'pending';
+    });
+    // 上游站位图失败/超时 → 依赖它的下游标记「无法延续」，等待用户选择降级或重试。
+    // 必须在账号上下文里执行：waitingStationsOf 依赖 currentAccountId() 读取下游资产。
+    if (result === 'failed' || result === 'timeout' || result === 'orphan') {
+      try { runAsAccount(accountId, () => afterAssetImageFailed(assetId)); } catch (_) {}
+    }
+    return result;
+  }
+  // 资产层兜底：资产显示等待/生成中，但对接的任务已结束或根本不存在。
+  // 只纠正状态与关联，不重新生图、不删除、不覆盖已有图片。
+  function repairStaleStationAssets() {
+    let fixed = 0;
+    let ids = [];
+    try {
+      // 先只取 id：better-sqlite3 在 iterate() 期间不允许对同一连接写库，
+      // 而这里要 patch 资产，所以必须先把 id 收集完再逐条处理（也避免一次性载入大 JSON）。
+      ids = db.prepare(
+        "SELECT id FROM na_extracted_assets_v2 WHERE type='人物站位' "
+        + "AND json_extract(data,'$.status') IN ('generating','queued','pending','processing','waiting_base','waiting_previous') "
+        + "AND length(data) < 2000000 LIMIT 400"
+      ).pluck().all();
+    } catch (_) { return 0; }
+    for (const id of ids) {
+      let row = null;
+      try { row = db.prepare('SELECT id, account_id, data FROM na_extracted_assets_v2 WHERE id=?').get(id); } catch (_) {}
+      if (!row) continue;
+      const a = parseJsonLoose(row.data, null);
+      if (!a) continue;
+      const taskId = String(a.task_id || '').trim();
+      let handled = false;
+      if (taskId) {
+        let jobRow = null;
+        try { jobRow = db.prepare('SELECT id, account_id, status, request, response, error, created_at FROM na_jobs WHERE id=?').get(taskId); } catch (_) {}
+        if (jobRow) {
+          const r = settleAssetImageJob(jobRow);
+          if (r !== 'pending' && r !== 'skipped') { fixed++; handled = true; }
+          else if (r === 'pending') handled = true;
+        }
+      }
+      if (handled) continue;
+      // 没有可用的 task_id：按「最近一次针对该资产的 asset_image 任务」再核对一次
+      let byAsset = null;
+      try {
+        byAsset = db.prepare("SELECT id, account_id, status, request, response, error, created_at FROM na_jobs WHERE kind='asset_image' AND json_extract(request,'$.id')=? ORDER BY created_at DESC LIMIT 1").get(row.id);
+      } catch (_) {}
+      if (byAsset) {
+        const r = settleAssetImageJob(byAsset);
+        if (r !== 'pending' && r !== 'skipped') { fixed++; continue; }
+        if (r === 'pending') continue;
+      }
+      if (a.image_url) {
+        runAsAccount(row.account_id, () => S.patchExtractedAsset(row.id, {
+          status: 'done', task_phase: '生成完成', task_error: '', task_progress: 100,
+        }));
+        fixed++;
+        continue;
+      }
+      // 上下游都没留下可核对的任务：放回可重试（保留 waiting_previous 语义，交给依赖链处理）
+      if (String(a.status) === 'waiting_previous') continue;
+      runAsAccount(row.account_id, () => S.patchExtractedAsset(row.id, {
+        status: 'idle', task_id: '', task_phase: '', task_message: '', task_progress: 0,
+        task_error: '任务已结束但没有返回图片，请重新生成',
+      }));
+      fixed++;
+    }
+    return fixed;
+  }
+  // 一次性积压修复：历史 status=done 的任务如果把资产落下了（资产停在 idle/等待），
+  // 启动后扫一遍补齐。幂等，只补状态与图片地址。
+  function repairSettledJobBacklog() {
+    let fixed = 0;
+    let ids = [];
+    try {
+      ids = db.prepare(
+        "SELECT id FROM na_jobs WHERE kind='asset_image' AND status='done' AND created_at >= ? AND length(request) < 2000000 "
+        + "ORDER BY created_at DESC LIMIT 3000"
+      ).pluck().all(new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString());
+    } catch (_) { return 0; }
+    for (const id of ids) {
+      let job = null;
+      try { job = db.prepare('SELECT id, account_id, status, request, response, error, created_at FROM na_jobs WHERE id=?').get(id); } catch (_) {}
+      if (!job) continue;
+      try {
+        const r = settleAssetImageJob(job);
+        if (r === 'done' || r === 'failed' || r === 'already') fixed++;
+      } catch (_) {}
+    }
+    return fixed;
+  }
+  function reconcileAssetImageJobs(reason) {
+    let settled = 0; let checked = 0;
+    let ids = [];
+    try {
+      ids = db.prepare(
+        "SELECT id FROM na_jobs WHERE kind='asset_image' AND status IN ('processing','waiting_base','queued') "
+        + "ORDER BY updated_at ASC LIMIT 400"
+      ).pluck().all();
+    } catch (_) { ids = []; }
+    for (const id of ids) {
+      checked++;
+      let job = null;
+      try { job = db.prepare('SELECT id, account_id, status, request, response, error, created_at FROM na_jobs WHERE id=?').get(id); } catch (_) {}
+      if (!job) continue;
+      try {
+        const r = settleAssetImageJob(job);
+        if (['done', 'failed', 'timeout', 'orphan', 'already'].includes(r)) settled++;
+      } catch (error) {
+        log.warnw?.('生图对账失败，跳过该任务', { job: job.id, error: error.message });
+      }
+    }
+    try { settled += repairStaleStationAssets(); } catch (_) {}
+    if (settled > 0) log.info?.('生图对账完成', { reason: reason || 'timer', checked, settled });
+    return settled;
+  }
+  if (!global.__naAssetImageReconcileTimer) {
+    // 每 60 秒一次：任务完成/失败/超时都由服务端自己落库，页面关掉也照常结算。
+    global.__naAssetImageReconcileTimer = setInterval(() => {
+      try { reconcileAssetImageJobs('timer'); } catch (e) { log.warnw?.('生图对账异常', { error: e.message }); }
+    }, 60 * 1000);
     if (global.__naAssetImageReconcileTimer.unref) global.__naAssetImageReconcileTimer.unref();
+    // 启动后先跑一次积压修复，把历史「任务已完成但资产仍等待」的记录纠正过来。
+    setTimeout(() => {
+      try {
+        const backlog = repairSettledJobBacklog();
+        const repaired = reconcileAssetImageJobs('startup');
+        if (backlog || repaired) log.info?.('生图积压修复完成', { backlog, repaired });
+      } catch (e) { log.warnw?.('生图积压修复异常', { error: e.message }); }
+    }, 8000).unref?.();
   }
 
   router.get('/tasks/:id', (req, res) => {
-    const j = S.getJob(req.params.id);
+    let j = S.getJob(req.params.id);
     if (!j) return fail(res, '任务不存在', 404);
+    // 与后台对账共用同一套结算逻辑：接口轮询和定时器口径一致，谁先到谁生效（幂等）。
+    if (String(j.kind || '') === 'asset_image') {
+      try {
+        settleAssetImageJob({
+          id: j.id, account_id: requestContext.currentAccountId(), status: j.status,
+          request: JSON.stringify(j.request || {}), response: JSON.stringify(j.response || {}),
+          error: j.error, created_at: j.created_at,
+        });
+        j = S.getJob(req.params.id) || j;
+      } catch (_) {}
+    }
     const r = resolveGenResult(j);
     let done = r.status === 'done' || r.status === 'completed';
     let failed = r.status === 'failed';
-    // 超时兜底：底层单次生图 HTTP 超时 10 分钟且最多重试 3 次，若 15 分钟仍未完成就明确失败，
-    // 避免前端无限停在“等待中”。超时后再成功也不会回写资产，用户可重试。
+    // 超时兜底：底层单次生图 HTTP 超时 10 分钟且最多重试 3 次，若 20 分钟仍未完成就明确失败，
+    // 避免前端无限停在“等待中”。与服务端对账使用同一时限。
     const startedMs = Date.parse(j.created_at || '') || 0;
     let elapsedMs = startedMs ? Math.max(0, Date.now() - startedMs) : 0;
     const elapsedSec = Math.round(elapsedMs / 1000);
-    const STALE_TASK_MS = 15 * 60 * 1000;
+    const STALE_TASK_MS = ASSET_IMAGE_TIMEOUT_MS;
     // 等待主版的变体不套用单次生图的 15 分钟超时（它在等主版，不是自己在生成）。
     if (j.status === 'waiting_base' && !done && !failed) elapsedMs = 0;
     if (!done && !failed && elapsedMs > STALE_TASK_MS) {

@@ -80,7 +80,7 @@
   const episodeEntry=document.getElementById('generateEpisodeStationsBtn');
   const dialog=el(assetHost?'section':'dialog');dialog.setAttribute('aria-label','站位图管理');
   dialog.style.cssText='overflow-anchor:none;box-sizing:border-box;min-width:0;width:min(1100px,94vw);max-width:94vw;max-height:90vh;overflow:auto;overflow-wrap:anywhere;padding:24px;background:var(--panel,#f5f0e7);color:var(--text,#222);border:1px solid var(--line,#aaa);border-radius:12px';
-  const close=button('关闭'),refresh=button('刷新'),generateAll=button('生成未完成站位图'),notice=el('p'),grid=el('div');
+  const close=button('关闭'),refresh=button('刷新状态'),generateAll=button('生成未完成站位图'),notice=el('p'),grid=el('div');
   notice.setAttribute('role','status');grid.style.cssText='min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:16px';
   const concurrencyLabel=el('label','同时生成：'),concurrencyInput=el('input');
   concurrencyInput.type='number';concurrencyInput.min='1';concurrencyInput.max='9';concurrencyInput.value='9';
@@ -436,7 +436,7 @@
     }
     return data;
   }
-  const serverActive=item=>['generating','running','submitting','saving','registering'].includes(item.status)||(['pending','queued'].includes(item.status)&&!!item.task_id);
+  const serverActive=item=>['generating','running','submitting','saving','registering','waiting_previous','waiting_base'].includes(item.status)||(['pending','queued'].includes(item.status)&&!!item.task_id);
   const revisionActive=task=>['queued','submitting','running'].includes(task?.status);
   const active=item=>pending.has(item.id)||uncertain.has(item.id)||uploading.has(item.id)||serverActive(item)||revisionActive(item.station_revision_task);
   function revisionProgress(task){
@@ -741,6 +741,28 @@
     }
   }
 
+  // 延续上一张：保存引用关系（持久化在站位资产上，刷新/换设备后仍保留）。
+  async function saveContinuity(id,payload){
+    const state=referenceManager(id);
+    if(state.busy)return;
+    state.busy='saving';state.error='';render();
+    try{
+      const data=await request('/api/extracted-assets/'+encodeURIComponent(id)+'/station-continuity',payload);
+      if(data.station_manifest)manifests.set(id,data.station_manifest);
+      const current=items.find(a=>a.id===id);
+      if(current&&data.asset)Object.assign(current,data.asset);
+      state.message=payload&&payload.refs&&payload.refs.length?'已应用延续参考：'+payload.refs.length+' 张站位图。':'已关闭延续，只使用资产图。';
+    }catch(error){state.error=error.message;}
+    finally{state.busy='';render();}
+  }
+  async function applyContinuityEpisode(item){
+    try{
+      const data=await request('/api/extracted-assets/station-continuity/apply-episode',
+        {episode:managerEpisode==null?undefined:managerEpisode,only_unconfirmed:true});
+      notice.textContent='已为本集 '+data.applied+' 张站位应用「延续上一张」（跳过 '+data.skipped+' 张已有设置或没有同场景候选的站位）。';
+      await load(true);
+    }catch(error){notice.textContent=error.message;}
+  }
   function renderReferences(detail,item,m){
     detail.replaceChildren();
     const state=referenceManagers.get(item.id),busy=!!state?.busy,limit=state?.limit||9;
@@ -770,12 +792,84 @@
       row.append(el('span',(ref.unresolved?(omitted?'本次不使用：':'待补齐：'):used?'文件'+((m.refs||[]).findIndex(r=>r.name===ref.name)+1)+'：':'未使用：')+(ref.label||ref.name)+' '),toggle);
       toggle.disabled=busy||state?.needsReload||!referencesEditable(item)||(!ref.unresolved&&!used&&!omitted);
       if(!ref.unresolved&&!used&&!omitted)toggle.textContent='自动省略';
+      // 延续引用由下方「延续上一张」区块统一管理（勾选/取消/排序），这里不做移除。
+      if(ref.continuity){toggle.textContent='在下方调整';toggle.disabled=true;toggle.title='延续引用请在「延续上一张」区块里勾选或取消';}
       toggle.onclick=()=>saveReferences(item.id,ref.name);
       detail.append(row);
     }
     const count=Math.max(Number(m.reference_count)||0,(m.ref_urls||m.refs||[]).length+(m.waiting?1:0));
     if(count>limit)detail.append(el('p','含待生成前张共 '+count+' 张，超过 '+limit+' 张，请移除多余参考图后生成。'));
     else detail.append(el('p',stationReferencesNeedPreparation(m)?'待补齐：'+[...(m.missing||[]),...(m.unknown||[])].join('、'):m.waiting?'等待'+(m.continuity?.predecessor_name||'前张站位')+'完成；可先加入后台，已预留一个参考位。':'参考图已就绪，生成时按上述编号发送。'));
+    if(Array.isArray(m.dropped_refs)&&m.dropped_refs.length)detail.append(el('p','超出参考图上限，已自动舍弃：'+m.dropped_refs.join('、')+'（保留顺序：人物主版 > 场景锚点 > 上一张站位图 > 道具）。'));
+    detail.append(renderContinuitySection(item,m));
+  }
+  // 「延续上一张」区块：候选卡片（缩略图 + 共享要素）、勾选启用、一键全集应用、依赖与漂移提示。
+  function renderContinuitySection(item,m){
+    const c=m&&m.continuity;
+    const box=el('section');
+    box.style.cssText='margin:10px 0;padding:12px;border:1px solid var(--line,#777);border-radius:8px';
+    const title=el('h3','延续上一张同场景站位图');
+    title.style.cssText='margin:0 0 6px;font-size:15px';
+    box.append(title);
+    if(!c){
+      box.append(el('p','本站位暂无可延续的站位图候选。'));
+      return box;
+    }
+    const editable=referencesEditable(item),busy=!!referenceManagers.get(item.id)?.busy;
+    const anchorId=String(c.anchor?.id||''),prevId=String(c.previous?.id||'');
+    const applied=new Set((c.applied||[]).map(r=>String(r.station_id)));
+    const enabled=c.enabled!==false,confirmed=!!c.confirmed;
+    const toggle=el('input');
+    toggle.type='checkbox';toggle.id='stationContinuityToggle-'+item.id;
+    toggle.checked=enabled&&confirmed;toggle.disabled=busy||!editable;
+    const toggleLabel=el('label','启用延续（默认锚点 + 上一张）');toggleLabel.htmlFor=toggle.id;
+    const head=el('div');head.style.cssText='display:flex;align-items:center;gap:8px;margin:4px 0 8px';
+    head.append(toggle,toggleLabel);
+    box.append(head);
+    const candidates=Array.isArray(c.candidates)?c.candidates:[];
+    const list=el('div');
+    list.style.cssText='display:grid;gap:8px';
+    const refsFromChecks=()=>{
+      const picked=[];
+      list.querySelectorAll('input[type=checkbox]').forEach(node=>{if(node.checked)picked.push(String(node.value));});
+      return picked.map((id,index)=>({station_id:id,role:(anchorId&&id===anchorId)?'anchor':'previous',order:index+1}));
+    };
+    const commit=()=>saveContinuity(item.id,{enabled:true,confirmed:true,refs:refsFromChecks()});
+    for(const cand of candidates){
+      const card=el('label');
+      card.style.cssText='display:flex;gap:10px;align-items:flex-start;padding:6px;border:1px solid var(--line,#666);border-radius:8px';
+      const check=el('input');check.type='checkbox';check.value=String(cand.id);
+      check.checked=applied.has(String(cand.id))||(!confirmed&&!!cand.recommended);
+      check.disabled=busy||!editable;
+      check.setAttribute('aria-label','引用 '+cand.name);
+      check.onchange=()=>{toggle.checked=true;commit();};
+      const thumb=el('img');thumb.alt='';thumb.loading='lazy';
+      thumb.src=cand.image_url+(cand.image_url.includes('?')?'&':'?')+'preview=256';
+      thumb.style.cssText='width:64px;height:40px;object-fit:cover;border-radius:4px';
+      const info=el('span',(cand.name||'站位图')+(cand.same_scene?' · 同场景':'')+(cand.shared&&cand.shared.length?' · '+cand.shared.join(' / '):''));
+      info.style.cssText='font-size:12px;line-height:1.5';
+      card.append(check,thumb,info);
+      card.title=cand.recommended?'推荐延续（同场景最近一张/锚点）':'可选延续';
+      list.append(card);
+    }
+    if(!candidates.length)box.append(el('p',c.reason||'本集还没有同一场景的已完成站位图。'));
+    else box.append(list);
+    toggle.onchange=()=>{
+      if(toggle.checked)commit();
+      else saveContinuity(item.id,{enabled:false,confirmed:false,refs:[]});
+    };
+    if(c.waiting)box.append(el('p','等待「'+c.waiting.name+'」完成后自动继续；可先加入后台。'));
+    if(c.failed)box.append(el('p','上一张站位图「'+c.failed.name+'」失败，无法延续；可改用资产图作为参考，或先重试前一张。'));
+    if(c.upstream_updated)box.append(el('p','上游站位图已更新，建议重新生成本张（不会自动覆盖当前图片）。'));
+    if(c.chain_warning)box.append(el('p',c.chain_warning));
+    else if((c.applied||[]).length>2)box.append(el('p','引用链过长可能偏离，建议只保留「锚点 + 上一张」。'));
+    if(c.reason&&candidates.length)box.append(el('p',c.reason));
+    const applyAll=button('一键全集应用');
+    applyAll.disabled=busy||!editable;
+    applyAll.title='为本集所有未设置的站位应用「锚点 + 上一张」';
+    applyAll.onclick=()=>applyContinuityEpisode(item);
+    box.append(applyAll);
+    return box;
   }
   // Keep the editor outside the refreshed grid so polling never erases a draft.
   const editor=el('dialog');editor.setAttribute('aria-label','修改站位图');
@@ -999,6 +1093,41 @@
     finally{stationCancelsInFlight.delete(id);render();}
   }
 
+  // 阶段文案：任务真实阶段优先，资产状态兜底，未知状态不再直接显示英文枚举。
+  const STATION_PHASE_LABELS={waiting_previous:'等待前张站位',waiting_base:'等待主版',blocked_previous:'前张需要处理',verification_required:'原任务待核对',queued:'排队中',pending:'待生成',submitting:'提交中',generating:'生成中',processing:'生成中',saving:'保存图片',registering:'关联项目',completed:'已完成',done:'已完成',failed:'生成失败',cancelled:'已取消',idle:'待生成'};
+  const stationPhaseLabel=item=>STATION_PHASE_LABELS[item?.task_phase]||STATION_PHASE_LABELS[item?.status]||'待生成';
+  // 进行中的站位图用一个批量状态接口统一轮询：页面可见 3 秒，切到后台降频到 15 秒（不停止），
+  // 回到前台立即补一次。服务端已自行结算，这里只负责把结果刷新到界面，不参与回写。
+  let statusTimer=null,statusRunning=false;
+  const stationBusy=item=>!!item&&(serverActive(item)||
+    ['queued','pending','submitting','generating','processing','waiting_base','waiting_previous','blocked_previous','verification_required'].includes(String(item.task_phase||''))||
+    ['generating','queued','pending','waiting_base','waiting_previous'].includes(String(item.status||'')));
+  function scheduleStatusPoll(ms){clearTimeout(statusTimer);statusTimer=setTimeout(()=>{void pollStationStatus();},ms);}
+  async function pollStationStatus(){
+    if(statusRunning)return;
+    if(!isOpen()){clearTimeout(statusTimer);statusTimer=null;return;}
+    const ids=items.filter(a=>!pending.has(a.id)&&!uncertain.has(a.id)&&!uploading.has(a.id)&&stationBusy(a)).map(a=>a.id);
+    if(!ids.length){scheduleStatusPoll(document.hidden?15000:4000);return;}
+    statusRunning=true;
+    try{
+      const data=await request('/api/extracted-assets/station-status',{ids:ids.slice(0,200)});
+      let changed=false;
+      for(const t of (data.tasks||[])){
+        const item=items.find(a=>a.id===t.id);if(!item)continue;
+        const next={status:t.status||item.status,task_phase:t.task_phase||'',task_id:t.task_id||'',
+          task_progress:t.task_progress,task_message:t.task_message||'',task_error:t.task_error||'',
+          image_url:t.image_url||item.image_url,continuity_upstream_updated:!!t.continuity_upstream_updated};
+        for(const key of Object.keys(next)){
+          if(JSON.stringify(item[key])!==JSON.stringify(next[key])){item[key]=next[key];changed=true;}
+        }
+        if(t.has_image&&['done','completed'].includes(String(t.status))){
+          messages.delete(t.id);submissionErrors.delete(t.id);uncertain.delete(t.id);referenceChecks.delete(t.id);
+        }
+      }
+      if(changed)render();
+    }catch{/* 网络抖动时保留现有状态，下一次继续；不做任何提交或回写 */}
+    finally{statusRunning=false;scheduleStatusPoll(document.hidden?15000:3000);}
+  }
   function render(){
     if(imageViewer?.modal.open){deferredRender=true;return;}
     const restoreScroll=preserveScroll(grid);
@@ -1028,7 +1157,7 @@
       const revision=revisionActive(revisionTask)||(!localActivity&&!serverActive(item)&&item.status!=='failed')
         ?revisionProgress(revisionTask):null;
       const status=el('p',revision?(revision.id?'修正版任务编号 '+revision.id:revision.label)
-        :messages.get(item.id)||submissionError?.message||(checking?'提交结果待核对，已锁定重复提交':active(item)?(['waiting_previous','blocked_previous','verification_required'].includes(item.task_phase)?item.task_message:(item.task_id?'任务已提交，正在生成（'+item.task_id.slice(-8)+'）':'正在提交，请稍候')):item.status==='failed'?'生成失败，请查看下方原因':item.status==='done'?'图片已保存':item.status||'待生成'));
+        :messages.get(item.id)||submissionError?.message||(checking?'提交结果待核对，已锁定重复提交':active(item)?(['waiting_previous','blocked_previous','verification_required'].includes(item.task_phase)?item.task_message:(item.task_id?'任务已提交，正在生成（'+item.task_id.slice(-8)+'）':'正在提交，请稍候')):item.status==='failed'?'生成失败，请查看下方原因':item.status==='done'?'图片已保存':stationPhaseLabel(item)));
       const referenceState=referenceManagers.get(item.id);
       const refs=button(referenceState?.busy==='reading'?'正在读取参考图…':referenceState?.busy==='saving'?'正在保存参考设置…':'管理参考图'),settings=button('生图设置'),submit=button(item.image_url?'重新生成':'生成图片'),upload=button(uploadingImage?'正在上传…':'上传资产图片'),detail=el('div');
       settings.classList.add('ag-station-settings');settings.dataset.id=item.id;
@@ -1043,12 +1172,11 @@
       const failed=revision?revision.failed:!uploadingImage&&!submitting&&!checking&&(!!submissionError||item.status==='failed');
       const completed=revision?revision.completed:!localActivity&&item.status==='done';
       const tone=failed?'#c95454':completed?'#54866a':'#b38a43';
-      const labels={waiting_previous:'等待前张站位',blocked_previous:'前张需要处理',verification_required:'原任务待核对',queued:'排队中',pending:'待生成',submitting:'提交中',generating:'生成中',saving:'保存图片',registering:'关联项目',completed:'已完成',failed:'生成失败',cancelled:'已取消'};
       const raw=revision?revision.progress:item.task_progress;
       const percent=!revision&&localActivity?null:raw!==null&&raw!==undefined&&raw!==''&&Number.isFinite(Number(raw))?Math.max(0,Math.min(100,Number(raw))):(completed?100:null);
-      const stageProgress=percent===null?'等待阶段进度':'阶段进度 '+Math.round(percent)+'%';
+      const stageProgress=percent===null?(['waiting_previous','waiting_base'].includes(item.task_phase)?'等待中':'阶段进度待更新'):'阶段进度 '+Math.round(percent)+'%';
       const title=el('div',revision?revision.label+' · '+stageProgress
-        :uploadingImage?'正在上传资产图片':submitting?(messages.get(item.id)||'正在提交，请稍候'):checking?'提交结果待核对':submissionError?(submissionError.stage==='preflight'?'参考校验未完成':submissionError.stage==='references'?'参考补齐未完成':'提交失败'):(labels[item.task_phase]||labels[item.status]||'待生成')+' · '+stageProgress);
+        :uploadingImage?'正在上传资产图片':submitting?(messages.get(item.id)||'正在提交，请稍候'):checking?'提交结果待核对':submissionError?(submissionError.stage==='preflight'?'参考校验未完成':submissionError.stage==='references'?'参考补齐未完成':'提交失败'):stationPhaseLabel(item)+' · '+stageProgress);
       title.style.color=tone;
       const track=el('div');track.setAttribute('role','progressbar');track.setAttribute('aria-label',item.name+(revision?'修正版':'')+'生成进度');track.setAttribute('aria-valuemin','0');track.setAttribute('aria-valuemax','100');
       if(percent!==null)track.setAttribute('aria-valuenow',String(percent));
@@ -1058,6 +1186,7 @@
       progressBox.append(title,track,message);
       const edit=button('修改这张图');edit.disabled=serverActive(item)||pending.has(item.id)||uploadingImage||referencesLocked(item);edit.onclick=()=>openEditor(item);
       card.append(status,progressBox,refs,settings,submit,upload);
+      if(item.continuity_upstream_updated)card.append(el('p','上游站位图已更新，建议重新生成本张（当前图片保留不动）。'));
       if(stationCancelStates.get(item.task_id)===item.id){
         const busy=stationCancelsInFlight.has(item.task_id),cancel=button(busy?'正在取消…':'取消生成');
         cancel.disabled=busy;cancel.onclick=()=>cancelStationGeneration(item);card.append(cancel);
@@ -1214,7 +1343,9 @@
       if(isOpen())await refreshStationCancelStates();
       if(assetHost){const summary=assetHost.querySelector('summary');summary.textContent=items.length?'已有分镜站位图 · '+items.length+' 张 · 已完成 '+items.filter(a=>a.status==='done').length+' 张':'分镜站位图 · 尚未生成';summary.title='这里显示当前项目已保存的分镜站位，重新提取资产不会自动重新拆镜或清除已有图片。';}
       loaded=true;
-    }catch(e){notice.textContent=e.message;}finally{loading=false;completeLoad(loaded);refresh.disabled=false;render();paintRevisions();clearTimeout(timer);if(refreshRequested){refreshRequested=false;load();}else if((isOpen()||editor.open)&&!document.hidden)timer=setTimeout(load,items.some(active)?10000:30000);}
+    }catch(e){notice.textContent=e.message;}finally{loading=false;completeLoad(loaded);refresh.disabled=false;render();paintRevisions();clearTimeout(timer);if(refreshRequested){refreshRequested=false;load();}else if((isOpen()||editor.open)&&!document.hidden)timer=setTimeout(load,items.some(active)?20000:30000);
+      // 全量对账之后立刻接上批量状态轮询：进入页面/刷新都以服务端状态为准。
+      if(isOpen())scheduleStatusPoll(document.hidden?15000:3000);}
     return loaded;
   }
   async function runStationBatch(retryTerminal=false){
@@ -1299,10 +1430,10 @@
     const episode=Number(value);
     if(/^\d+$/.test(value)&&Number.isSafeInteger(episode))openManager(episode,episodeEntry);
   };
-  refresh.onclick=()=>load(true);close.onclick=()=>{clearTimeout(timer);if(assetHost){assetHost.open=false;entry.focus();}else dialog.close();};
-  dialog.addEventListener('close',()=>{clearTimeout(timer);managerTrigger.focus();});
-  if(assetHost){assetHost.addEventListener('toggle',()=>{if(assetHost.open)load();else clearTimeout(timer);});load();}
-  document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden&&isOpen())load();});
+  refresh.onclick=()=>load(true);close.onclick=()=>{clearTimeout(timer);clearTimeout(statusTimer);if(assetHost){assetHost.open=false;entry.focus();}else dialog.close();};
+  dialog.addEventListener('close',()=>{clearTimeout(timer);clearTimeout(statusTimer);managerTrigger.focus();});
+  if(assetHost){assetHost.addEventListener('toggle',()=>{if(assetHost.open){load();scheduleStatusPoll(0);}else{clearTimeout(timer);clearTimeout(statusTimer);}});load();}
+  document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden&&isOpen()){load();scheduleStatusPoll(0);}else if(isOpen())scheduleStatusPoll(15000);});
   window.addEventListener('focus',()=>{if(!document.hidden&&isOpen())load();});
   document.addEventListener('change',()=>{if(referenceManagers.size&&isOpen())refreshReferenceLimits().catch(()=>{});});
 })();
