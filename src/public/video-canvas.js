@@ -1904,8 +1904,15 @@
     const canCancel = job.provider === 'comfyui-local' && job.id && !['succeeded', 'failed', 'cancelled'].includes(status);
     const retryLabel = pollingUncertain ? '继续查询' : submissionUncertain ? '安全继续' : job.upscaleRetryable ? '重试超分' : '重试生成';
     const retryBlocked = !uncertain && job.upscaleStage === 'upscale' && !job.upscaleRetryable;
+    // 审核/其它失败：请求编号一键复制 + 逐项排查入口（都由用户点击触发，不自动重试）。
+    const failureText = String(job.error || '');
+    const requestId = String(job.requestId || (/请求编号[:：]\s*([A-Za-z0-9_.-]+)/.exec(failureText) || [])[1] || '');
+    const auditFailed = /input_policy_rejected|未通过审核|内容审核|policy_rejected/i.test(failureText);
+    const diagnosisActions = (failed && (auditFailed || requestId))
+      ? `${requestId ? `<button type="button" data-copy-request-id="${safe(requestId)}">复制请求编号</button>` : ''}<button type="button" data-diagnose-job="${clientId}">逐项排查</button>`
+      : '';
     const failedActions = failed
-      ? `<button type="button" data-retry-job="${clientId}" ${retryBlocked ? 'disabled title="超分任务状态仍待确认，暂不可重试"' : ''}>${retryLabel}</button>${uncertain ? '<button type="button" disabled title="先安全核对后台后才能删除">状态待确认</button>' : `<button type="button" data-delete-job="${clientId}">删除结果</button>`}`
+      ? `<button type="button" data-retry-job="${clientId}" ${retryBlocked ? 'disabled title="超分任务状态仍待确认，暂不可重试"' : ''}>${retryLabel}</button>${diagnosisActions}${uncertain ? '<button type="button" disabled title="先安全核对后台后才能删除">状态待确认</button>' : `<button type="button" data-delete-job="${clientId}">删除结果</button>`}`
       : '';
     return `<div class="canvas-creator-pending ${failed ? 'failed' : ''}" data-job-client-id="${clientId}" ${failed || uncertain ? '' : `role="progressbar" aria-label="视频生成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"`}><span class="canvas-creator-state-icon" aria-hidden="true">${failed ? '!' : '◌'}</span>${failed || uncertain ? '' : `<span class="canvas-creator-progress-value">${safe(progressLabel)}</span>`}<strong>${safe(statusText)}</strong><p>${safe(message)}</p>${failedActions}${canCancel ? `<button type="button" data-cancel-job="${safe(job.id)}">取消任务</button>` : ''}${videoGenerationCancelMarkup(job,safe,'') }<div class="canvas-creator-progress" ${failed || uncertain ? 'hidden' : ''}><span style="width:${progress}%"></span></div><small>${safe(creditLabel)}</small></div>`;
   }
@@ -3839,8 +3846,32 @@
     return supported[0] || candidates[0] || null;
   }
 
+  // 能力校正提示：同一条提示只弹一次，避免每次重渲染刷屏。
+  let lastCapabilityNotice = '';
+  function notifyCapabilityCorrection(text) {
+    if (!text || text === lastCapabilityNotice) return;
+    lastCapabilityNotice = text;
+    if (composerCost) composerCost.title = text;
+    showToast(text);
+  }
+  function nearestRatioValue(wanted, ratios) {
+    const parse = (value) => { const [w, h] = String(value || '').split(':').map(Number); return w > 0 && h > 0 ? w / h : 0; };
+    if (!Array.isArray(ratios) || !ratios.length) return '';
+    if (ratios.includes(wanted)) return wanted;
+    const target = parse(wanted);
+    if (!target) return ratios[0];
+    return ratios.reduce((best, cur) => (Math.abs(Math.log(parse(cur) / target)) < Math.abs(Math.log(parse(best) / target)) ? cur : best), ratios[0]);
+  }
+
   function replaceSelectValues(select, values, formatter = (value) => String(value), fallback = '', disabledValue = '') {
-    if (!select || !Array.isArray(values) || !values.length) return;
+    if (!select) return;
+    if (!Array.isArray(values) || !values.length) {
+      // 能力数据缺失时绝不留空白下拉框：给出禁用占位项并说明原因。
+      const placeholder = '<option value="" selected disabled>能力未登记，暂不可选</option>';
+      if (select.innerHTML !== placeholder) select.innerHTML = placeholder;
+      select.value = '';
+      return;
+    }
     const previous = String(select.value || '');
     const markup = values.map((value) => `<option value="${safe(value)}"${disabledValue && value === disabledValue ? ' disabled=""' : ''}>${safe(formatter(value))}</option>`).join('');
     if (select.innerHTML !== markup) select.innerHTML = markup;
@@ -3860,7 +3891,11 @@
     const selected = selectedPromptNode();
     const savedResolution = selected?.settings?.modelId === modelId ? selected.settings.resolution : '';
     const chosenResolution = savedResolution ? normalizeRoutedVideoResolution(savedResolution, modelId) : '';
-    const unsupported = chosenResolution && !resolutions.includes(chosenResolution) ? chosenResolution : '';
+    // 换模型后旧值可能来自另一个模型：不再显示「不支持，请重新选择」，直接校正并给一行说明。
+    const unsupported = '';
+    if (chosenResolution && resolutions.length && !resolutions.includes(chosenResolution)) {
+      notifyCapabilityCorrection(`已将分辨率由 ${chosenResolution} 调整为 ${resolutions[0]}（该模型支持：${resolutions.join('/')}）`);
+    }
     for (const select of [composerResolution, document.querySelector('#resolution')]) {
       if (flatResolution && select === composerResolution) {
         replaceSelectValues(select, [chosenResolution || defaultResolution], () => '720P', '', unsupported);
@@ -3871,13 +3906,21 @@
       if (unsupported && select) select.value = unsupported;
       else if (flatResolution && select) select.value = chosenResolution || defaultResolution;
     }
-    const ratios = canvasConfiguredModel(modelId) ? videoModelRatios(modelId, composerResolution?.value) : canvasWan30ModelId(modelId) ? ['16:9','9:16','4:3','3:4','1:1'] : canvasRatiosForResolution(constraints, composerResolution?.value);
-    const unsupportedRatio = selected?.settings?.modelId === modelId && selected.settings.ratio && ratios.length && !ratios.includes(selected.settings.ratio)
-      ? selected.settings.ratio : '';
+    const ratios = (canvasConfiguredModel(modelId) ? videoModelRatios(modelId, composerResolution?.value) : canvasWan30ModelId(modelId) ? ['16:9','9:16','4:3','3:4','1:1'] : canvasRatiosForResolution(constraints, composerResolution?.value) || []).filter(Boolean);
+    // 比例默认跟随项目画幅；模型不支持时提示并给最接近的可选项，不静默改变。
+    const projectRatio = String(videoContext?.aspectRatio || '16:9');
+    const preferredRatio = ratios.includes(projectRatio) ? projectRatio : nearestRatioValue(projectRatio, ratios);
+    if (ratios.length && !ratios.includes(projectRatio)) {
+      notifyCapabilityCorrection(`该模型不支持项目画幅 ${projectRatio}，已选择最接近的 ${preferredRatio}（可选：${ratios.join('、')}）`);
+    }
+    const savedRatio = selected?.settings?.modelId === modelId ? String(selected.settings.ratio || '') : '';
+    let targetRatio = savedRatio && ratios.includes(savedRatio) ? savedRatio : (preferredRatio || ratios[0] || '');
+    if (savedRatio && ratios.length && !ratios.includes(savedRatio)) {
+      notifyCapabilityCorrection(`已将画幅由 ${savedRatio} 调整为 ${targetRatio}（该模型支持：${ratios.join('、')}）`);
+    }
     for (const select of [composerRatio, document.querySelector('#ratio')]) {
-      replaceSelectValues(select, unsupportedRatio ? [...ratios, unsupportedRatio] : ratios,
-        value => value === unsupportedRatio ? `${value} · 不支持，请重新选择` : value, unsupportedRatio, unsupportedRatio);
-      if (unsupportedRatio && select) select.value = unsupportedRatio;
+      replaceSelectValues(select, ratios, value => String(value), targetRatio);
+      if (select && ratios.includes(targetRatio)) select.value = targetRatio;
     }
     let durations = Array.isArray(constraints.durations) ? constraints.durations.map(Number).filter(Number.isFinite) : [];
     if (!durations.length && Number.isFinite(Number(constraints.duration_min)) && Number.isFinite(Number(constraints.duration_max))) {
@@ -3887,10 +3930,18 @@
     }
     const limit = canvasDurationLimit(modelId), minimum = canvasDurationMinimum(modelId);
     durations = (durations.length ? durations : Array.from({ length: limit - minimum + 1 }, (_, index) => index + minimum)).filter(value => Number.isInteger(value) && value >= minimum && value <= limit);
-    const unsupportedDuration = selected?.settings?.modelId === modelId && selected.settings.duration != null && !durations.includes(Number(selected.settings.duration))
-      ? String(selected.settings.duration) : '';
-    replaceSelectValues(composerDuration, unsupportedDuration ? [...durations, unsupportedDuration] : durations,
-      value => String(value) === unsupportedDuration ? `${value}S · 不支持，请重新选择` : `${value}S`, unsupportedDuration || 5, unsupportedDuration);
+    let targetDuration = 5;
+    if (durations.length) {
+      const savedDuration = selected?.settings?.modelId === modelId && selected.settings.duration != null
+        ? Number(selected.settings.duration) : null;
+      const preferredDuration = durations.includes(5) ? 5 : durations[0];
+      targetDuration = savedDuration != null && Number.isFinite(savedDuration) && durations.includes(savedDuration)
+        ? savedDuration : preferredDuration;
+      if (savedDuration != null && Number.isFinite(savedDuration) && !durations.includes(savedDuration)) {
+        notifyCapabilityCorrection(`已将时长由 ${savedDuration} 秒调整为 ${targetDuration} 秒（该模型支持：${durations[0]}–${durations[durations.length - 1]} 秒）`);
+      }
+    }
+    replaceSelectValues(composerDuration, durations, value => `${value}S`, targetDuration);
     const durationSource = document.querySelector('#duration');
     if (durationSource) { durationSource.min = String(minimum); durationSource.max = String(limit); }
     for (const [target, selector] of [[composerResolution, '#resolution'], [composerRatio, '#ratio'], [composerDuration, '#duration']]) {
@@ -4251,7 +4302,20 @@
     };
     if (canvasWan30ModelId(fromNode ? selected?.settings?.modelId : composerModel?.value)) guides.reference = 'Wan 3.0 支持 1–10 张参考图片及最多 5 条参考音频，不支持参考视频；输出 5–30 秒。';
     const managedModel = canvasConfiguredModel(fromNode ? selected?.settings?.modelId : composerModel?.value);
-    if (managedModel) { const c = managedModel.constraints || {}; guides.reference = `当前模型最多使用 ${Number(c.max_reference_images || 0)} 张参考图、${Number(c.max_reference_audios || 0)} 条参考音频、${Number(c.max_reference_videos || 0)} 条参考视频；时长与画幅按此通道的可选档位提交。`; }
+    if (managedModel) {
+      const c = managedModel.constraints || {};
+      const unknown = (value) => value === undefined || value === null;
+      if (managedModel.capability_status === 'unconfirmed') {
+        guides.reference = '该模型能力未登记，暂不能提交生成；请联系管理员在管理后台补全能力表。';
+      } else {
+        const parts = [];
+        if (!unknown(c.max_reference_images)) parts.push(Number(c.max_reference_images) + ' 张参考图');
+        if (!unknown(c.max_reference_audios)) parts.push(Number(c.max_reference_audios) + ' 条参考音频');
+        if (!unknown(c.max_reference_videos)) parts.push(Number(c.max_reference_videos) + ' 条参考视频');
+        guides.reference = (parts.length ? '当前模型最多使用 ' + parts.join('、') : '当前模型未声明参考素材上限')
+          + '；时长与画幅按此通道的可选档位提交。';
+      }
+    }
     const queueNotice = '任务数量不限，超出并发自动排队。';
     composerGuide.textContent = reviewedReferenceLimitMessage(selected) || `${availability.available ? guides[mode] : `${guides[mode]} 当前尚未连接可执行此模式的模型，仍可先配置素材与参数。`} ${queueNotice}`;
     const legacyMode = document.querySelector('#generationMode');
@@ -7141,6 +7205,37 @@
 
     const retryButton = event.target.closest('[data-retry-job]');
     if (retryButton && typeof retryJob === 'function') return retryJob(event);
+
+    const copyRequestIdButton = event.target.closest('[data-copy-request-id]');
+    if (copyRequestIdButton) {
+      const card = copyRequestIdButton.closest('[data-job-client-id]');
+      const clientId = card ? card.getAttribute('data-job-client-id') : '';
+      const job = currentJobs().find((item) => String(item.clientId) === String(clientId)) || {};
+      const lines = [
+        '请求编号：' + String(copyRequestIdButton.getAttribute('data-copy-request-id') || ''),
+        '模型：' + String(job.model || job.request?.model_id || ''),
+        '通道：' + String(job.provider || job.request?.provider || ''),
+        '镜头：' + String(job.displayName || job.title || ''),
+        '错误：' + String(job.error || ''),
+      ].filter(Boolean);
+      const text = lines.join('\n');
+      const copied = navigator.clipboard && navigator.clipboard.writeText
+        ? navigator.clipboard.writeText(text)
+        : Promise.reject(new Error('clipboard unavailable'));
+      copied.then(() => showToast('已复制请求编号与任务信息，可直接发给客服'))
+        .catch(() => showToast('复制失败，请手动选择：' + text));
+      return;
+    }
+
+    const diagnoseButton = event.target.closest('[data-diagnose-job]');
+    if (diagnoseButton) {
+      const job = currentJobs().find((item) => String(item.clientId) === String(diagnoseButton.getAttribute('data-diagnose-job')));
+      if (!job) return;
+      // 只打开素材面板并给出排查步骤，不自动重提、不改写内容、不绕过审核。
+      if (typeof openUnifiedVideoJob === 'function') openUnifiedVideoJob(job);
+      showToast('逐项排查：① 只保留文字生成一次；② 再只加场景图生成一次；③ 逐个去掉参考图定位被拒素材。每次提交前都会显示预计积分，失败不扣费。');
+      return;
+    }
 
     const cancelButton = event.target.closest('[data-cancel-job],[data-cancel-generation]');
     if (cancelButton && typeof cancelJob === 'function') return cancelJob(event);

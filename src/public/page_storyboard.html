@@ -1378,12 +1378,23 @@ dialog [hidden]{display:none!important}
     return lines;
   }
 
-  function sceneToText(sc) {
+  function sceneToText(sc, options = {}) {
     const parts = [];
-    if (sc.scene_name) parts.push('当前场景：' + sc.scene_name);
-    if (sc.characters?.length) parts.push('出现人物：' + sc.characters.join('、'));
-    if (sc.props?.length) parts.push('道具：' + sc.props.join('、'));
-    if (sc.station_num != null) parts.push('站位图：' + sc.station_num);
+    // 视频提示词只写模型需要的信息：内部标签（当前场景/出现人物/道具/站位图）
+    // 只在人工查看时保留，导入视频画布时用自然语言表达（natural）。
+    if (options.natural === true) {
+      const head = [
+        sc.scene_name ? '场景为' + sc.scene_name : '',
+        sc.characters?.length ? '画面中的人物是' + sc.characters.join('、') : '',
+        sc.props?.length ? '关键道具是' + sc.props.join('、') : '',
+      ].filter(Boolean);
+      if (head.length) parts.push(head.join('；') + '。');
+    } else {
+      if (sc.scene_name) parts.push('当前场景：' + sc.scene_name);
+      if (sc.characters?.length) parts.push('出现人物：' + sc.characters.join('、'));
+      if (sc.props?.length) parts.push('道具：' + sc.props.join('、'));
+      if (sc.station_num != null) parts.push('站位图：' + sc.station_num);
+    }
     if (parts.length) parts.push('');
     const shots = sc.shots || [];
     shots.forEach((shot, i) => {
@@ -2149,10 +2160,11 @@ dialog [hidden]{display:none!important}
         const positions = [...new Set(stationNumbers.filter(value => value != null && String(value).trim())
           .map(value => `第${episode}集-站位${value}`))];
         const sourceSceneKey = `${episode}:${scene.id || sceneIndex + 1}`;
+        // 视频提示词 = 视频风格前缀 + 本镜自然语言描述；不再拼接「第N集」与内部标签，
+        // 也不再复用资产图的「定妆照 / 纯白无景背景」前缀（2026-12-16）。
         const prompt = [
           inheritedPromptEl.value.trim(),
-          `第${episode}集`,
-          shotRows.length ? sceneToText(scene) : String(scene.prompt || '').trim(),
+          shotRows.length ? sceneToText(scene, { natural: true }) : String(scene.prompt || '').trim(),
         ].filter(Boolean).join('\n\n');
         tasks.push({
           shotNumber: tasks.length + 1,
@@ -3327,8 +3339,9 @@ dialog [hidden]{display:none!important}
           // 风格前缀统一取项目风格（服务端下发），不再写死 3D 国风（2026-12-11）。
           var style = '';
           try {
-            var st = await fetch('/api/project-asset-style?projectId=' + encodeURIComponent(workflowProjectId), {cache: 'no-store'}).then(function(r){return r.json();});
-            style = String(st && (st.asset_style_zh || st.style_name) || '').trim();
+            var st = await fetch('/api/project-asset-style?purpose=video&projectId=' + encodeURIComponent(workflowProjectId), {cache: 'no-store'}).then(function(r){return r.json();});
+            // 视频只用视频口径的风格（画面质感/光影/镜头），不取资产图的定妆照前缀。
+            style = String(st && (st.style_text || st.style_name) || '').trim();
           } catch (_) {}
           inherited = style || '';
           // 轻量持久化，不带 scenes，避免触碰分镜版本与冲突校验
