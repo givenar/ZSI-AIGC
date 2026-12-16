@@ -2523,6 +2523,60 @@
   });
 
   // ── 人物站位卡片 HTML ────────────────────────────────────────────
+  // 站位图「重复面孔」检测结论：服务端随资产下发 face_check / face_blocked / allow_station_twins。
+  // 只用于展示与操作入口，不改变任何图片与已有数据。
+  function stationFaceMeta(item) {
+    const fc = item && item.face_check && typeof item.face_check === 'object' ? item.face_check : null;
+    const status = fc ? String(fc.status || 'not_checked') : 'not_checked';
+    const manual = !!(fc && fc.manual_ok);
+    const allowTwins = !!(item && item.allow_station_twins === true);
+    const label = manual ? '已核对通过'
+      : status === 'ok' ? '检测通过'
+        : status === 'suspected_duplicate' ? '疑似重复面孔'
+          : status === 'count_mismatch' ? '人数不符' : '未检测';
+    const color = (manual || status === 'ok') ? '#34d399'
+      : (status === 'suspected_duplicate' || status === 'count_mismatch') ? '#f87171' : '#94a3b8';
+    const reasons = fc && Array.isArray(fc.reasons) ? fc.reasons.filter(Boolean) : [];
+    const tip = [
+      reasons.join('；'),
+      fc && fc.person_count ? `画面人数 ${fc.person_count}${fc.expected_count ? ' / 预期 ' + fc.expected_count : ''}` : '',
+      fc && fc.checked_at ? '检测时间 ' + String(fc.checked_at).replace('T', ' ').slice(0, 16) : '',
+      'AI 粗略检测，仅供参考',
+    ].filter(Boolean).join('；');
+    return { status, manual, allowTwins, label, color, reasons, tip, blocked: !!(item && item.face_blocked) };
+  }
+
+  function stationFaceBadgeHtml(item) {
+    const m = stationFaceMeta(item);
+    return `<span class="tag ag-face-badge" data-id="${escHtml(item.id)}" title="${escHtml(m.tip)}"
+      style="font-size:11px;padding:3px 8px;background:${m.color}1f;color:${m.color};border:1px solid ${m.color}66">${escHtml(m.label)}${m.allowTwins ? ' · 特例' : ''}</span>`;
+  }
+
+  function stationFaceActionsHtml(item) {
+    const m = stationFaceMeta(item);
+    const hasImg = !!(item.image_url || item.remote_image_url);
+    const mk = (cls, label, color, title) => `<button class="ghost-btn ${cls}" data-id="${escHtml(item.id)}"
+      style="padding:6px 0;font-size:12px;flex:1;border-color:${color};color:${color}" title="${escHtml(title || '')}">${label}</button>`;
+    const parts = [];
+    if (hasImg) parts.push(mk('ag-face-recheck', m.status === 'not_checked' ? '检测面孔' : '重新检测', '#38bdf8', '用站内视觉模型检测这张站位图（不扣积分，约 20~40 秒）'));
+    if (m.blocked) {
+      parts.push(mk('ag-face-regen', '强化区分重生', '#fbbf24', '只重生这一张，附加更强的区分描述（资产图不扣积分）'));
+      parts.push(mk('ag-face-manual-ok', '标记已核对', '#34d399', '人工核对后保留原图，不再阻断后续引用'));
+    }
+    return parts.length ? `<div style="display:flex;gap:6px">${parts.join('')}</div>` : '';
+  }
+
+  function stationFaceRuleHtml(item) {
+    const m = stationFaceMeta(item);
+    return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+        <span class="hint" style="font-size:11px;line-height:1.5">同一张图里不同人物会自动区分面孔；检测到重复会标记提醒。</span>
+        <label class="hint" style="font-size:11px;display:flex;align-items:center;gap:4px;white-space:nowrap" title="开启后本镜允许出现双胞胎/分身特例，但两处需在发型/服饰/神态上明确区分">
+          <input type="checkbox" class="ag-twin-toggle" data-id="${escHtml(item.id)}" ${m.allowTwins ? 'checked' : ''}> 允许特例
+        </label>
+      </div>
+      ${m.reasons.length ? `<div style="font-size:11px;color:#f87171;line-height:1.5">${escHtml(m.reasons.join('；'))}</div>` : ''}`;
+  }
+
   function buildPositioningCardHtml(item, tc, st) {
     // 站位图提示词也由「描述 + 站位生图配置」生成；修复内容请点编辑改描述。
     basePrompts[item.id] = stripRefPrefix(composePrompt(item));
@@ -2605,6 +2659,7 @@
         <span class="ag-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span>
         <button class="ghost-btn ag-edit-btn" data-id="${escHtml(item.id)}" style="padding:2px 8px;font-size:11px">编辑</button>${item.type === '人物站位' ? `<button class="ghost-btn ag-station-settings" data-id="${escHtml(item.id)}">生图设置</button>` : ''}
         <span class="tag ${st.cls}" style="font-size:11px;padding:4px 8px;${item.status === 'done' ? '' : 'margin-left:auto'}">${st.label}</span>
+        ${stationFaceBadgeHtml(item)}
         ${item.status === 'done' ? `
         <button class="ghost-btn ag-review-btn" data-id="${escHtml(item.id)}"
           style="padding:2px 8px;font-size:11px;margin-left:auto;
@@ -2637,6 +2692,8 @@
         ${refPanelHtml}`}
       </div>
       <div class="ag-foot" style="display:flex;flex-direction:column;gap:6px">
+        ${stationFaceRuleHtml(item)}
+        ${stationFaceActionsHtml(item)}
         <div style="display:flex;gap:6px">
           <button class="primary-btn ag-gen-btn" data-id="${escHtml(item.id)}"
             style="padding:8px 0;font-size:13px;flex:1"
@@ -2697,8 +2754,71 @@
     }).catch(() => showToast('手动参考图保存失败', 2200));
   }
 
-  let positionRefTargetId = null;
-  let positionRefDraft = new Set();
+  // ── 站位图「重复面孔」检测与处置（只改检测标记，不动任何图片/资产）─────────────
+  async function refetchAssetsQuiet() {
+    try {
+      const pid = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+      const r = await fetch('/api/extracted-assets' + (pid ? '?projectId=' + encodeURIComponent(pid) : ''), { cache: 'no-store' });
+      const d = await r.json();
+      if (Array.isArray(d)) assets = d;
+    } catch (_) {}
+    renderGrid();
+  }
+
+  async function runStationFaceCheck(id, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
+    showToast('正在检测面孔，约 20~40 秒，不扣积分', 4000);
+    try {
+      const r = await fetch(`/api/extracted-assets/${encodeURIComponent(id)}/station-face-check/run`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.ok === false) showToast('检测失败：' + readableError(d.error || '视觉模型没有返回结果'), 4000);
+      else showToast('检测完成：' + ((d.face_check && d.face_check.label) || '已完成'), 3000);
+    } catch (e) { showToast('检测失败：' + readableError(e.message), 3000); }
+    await refetchAssetsQuiet();
+  }
+
+  async function markStationFaceManualOk(id) {
+    if (!confirm('确认你已人工核对这张站位图：画面里不同人物是不同的人、同一人物只出现一次？\n标记后这张图恢复可用，可被「延续上一张」与分镜参考引用。')) return;
+    try {
+      const r = await fetch(`/api/extracted-assets/${encodeURIComponent(id)}/station-face-check/manual-ok`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { showToast('标记失败：' + readableError(d.error), 3000); return; }
+      showToast('已标记为「已核对通过」', 2500);
+    } catch (e) { showToast('标记失败：' + readableError(e.message), 3000); }
+    await refetchAssetsQuiet();
+  }
+
+  async function regenerateStationWithDistinction(id) {
+    if (!confirm('只重新生成这一张站位图，并附加更强的「人物区分」描述。\n\n资产图生成不扣用户积分（通道费用由平台承担）。\n\n继续？')) return;
+    try {
+      await fetch(`/api/extracted-assets/${encodeURIComponent(id)}/station-enhance-distinction`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }),
+      });
+    } catch (_) {}
+    const cur = assets.find(a => a.id === id);
+    if (cur) cur.station_enhance_distinction = true;
+    await generateImage(id);
+  }
+
+  async function toggleStationTwinException(id, enabled) {
+    try {
+      const r = await fetch(`/api/extracted-assets/${encodeURIComponent(id)}/station-twin-exception`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: !!enabled }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { showToast('设置失败：' + readableError(d.error), 3000); await refetchAssetsQuiet(); return; }
+      showToast(enabled
+        ? '已允许本镜特例（双胞胎/分身）：生成时要求两处在发型/服饰/神态上明确区分，并标注「特例」'
+        : '已关闭特例：按「不同人物不同脸、同一人物只出现一次」处理', enabled ? 5000 : 2500);
+    } catch (e) { showToast('设置失败：' + readableError(e.message), 3000); }
+    await refetchAssetsQuiet();
+  }
+
+  let positionRefTargetId = null;  let positionRefDraft = new Set();
 
   function openPositionRefPicker(eid) {
     positionRefTargetId = eid;
@@ -3075,6 +3195,10 @@
     card.querySelectorAll('.ag-redesc-btn').forEach(btn => btn.onclick = () => redescribeAsset(btn.dataset.id));
       card.querySelectorAll('.ag-review-btn').forEach(btn => btn.onclick = () => toggleReviewed(btn.dataset.id));
       card.querySelectorAll('.ag-lead-btn').forEach(btn => btn.onclick = () => toggleLead(btn.dataset.id));
+      card.querySelectorAll('.ag-face-recheck').forEach(btn => btn.onclick = () => runStationFaceCheck(btn.dataset.id, btn));
+      card.querySelectorAll('.ag-face-manual-ok').forEach(btn => btn.onclick = () => markStationFaceManualOk(btn.dataset.id));
+      card.querySelectorAll('.ag-face-regen').forEach(btn => btn.onclick = () => regenerateStationWithDistinction(btn.dataset.id));
+      card.querySelectorAll('.ag-twin-toggle').forEach(el => el.onchange = () => toggleStationTwinException(el.dataset.id, el.checked));
       card.querySelectorAll('.ag-previewable').forEach(img => img.onclick = () => openImagePreview(img.dataset.full, img.dataset.name));
       bindVoiceEvents(card);
     }

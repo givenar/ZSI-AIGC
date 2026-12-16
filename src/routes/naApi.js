@@ -49,6 +49,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const assetPrompt = require('../services/assetPromptService.js');
   const assetDesc = require('../services/assetDescService.js');
   const promptAudit = require('../services/promptAuditService.js');
+  // 站位图：不同人物必须是不同的脸（禁双胞胎/分身）；生成后用视觉模型审图并打标。
+  const stationPrompt = require('../services/stationPromptService.js');
+  const stationFace = require('../services/stationFaceService.js');
+  const stationRefImage = require('../services/stationRefImageService.js');
 
   // ── 资产提取任务治理（2026-12-06）──────────────────────────────────────
   // PM2 重启会打断进程内所有正在跑的资产提取任务。
@@ -3658,7 +3662,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const selfTime = stationTimeWordOf(a.ref_scene_name || a.scene_name || a.source_heading || '');
     const done = list.filter((x) => x && x.id !== a.id && x.type === '人物站位' && !x.obsolete && !x.sheet_index
       && (x.image_url || x.remote_image_url)
-      && ['done', 'completed', 'succeeded', 'success'].includes(String(x.status || '')))
+      && ['done', 'completed', 'succeeded', 'success'].includes(String(x.status || ''))
+      // 检测为「疑似重复面孔 / 人数不符」的站位图不得被延续引用（否则会把重复的脸带进下一张）；
+      // 用户手动核对通过（face_check.manual_ok）后重新可用。
+      && !stationFace.faceBlocked(x))
       .filter((x) => (episodeNo == null ? true : stationEpisodeKeyOf(x) === episodeNo));
     done.sort((x, y) => (stationIndexOf(x) - stationIndexOf(y)) || String(x.created_at || '').localeCompare(String(y.created_at || '')));
     const sameScene = selfScene ? done.filter((x) => stationSceneKeyOf(x) === selfScene) : [];
@@ -3793,10 +3800,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const pushRef = (asset, manual) => {
       if (!asset || !asset.image_url || seen.has(asset.id)) return;
       seen.add(asset.id);
+      // 人物/场景优先用「站位用单人参考图」（单人正视图 / 四宫格左上格），
+      // 与真正提交给模型的图一致；没有单人图时仍用整张设定图，并在提示词里声明只出现一次。
+      const single = !!asset.station_ref_url && (asset.station_ref_status === 'single' || asset.station_ref_status === 'single_scene');
       refs.push({
         name: asset.name, label: `${asset.type} · ${asset.name}`,
-        url: asset.image_url, asset_id: asset.id,
-        type: asset.type, manual: !!manual,
+        url: single ? asset.station_ref_url : asset.image_url, asset_id: asset.id,
+        type: asset.type, manual: !!manual, single,
       });
     };
     // 优先用站位的结构化字段（ref_scene_name / ref_characters / ref_props）精确匹配。
@@ -3875,7 +3885,6 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 站位由转分镜规划：机位/轴线/人物走位必须原样带进生图提示词，只取「画面：」会丢掉走位，
     // 生成结果就会和分镜的机位、人物位置对不上。
     const planText = String(a.station_plan || '').trim();
-    const prompt = savedPrompt || (planText ? `${planText}\n画面：${baseBody}` : baseBody);
     // 站位图必须以同项目的人物 / 场景资产为参考。以前 blocked 写死 false，
     // 缺资产时也会静默提交一张纯文本生图，用户看不到任何"需要补充"的提示。
     // 场景参考图排第一：场景决定环境与光线，人物/道具随后；弹窗「实际参考图顺序」与
@@ -3890,7 +3899,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const v = projectAssets.find(x => x && x.type === '人物' && x.image_url
           && String(x.variant_of || '') === String(r.asset_id)
           && String(x.variant_label || '').trim() && textAll.includes(String(x.variant_label).trim()));
-        if (v) refs[i] = { name: v.name, label: `${v.type} · ${v.name}`, url: v.image_url, asset_id: v.id, type: v.type, manual: false };
+        if (v) {
+          const vSingle = !!v.station_ref_url && v.station_ref_status === 'single';
+          refs[i] = {
+            name: v.name, label: `${v.type} · ${v.name}`,
+            url: vSingle ? v.station_ref_url : v.image_url, asset_id: v.id, type: v.type,
+            manual: false, single: vSingle,
+          };
+        }
       }
     }
     // 延续上一张：已确认生效的站位图引用排在「人物之后、道具之前」，
@@ -3959,15 +3975,24 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         if (!keepIds.has(String(refs[i].asset_id || refs[i].name))) refs.splice(i, 1);
       }
     }
-    // 延续指令由服务端统一拼装：用户手写提示词只能追加，不能覆盖这段锁定内容。
-    let promptWithContinuity = prompt;
-    if (continuityRefs.length) {
-      const names = continuityRefs.map((c) => c.name).join('、');
-      promptWithContinuity = [prompt,
-        `延续参考图中的场景空间布局、陈设与道具位置、光线与色调（延续来源：${names}）；`
-        + '人物外貌以人物参考图为准；人物位置和动作按本镜描述重新安排，不得照搬参考站位图里的人物站位。',
-      ].filter(Boolean).join('\n');
-    }
+    // 站位图提示词由服务端统一拼装：正文（只留本镜画面/走位）+ 「文件N」声明 +
+    // 【本张站位图的人物与画面约束】（人数、逐人对应、区分特征、每人只出现一次、
+    // 延续只借空间不借脸）。用户手写的 api_prompt / edited_image_prompt 只能追加。
+    const bodyText = planText && !/机位|轴线|走位/.test(savedPrompt || baseBody)
+      ? [planText, savedPrompt || baseBody].filter(Boolean).join('\n')
+      : (savedPrompt || baseBody);
+    const entries = refs.map((r, i) => ({
+      index: i + 1, name: r.name, type: r.type === '站位' ? '人物站位' : r.type,
+      asset: assetByIdSafe(r.asset_id), single: !!r.single,
+    }));
+    const framed = stationRefConstraintBlock(entries, { ...a, project_id: projectId });
+    const promptParts = [];
+    if (framed.fileLine) promptParts.push(framed.fileLine);
+    promptParts.push(stationPrompt.sanitizeStationBody(bodyText));
+    if (framed.block) promptParts.push(framed.block);
+    const prompt = stationPromptWithTemplate(promptParts.filter(Boolean).join('\n'), a.station_prompt_override === true);
+    const editedPrompt = String(a.edited_image_prompt || '').trim();
+    const promptWithContinuity = editedPrompt ? prompt + '\n' + assetPrompt.stripStyleText(editedPrompt).text : prompt;
     return {
       prompt: promptWithContinuity,
       // 生图设置弹窗用 body 回填可编辑文本，use_base/base_off 控制是否使用基准站位图
@@ -4115,6 +4140,107 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       : (a.manual_ref_asset_ids || []);
     const refreshed = S.patchExtractedAsset(a.id, { station_excluded_refs: excluded, manual_ref_asset_ids: manual });
     ok(res, { asset: refreshed, station_manifest: buildStationManifest(refreshed) });
+  });
+  // ---------- 站位图「重复面孔」检测与处置 ----------
+  // 读取：检测结论（含原因、人数、检测时间与模型），界面据此打标签。
+  router.get('/extracted-assets/:id/station-face-check', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.type !== '人物站位') return ok(res, { face_check: null });
+    ok(res, { face_check: stationFace.faceSummary(a), queue: stationFace.queueStats() });
+  });
+  // 手动检测这一张（用户点击；不扣积分，产生一次视觉模型调用）
+  router.post('/extracted-assets/:id/station-face-check/run', async (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.type !== '人物站位') return fail(res, '只有站位图支持重复面孔检测', 400);
+    if (!a.image_url && !a.remote_image_url) return fail(res, '这张站位图还没有图片，先出图再检测', 400);
+    const r = await stationFace.checkStation(db, log, a.id, { reason: 'manual' });
+    const after = S.getExtractedAsset(a.id);
+    ok(res, {
+      ok: !!r.ok, error: r.error || '',
+      face_check: stationFace.faceSummary(after),
+      cost: { credits: 0, note: '检测由站内视觉模型完成，不扣用户积分；单张约 20~40 秒' },
+    });
+  });
+  // 用户人工核对通过：保留原图，只把状态改为「已核对通过」（不再阻断下游引用）
+  router.post('/extracted-assets/:id/station-face-check/manual-ok', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.type !== '人物站位') return fail(res, '只有站位图支持该操作', 400);
+    const prev = (a.face_check && typeof a.face_check === 'object') ? a.face_check : {};
+    const next = {
+      ...prev,
+      status: 'ok',
+      internal_status: prev.internal_status || prev.status || 'not_checked',
+      manual_ok: true,
+      manual_ok_at: new Date().toISOString(),
+      checked_for_image: String(a.image_url || a.remote_image_url || ''),
+      manual_note: String((req.body || {}).note || '用户人工核对通过').slice(0, 200),
+    };
+    const saved = S.patchExtractedAsset(a.id, { face_check: next });
+    ok(res, { asset: decorateAssetForClient(saved), face_check: stationFace.faceSummary(saved) });
+  });
+  // 「该镜头允许特例（双胞胎/分身/镜像）」开关，默认关闭
+  router.post('/extracted-assets/:id/station-twin-exception', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.type !== '人物站位') return fail(res, '只有站位图支持该设置', 400);
+    const enabled = !!(req.body || {}).enabled;
+    const saved = S.patchExtractedAsset(a.id, {
+      allow_station_twins: enabled,
+      allow_station_twins_at: enabled ? new Date().toISOString() : '',
+    });
+    ok(res, {
+      asset: decorateAssetForClient(saved),
+      notice: enabled
+        ? '已允许本镜头出现双胞胎/分身特例：生成时会要求两处在发型、服饰或神态上明确区分，并在界面标注「特例」。'
+        : '已关闭特例：站内会按「不同人物不同脸、同一人物只出现一次」处理。',
+    });
+  });
+  // 区分度不足时，用户确认后「本镜强化区分」（只影响本镜提示词，不改任何人物描述）
+  router.post('/extracted-assets/:id/station-enhance-distinction', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.type !== '人物站位') return fail(res, '只有站位图支持该设置', 400);
+    const enabled = !!(req.body || {}).enabled;
+    const saved = S.patchExtractedAsset(a.id, { station_enhance_distinction: enabled });
+    ok(res, { asset: decorateAssetForClient(saved) });
+  });
+  // 本镜出场人物的两两区分度检查（文字层，不耗图像额度）
+  router.get('/extracted-assets/:id/station-distinction', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.type !== '人物站位') return ok(res, { distinction: null });
+    let projectId = a.project_id || '';
+    if (!projectId) {
+      try { projectId = (db.prepare('SELECT project_id FROM na_extracted_assets_v2 WHERE id=?').get(a.id) || {}).project_id || ''; } catch (_) {}
+    }
+    const names = Array.isArray(a.ref_characters) ? a.ref_characters.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const list = (S.listExtractedAssets(projectId) || []).filter((x) => x && x.type === '人物'
+      && !x.sheet_index && !x.obsolete
+      && (names.length ? names.some((n) => normName(n) === normName(x.name)) : false));
+    const d = stationPrompt.checkDistinction(list);
+    ok(res, { distinction: { ...d, enhance_enabled: a.station_enhance_distinction === true } });
+  });
+  // 批量补齐「站位用单人参考图」（从人物设定图裁单人正视图 + 视觉校验），返回每张的处理结果
+  router.post('/projects/:id/station-single-refs', async (req, res) => {
+    const projectId = String(req.params.id || '');
+    const list = (S.listExtractedAssets(projectId) || []).filter((x) => x && (x.type === '人物' || x.type === '场景')
+      && x.image_url && !x.obsolete && !x.sheet_index);
+    const out = [];
+    for (const asset of list) {
+      try {
+        const r = asset.type === '人物'
+          ? await stationRefImage.ensureSingleSubjectRef(db, log, asset)
+          : await stationRefImage.ensureSceneStationRef(db, log, asset);
+        out.push({ id: asset.id, name: asset.name, type: asset.type, ...r });
+      } catch (e) {
+        out.push({ id: asset.id, name: asset.name, type: asset.type, status: 'failed', error: String(e.message || e) });
+      }
+    }
+    const single = out.filter((x) => x.status === 'single' || x.status === 'single_scene').length;
+    ok(res, { total: out.length, single, items: out });
   });
   // ---------- 站位延续（延续上一张同场景站位图）----------
   // 读取：本集内已完成站位的候选（含共享要素、锚点、上一张），以及当前已保存的引用。
@@ -4546,45 +4672,29 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // 与人物/场景/道具资产图保持一致：后台改模板即可生效，无需改前端。
   // 站位参考图硬上限：即使模型标称支持更多，也按 9 张提交，避免超限整张失败。
   const STATION_MAX_REFERENCE_IMAGES = 9;
-  // 资产图是「三视图 / 四宫格」拼图：整张喂给站位生图，模型会把多格、多人、
-  // 白底棚拍版式复制进画面，表现为人物对不上、场景乱。这里按资产类型裁出
-  // 干净的单主体图并缓存到 station_ref_url，站位生图优先用它。
-  function stationRefCropSpec(type, w, h) {
-    if (type === '人物') return { left: Math.round(w * 0.425), top: 0, width: Math.round(w * 0.22), height: h };
-    if (type === '场景') return { left: 0, top: 0, width: Math.floor(w / 2), height: Math.floor(h / 2) };
-    if (type === '道具') return { left: 0, top: 0, width: Math.floor(w / 3), height: h };
-    return null;
-  }
-  async function ensureStationRefCrop(a) {
-    if (!a || a.station_ref_url) return a?.station_ref_url || null;
-    const m = String(a.image_url || '').match(/^\/static\/(library\/images\/[^?#]+)$/);
-    if (!m) return null;
-    const root = imageStoragePaths().storageLocalPath;
-    const file = path.join(root, m[1]);
-    if (!fs.existsSync(file)) return null;
-    let sharp;
-    try { sharp = require('sharp'); } catch (_) { return null; }
-    try {
-      const meta = await sharp(file).metadata();
-      const spec = stationRefCropSpec(String(a.type || ''), meta.width, meta.height);
-      if (!spec || spec.width <= 0 || spec.height <= 0) return null;
-      const outFile = file.replace(/\.[^.]+$/, '_sr.png');
-      await sharp(file).extract(spec).png().toFile(outFile);
-      const url = '/static/' + path.relative(root, outFile).replace(/\\/g, '/');
-      S.patchExtractedAsset(a.id, { station_ref_url: url });
-      return url;
-    } catch (e) {
-      log.warnw?.('站位参考图裁剪失败', { error: e.message, asset_id: a.id });
-      return null;
+  // 站位参考图：资产原图是「三视图 / 四宫格」拼图时，模型会把多格、多人复制进画面。
+  // 这里把人物换成「站位用单人参考图」、场景换成左上格，并缓存到 station_ref_url；
+  // 单人图必须由视觉模型定位 + 校验（裁出来只有一个人），校验不过就回退整张设定图。
+  async function swapStationRefCrops(urls, projectId, options = {}) {
+    const list = S.listExtractedAssets(projectId) || [];
+    const out = [];
+    for (const raw of urls) {
+      const u = String(raw || '');
+      const asset = list.find((a) => a && (String(a.image_url || '') === u || String(a.station_ref_url || '') === u));
+      if (!asset || (asset.type !== '人物' && asset.type !== '场景')) { out.push(u); continue; }
+      let refUrl = '';
+      if (asset.station_ref_status === 'single' || asset.station_ref_status === 'single_scene') {
+        refUrl = String(asset.station_ref_url || '');
+      }
+      if (!refUrl) {
+        const r = asset.type === '人物'
+          ? await stationRefImage.ensureSingleSubjectRef(db, log, asset)
+          : await stationRefImage.ensureSceneStationRef(db, log, asset);
+        refUrl = String((r && r.url) || '');
+      }
+      out.push(refUrl || u);
     }
-  }
-  async function swapStationRefCrops(urls, projectId) {
-    const crops = S.listExtractedAssets(projectId)
-      .filter((a) => a && a.station_ref_url && a.image_url)
-      .map((a) => [String(a.image_url), String(a.station_ref_url)]);
-    if (!crops.length) return urls;
-    const byUrl = new Map(crops);
-    return urls.map((u) => byUrl.get(String(u)) || u);
+    return out;
   }
 
   // 前端对 data:image 参考图只回传 asset://<id>，避免几 MB×N 的 base64 撑爆请求体。
@@ -4644,7 +4754,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
 
   function stationPromptWithTemplate(prompt, override) {
     const base = String(prompt || '').trim();
-    const SINGLE_FRAME = '输出单张连续电影画面；参考图只取单个主体：场景参考图若为四宫格/九宫格/多视角拼图，只取左上格（主视图）的环境与光线；角色参考图若为三视图拼图，只取正视图那一格；道具参考图只取正面图一格。严禁复刻分格、并列多画面或拼贴布局。';
+    // 单画面约定改为正向写法：不再提「多视角拼图」，避免给模型「同一人出现多次」的暗示。
+    const SINGLE_FRAME = stationPrompt.SINGLE_FRAME_DIRECTIVE;
     if (override) return base + '\n' + SINGLE_FRAME;
     // 后台可在提示词模板板块修改 code=station_generation_logic（生成逻辑框架），
     // 与 asset_image_station（画质/风格约束）叠加：逻辑框架在前，风格约束在后。
@@ -4684,6 +4795,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           index: i + 1, asset,
           name: String((asset && asset.name) || '').trim(),
           type: String((asset && asset.type) || '').trim(),
+          url: String(raw || '').trim(),
         };
       });
     }
@@ -4693,95 +4805,60 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       return refs.map((r, i) => ({
         index: i + 1, asset: assetByIdSafe(r.asset_id),
         name: String(r.name || '').trim(), type: String(r.type || '').trim(),
+        url: String(r.url || '').trim(),
       }));
     } catch (_) { return []; }
   }
-  // 【本张站位图的人物与画面约束】块。框架（不是固定文案）：
-  //   1) 单帧约定：一次只画一个时刻的一幅完整画面，不拼图、不把连续动作画成多个同一人物；
-  //   2) 出场角色与可见范围：名单去重，逐个完整入画；有群体角色才补群像约定；
-  //   3) 逐张参考图的职责：场景图校正建筑/陈设/光线，角色图校正外形与服装，道具图校正形制与尺寸；
-  //   4) 收尾：站位只按「画面」段执行，画外人物与画面段之外的物件不得添加。
+  // 【本张站位图的人物与画面约束】块：文案由 stationPromptService 统一拼装
+  // （人数 + 逐人对应 + 每人区分特征 + 每人只出现一次 + 延续只借空间不借脸）。
   // 文案全部由实际参考图推导，不绑定某一部剧的场景/角色。
-  const STATION_IDENTITY_SLOTS = ['gender_age', 'body', 'hair', 'face', 'features', 'skin', 'wardrobe', 'signature'];
-  const STATION_GROUP_RE = /(群|众|人群|众人|群像|百姓|村民|士兵|兵卒|侍卫|宾客|随从|仆从|人马|军队|弟子|长老)/;
-  function stationIdentityFeature(asset) {
-    // 小说原文里的内衣/蕾丝等性化服饰在这里一并改写，避免站位图被上游审核拒绝。
-    const desc = assetPrompt.desexualizeWardrobe(String((asset && asset.description) || ''));
-    let parsed = {};
-    try { parsed = assetPrompt.parseIdentity(desc) || {}; } catch (_) { parsed = {}; }
-    // 描述里没有结构化身份时，退回资产上的 identity 字段（导入 / 老资产）
-    const stored = (asset && asset.identity && typeof asset.identity === 'object') ? asset.identity : {};
-    const placeholder = /未描写|未提及|未设定|未提供|无原文外貌依据|无外貌依据|无描写|不详|未知|无资料|无$/;
-    const parts = [];
-    for (const slot of STATION_IDENTITY_SLOTS) {
-      const raw = String(parsed[slot] || stored[slot] || '').trim();
-      if (!raw) continue;
-      for (const piece of raw.split(/[，,]/).map((x) => x.trim())) {
-        if (!piece || placeholder.test(piece)) continue;
-        if (!parts.includes(piece)) parts.push(piece);
-      }
-    }
-    return parts.join('，').replace(/[。.]$/, '');
-  }
-  function stationRefConstraintBlock(entries, dbAsset) {
+  function stationRefConstraintBlock(entries, dbAsset, options = {}) {
     const refs = Array.isArray(entries) ? entries.filter(Boolean) : [];
     if (!refs.length) return { fileLine: '', block: '' };
     const fileLine = '文件' + refs.map((e, i) => `${i + 1}是${e.name || '参考图'}`).join('，文件') + '。';
     const chars = refs.filter((e) => e.type === '人物' && e.name);
     const props = refs.filter((e) => e.type === '道具' && e.name);
     const sceneRef = refs.find((e) => e.type === '场景' && e.name);
+    const continuityRefs = refs.filter((e) => e.type === '人物站位' && e.name);
     // 场景参考图缺失时用剧本标题兜底，保证「场景以谁为准」始终有指向
     const sceneName = sceneRef ? sceneRef.name : String((dbAsset && dbAsset.ref_scene_name) || '').trim();
-    const cast = chars.length
-      ? chars.map((e) => e.name)
+    const castEntries = chars.length
+      ? chars.map((e) => ({ name: e.name, asset: e.asset || null, refIndex: e.index, single: !!e.single }))
       : (Array.isArray(dbAsset && dbAsset.ref_characters)
-        ? dbAsset.ref_characters.map((n) => String(n || '').trim()).filter(Boolean) : []);
-    const lines = [
-      '【本张站位图的人物与画面约束】',
-      '只生成一个时刻的一幅完整画面；不分屏、不拼图，不把连续动作画成多个同一人物。',
-    ];
-    if (cast.length) {
-      lines.push(`本张出场角色：${cast.join('、')}。每个角色只出现一次，不得分身、不得重复出现在两处。`);
-      if (cast.some((n) => STATION_GROUP_RE.test(n))) {
-        lines.push('名单中的群体角色按群像整体表现，不把同一张脸复制成多个人。');
-      }
-      lines.push(`可见范围：${cast.join('、')}${cast.length > 1 ? '均' : ''}完整入画，不被画面边缘裁切。`);
-    }
-    if (sceneName) {
-      const at = sceneRef ? `文件${sceneRef.index}的` : '';
-      lines.push(`场景以${at}场景设定图${sceneName ? `（${sceneName}）` : ''}为准：建筑结构、陈设位置、材质与光线方向照抄，不得新增画面段之外的建筑、门窗与家具。`);
-    }
-    // 延续参考（上一张同场景站位图）：只借空间与陈设，不借人物站位与动作。
-    const continuityRefs = refs.filter((e) => e.type === '人物站位' && e.name);
-    for (const e of continuityRefs) {
-      lines.push(`文件${e.index}是上一张同场景站位图（${e.name}）：只用于延续场景空间布局、陈设与道具位置、光线与色调，以及镜头角度关系；`
-        + '其中人物的位置、朝向与动作不作为本张依据，必须按本段「画面」与站位描述重新安排。');
-    }
-    if (continuityRefs.length) {
-      lines.push('延续要求：人物外貌以各人物参考图（主版资产图）为唯一依据，不得从上一张站位图复制人物脸型与服装细节；'
-        + '人物数量、位置与动作按本镜文字执行，可以与上一张不同。');
-    }
+        ? dbAsset.ref_characters.map((n) => String(n || '').trim()).filter(Boolean)
+          .map((name) => ({ name, asset: assetByNameSafe(dbAsset && dbAsset.project_id, name), refIndex: 0, single: false }))
+        : []);
+    const block = stationPrompt.buildStationDirective({
+      cast: castEntries,
+      scene: sceneName ? { name: sceneName, refIndex: sceneRef ? sceneRef.index : 0 } : null,
+      props: props.map((e) => ({ name: e.name, refIndex: e.index })),
+      continuity: continuityRefs.map((e) => ({ name: e.name, refIndex: e.index })),
+      allowTwins: !!(dbAsset && dbAsset.allow_station_twins === true),
+      enhance: options.enhance === true || !!(dbAsset && dbAsset.station_enhance_distinction === true),
+    });
+    // 否定句是否保留由 A/B 对照结果决定（na_config 逻辑项 station.face_wording）；
+    // 默认只保留正向写法，因为该模型对否定句不敏感、写了也不起作用。
+    let mode = 'positive';
+    try { mode = String(remoteConfig.getLogic('station.face_wording', 'positive') || 'positive'); } catch (_) {}
+    const extra = stationPrompt.wordingSuffix(mode);
+    // 服装改写（描述原本是内衣/蕾丝等）仍逐人补充，避免照抄参考图被上游审核拒绝。
+    const wardrobeLines = [];
     for (const e of chars) {
       const rawDesc = String((e.asset && e.asset.description) || '');
       const wardrobeRewritten = !!rawDesc && assetPrompt.desexualizeWardrobe(rawDesc) !== rawDesc;
-      // 描述里原本是内衣/蕾丝的角色：参考图仍是暴露造型，必须明确「服装以文字为准」，
-      // 否则模型照抄参考图就会被上游内容审核 400 拒掉。
-      lines.push(wardrobeRewritten
-        ? `${e.name}的外形、发型与体型以文件${e.index}的角色设定图校正，服装以本段文字身份特征里的日常家居服为准；参考图中的内衣/蕾丝/裸露造型一律替换为完整衣着。该设定图的多视角都属于同一角色，不能复制成多人，也不能贴进背景当路人。`
-        : `${e.name}的外形、发型与服装以文件${e.index}的角色设定图校正，不得与其他角色互换。该设定图的多视角都属于同一角色，不能复制成多人，也不能贴进背景当路人。`);
       if (wardrobeRewritten) {
-        lines.push(`${e.name}在本张画面中必须着装完整：上装、下装、外套齐全，禁止内衣、内裤、蕾丝罩杯外露，禁止露脐与裸露肩背。`);
+        wardrobeLines.push(`${e.name}在本张画面中必须着装完整：上装、下装、外套齐全，禁止内衣、内裤、蕾丝罩杯外露，禁止露脐与裸露肩背；服装以本段文字描述为准，参考图里的内衣/蕾丝/裸露造型替换为完整衣着。`);
       }
-      const feature = stationIdentityFeature(e.asset);
-      if (feature && feature.length >= 8) lines.push(`${e.name}身份特征：${feature}。`);
-      // 描述里只有「女性，中年」这类残句时不写，改成交给设定图，避免模型自由发挥脸和衣服。
-      else lines.push(`${e.name}身份特征：以文件${e.index}的角色设定图为唯一依据，外形与服装逐项对照，不得重新设计。`);
     }
-    for (const e of props) {
-      lines.push(`${e.name}的形制、材质与尺度以文件${e.index}的道具设定图为准，不得改变比例与结构。`);
-    }
-    lines.push('人物位置、朝向、相互距离与遮挡关系严格按「画面」段执行；画外人物、以及画面段之外的角色与陈设不得添加。');
-    return { fileLine, block: lines.join('\n') };
+    return { fileLine, block: [block, wardrobeLines.join('\n'), extra].filter(Boolean).join('\n') };
+  }
+  // 按名字在项目资产里找回人物（用于「没有人物参考图、但有出场名单」的降级情况）
+  function assetByNameSafe(projectId, name) {
+    const nm = normName(name);
+    if (!nm) return null;
+    try {
+      return (S.listExtractedAssets(projectId) || []).find((a) => a && a.type === '人物' && normName(a.name) === nm) || null;
+    } catch (_) { return null; }
   }
 
   // 真正提交一次资产生图（2026-12-08 第二轮 r1-4）：
@@ -4809,6 +4886,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   function decorateAssetForClient(a, base) {
     if (!a) return a;
     const out = { ...a };
+    // 站位图检测结论随资产一起下发（本人数据）；界面据此标「疑似重复面孔 / 人数不符 / 未检测」。
+    if (a.type === '人物站位') {
+      try {
+        out.face_check = stationFace.faceSummary(a);
+        out.face_blocked = stationFace.faceBlocked(a);
+      } catch (_) {}
+      out.allow_station_twins = a.allow_station_twins === true;
+    }
     if (a.variant_type === 'derivative' && (a.variant_of || base)) {
       const b = base || null;
       if (b) {
@@ -4890,9 +4975,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         log.warnw?.('站位参考图兜底失败', { asset_id: b.id || null, error: e.message });
       }
     }
-    // 严格对齐梦漫：站位参考图直接用资产库原图（多视图拼图），不做裁剪。
-    // 一致性靠「文件N是谁」前缀 + 结构化字段绑定 + 主体数校验保证。
-    // 历史 swapStationRefCrops 裁剪链路已停用（函数保留仅为不再引用的旧数据兼容）。
+    // 站位参考图：人物用「站位用单人参考图」（从三视图设定图裁出的单人正视图，需视觉模型校验），
+    // 场景用四宫格的左上格。整张多视图设定图会把「多视角」带成「多个人」，是重复面孔的主因。
+    // 单人图裁不出来时自动回退整张设定图，并在提示词里声明「只用于参考外貌、只出现一次」。
+    if (assetType === '人物站位' && refUrls.length) {
+      try {
+        refUrls = await swapStationRefCrops(refUrls, projectId, { assetType });
+      } catch (e) {
+        log.warnw?.('站位单人参考图替换失败，回退原图', { asset_id: b.id || null, error: e.message });
+      }
+    }
     if (assetType === '人物站位' && refUrls.length > STATION_MAX_REFERENCE_IMAGES) {
       log.errorw('站位参考图超过上限，已截断', {
         asset_id: b.id || null, count: refUrls.length, kept: STATION_MAX_REFERENCE_IMAGES,
@@ -4906,12 +4998,28 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const src = String((dbAsset && (dbAsset.image_prompt || dbAsset.description))
         || b.image_prompt || b.prompt || b.asset_name || '');
       const override = (dbAsset && dbAsset.station_prompt_override) || b.station_prompt_override;
-      const body = assetPrompt.stripStyleText(src).text;
+      // 剔除「第N集 / 出场人物：/ 画面：」这类内部标签；站位与机位信息保留（站位图必需）。
+      const planText = String((dbAsset && dbAsset.station_plan) || '').trim();
+      let body = stationPrompt.sanitizeStationBody(assetPrompt.stripStyleText(src).text);
+      if (planText && !/机位|轴线|走位/.test(body)) body = [planText, body].filter(Boolean).join('\n');
       // 参考图张数以真正提交的为准（可能被上限截断），编号始终跟 ref_urls 顺序对齐。
       // 一张图都没带上时不写「文件N」声明，避免提示词指向不存在的参考图。
       let entries = refUrls.length ? stationSubmittedRefs(b.ref_urls, projectId, dbAsset) : [];
       if (refUrls.length && entries.length > refUrls.length) entries = entries.slice(0, refUrls.length);
-      const framed = stationRefConstraintBlock(entries, dbAsset);
+      // 真正提交的顺序（可能被单人图替换过），用它判断每一张参考图是不是「单人图」。
+      const singleUrls = new Set(refUrls.map((u) => String(u || '')));
+      entries = entries.map((e, i) => {
+        const submitted = String(refUrls[i] || '');
+        const asset = e.asset;
+        return {
+          ...e,
+          single: !!(asset && asset.station_ref_url && String(asset.station_ref_url) === submitted),
+          url: submitted || e.url,
+        };
+      });
+      const framed = stationRefConstraintBlock(entries, dbAsset, {
+        enhance: b.enhance_distinction === true || (dbAsset && dbAsset.station_enhance_distinction === true),
+      });
       const parts = [];
       if (framed.fileLine && !/文件\s*1\s*是/.test(body)) parts.push(framed.fileLine);
       parts.push(body);
@@ -5377,6 +5485,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     try {
       const asset = S.getExtractedAsset(assetId);
       if (asset && asset.type === '人物站位') {
+        // 生成后自动检测：人数是否与预期一致、是否有重复面孔。走进程内队列，不阻塞生图响应；
+        // 结果由服务端回写资产（face_check），前端不需要轮询也能看到。
+        try { stationFace.enqueue(db, log, assetId, { imageUrl }); } catch (_) {}
         // 站位图被重新生成/替换后，引用它的下游只打标，不自动重生成、不覆盖任何已有图。
         const projectId = String(asset.project_id || '');
         const rows = projectId

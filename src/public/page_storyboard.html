@@ -3114,6 +3114,8 @@ dialog [hidden]{display:none!important}
       for (const asset of (assets || [])) {
         if (asset?.type !== '人物站位' || asset.obsolete) continue;
         if (!hasGeneratedAssetMedia(asset)) continue;
+        // 疑似重复面孔 / 人数不符的站位图不进入分镜参考（服务端已下发 face_blocked）。
+        if (asset.face_blocked) continue;
         if (!assetBelongsToEpisode(asset, currentEpisode)) continue;
         stationNames.add(String(asset.name || '').trim());
       }

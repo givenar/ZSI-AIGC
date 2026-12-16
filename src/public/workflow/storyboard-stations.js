@@ -763,6 +763,57 @@
       await load(true);
     }catch(error){notice.textContent=error.message;}
   }
+  // 「重复面孔」检测结论 + 特例开关（只读展示，操作只写检测标记，不动图片）。
+  function renderFaceSection(item){
+    const box=el('section');
+    box.style.cssText='margin:10px 0;padding:10px 12px;border:1px solid var(--line,#777);border-radius:8px';
+    const fc=item&&item.face_check&&typeof item.face_check==='object'?item.face_check:null;
+    const manual=!!(fc&&fc.manual_ok),status=fc?String(fc.status||'not_checked'):'not_checked';
+    const label=manual?'已核对通过':status==='ok'?'检测通过':status==='suspected_duplicate'?'疑似重复面孔':status==='count_mismatch'?'人数不符':'未检测';
+    const color=(manual||status==='ok')?'#34d399':(status==='suspected_duplicate'||status==='count_mismatch')?'#f87171':'#94a3b8';
+    const head=el('p','面孔检测：'+label+(item?.allow_station_twins===true?'（本镜已允许特例）':''));
+    head.style.cssText='margin:0 0 4px;color:'+color+';font-weight:600';
+    box.append(head);
+    const reasons=fc&&Array.isArray(fc.reasons)?fc.reasons.filter(Boolean):[];
+    if(reasons.length)box.append(el('p',reasons.join('；')));
+    box.append(el('p','同一张图里不同人物会自动区分面孔；检测到重复会标记提醒（AI 粗略检测，仅供参考）。'));
+    const row=el('div');row.style.cssText='display:flex;gap:8px;flex-wrap:wrap';
+    const hasImage=!!(item&&(item.image_url||item.remote_image_url));
+    if(hasImage){
+      const check=button(status==='not_checked'?'检测面孔':'重新检测');
+      check.onclick=async()=>{check.disabled=true;check.textContent='检测中…';
+        try{await request('/api/extracted-assets/'+encodeURIComponent(item.id)+'/station-face-check/run',{});
+          check.textContent='检测完成';await load(true);}catch(error){check.disabled=false;check.textContent='检测失败，重试';check.title=error.message;}};
+      row.append(check);
+    }
+    if(item&&item.face_blocked){
+      const regen=button('强化区分重新生成');
+      regen.onclick=()=>{const ok=globalThis.confirm?.('只重新生成这一张站位图，并附加更强的「人物区分」描述。\n\n资产图生成不扣用户积分（通道费用由平台承担）。\n\n继续？');
+        if(!ok)return;
+        regen.disabled=true;regen.textContent='提交中…';
+        void (async()=>{try{
+          await request('/api/extracted-assets/'+encodeURIComponent(item.id)+'/station-enhance-distinction',{enabled:true});
+          const data=await request('/api/extracted-assets/'+encodeURIComponent(item.id)+'?station_manifest=1');
+          const manifest=data.station_manifest;
+          if(!manifest)throw new Error('请先重新拆镜并标注站位');
+          const body={id:item.id,submission_id:submissionId(),project_id:project,image_prompt:manifest.prompt,ref_urls:stationRefUrls(manifest),asset_name:item.name,asset_type:'人物站位'};
+          await request('/api/generate-asset-image',body);
+          await load(true);
+        }catch(error){regen.disabled=false;regen.textContent='强化区分重新生成';globalThis.alert?.('重新生成失败：'+error.message);}})();};
+      row.append(regen);
+      const manualOk=button('标记已核对');
+      manualOk.onclick=()=>{if(!globalThis.confirm?.('确认你已人工核对：画面里不同人物是不同的人、同一人物只出现一次？'))return;
+        void (async()=>{try{await request('/api/extracted-assets/'+encodeURIComponent(item.id)+'/station-face-check/manual-ok',{});await load(true);}catch(error){globalThis.alert?.('标记失败：'+error.message);}})();};
+      row.append(manualOk);
+    }
+    const twinLabel=el('label');twinLabel.style.cssText='display:flex;align-items:center;gap:4px';
+    const twin=el('input');twin.type='checkbox';twin.checked=!!(item&&item.allow_station_twins===true);
+    twin.onchange=()=>{void (async()=>{try{await request('/api/extracted-assets/'+encodeURIComponent(item.id)+'/station-twin-exception',{enabled:twin.checked});await load(true);}catch(error){twin.checked=!twin.checked;globalThis.alert?.('设置失败：'+error.message);}})();};
+    twinLabel.append(twin,el('span','本镜允许特例（双胞胎/分身）'));
+    row.append(twinLabel);
+    box.append(row);
+    return box;
+  }
   function renderReferences(detail,item,m){
     detail.replaceChildren();
     const state=referenceManagers.get(item.id),busy=!!state?.busy,limit=state?.limit||9;
@@ -775,6 +826,7 @@
       }
     }
     if(!m)return;
+    detail.append(renderFaceSection(item));
     const selected=new Set((m.refs||[]).map(r=>r.name));
     if(m.incidental_characters?.length)detail.append(el('p','低频配角（1–2 个镜头，无需独立参考图）：'+m.incidental_characters.join('、')));
     detail.append(el('p',m.reference_mode==='manual'?'已手动调整参考图；提示词编号随选择更新。':'提示词和参考图按当前设置提交。'));
