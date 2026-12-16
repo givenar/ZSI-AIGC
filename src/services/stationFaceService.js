@@ -118,11 +118,13 @@ async function callDetector(db, log, imageUrl, options = {}) {
  * reason: 'auto'（生成后自动）/ 'manual'（用户点击）/ 'backfill'（存量标记）
  */
 async function checkStation(db, log, assetId, options = {}) {
-  const S = require('./naApiStore');
+  // 必须是「存储实例」：旧代码把模块当 store，S.getExtractedAsset 不存在，
+  // 异常被吞掉后统一返回「not a station asset」，检测永远跑不起来。
+  const S = require('./naApiStore').createStore(db);
   const id = String(assetId || '');
   if (!id) return { ok: false, error: 'missing asset id' };
   let asset = null;
-  try { asset = S.getExtractedAsset(id); } catch (_) {}
+  try { asset = S.getExtractedAsset(id); } catch (e) { log.warnw?.('读取站位资产失败', { id, error: e.message }); }
   if (!asset || asset.type !== '人物站位') return { ok: false, error: 'not a station asset' };
   const imageUrl = String(options.imageUrl || asset.image_url || asset.remote_image_url || '');
   if (!imageUrl) return { ok: false, error: 'station has no image' };
