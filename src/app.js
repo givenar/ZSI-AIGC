@@ -7,6 +7,20 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 
+// 平台版本号（页面左下角小字）：主版本取 package.json，另附构建短哈希。
+// 启动时算一次，避免每次请求读文件；git 不可用时降级为纯版本号。
+const APP_VERSION_LABEL = (() => {
+  let ver = '';
+  try { ver = String(require('../package.json').version || '').trim(); } catch (_) {}
+  let sha = '';
+  try {
+    sha = require('child_process').execSync('git rev-parse --short HEAD', {
+      cwd: path.join(__dirname, '..'), timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'],
+    }).toString().trim();
+  } catch (_) {}
+  return ['v' + (ver || '0.0.0'), sha].filter(Boolean).join(' · ');
+})();
+
 // ---- 原站前端 1:1 自建模式 ----
 // NA_SELF_HOSTED=1（默认）：五页前端已落地本地，/api/* 由自有 SQLite + 用户 API 提供，完全不依赖原站。
 // NA_SELF_HOSTED=0：回退到 8788 镜像代理（应急回滚）。
@@ -307,6 +321,12 @@ function createApp() {
   // 登录后的首页工作台（原 index.html），门禁已保护该路径。
   app.get('/home', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    try {
+      let html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+      html = html.replace(/<\/body>/i, `<div id="app-version-badge" style="position:fixed;left:10px;bottom:6px;z-index:3;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:rgba(255,255,255,.30);letter-spacing:.02em;pointer-events:none;user-select:none">${APP_VERSION_LABEL}</div></body>`);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end(html);
+    } catch (_) {}
     res.sendFile(path.join(__dirname, 'public', 'index.html'));
   });
 
@@ -460,6 +480,11 @@ function createApp() {
               }
             } catch (_) {}
           }
+          // 版本号：左下角小字、不抢视线（不挡点击、不可选中）。
+          try {
+            const badge = `<div id="app-version-badge" style="position:fixed;left:10px;bottom:6px;z-index:3;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:rgba(255,255,255,.30);letter-spacing:.02em;pointer-events:none;user-select:none">${APP_VERSION_LABEL}</div>`;
+            if (/<\/body>/i.test(html)) html = html.replace(/<\/body>/i, badge + '</body>');
+          } catch (_) {}
           res.setHeader('Content-Type', 'text/html; charset=utf-8');
           // 工作流页面经常热修复 JS/HTML，禁用强缓存：每次导航都回源校验，
           // 避免用户普通刷新仍拿到旧的 findAssetByName 等逻辑（必须 Ctrl+F5 才生效）。
