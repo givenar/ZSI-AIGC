@@ -410,6 +410,7 @@ html .sf-launch:hover{background:var(--hb-primary-hover)!important}
       <p>全部项目均来自本地数据库，点击卡片继续创作。</p>
     </div>
     <div class="pc-actions">
+      <button class="pc-btn ghost" id="pcCleanEmpty" type="button">清理空项目</button>
       <button class="pc-btn ghost" id="pcRefresh" type="button">刷新</button>
       <button class="pc-btn" id="pcNew" type="button">+ 新建项目</button>
     </div>
@@ -621,6 +622,7 @@ html .sf-launch:hover{background:var(--hb-primary-hover)!important}
         '<div class="pc-cover'+(isFilm?' film':(isNovel?' novel':''))+'"><span class="pc-cover-icon">'+(isFilm?'影':(isNovel?'小':'剧'))+'</span></div>'+
         '<div class="pc-body">'+
           '<span class="pc-tag">'+(isFilm?'影视画布':(isNovel?'小说创作':'创作链路'))+'</span>'+
+          (p.empty?'<span class="pc-status draft" title="没有任何内容，可在「清理空项目」里删除">空项目</span>':'')+
           (isNovel?'<span class="pc-status '+esc(p.status||'draft')+'">'+esc(STATUS_LABEL[p.status]||'草稿')+'</span>':'')+
           '<h3>'+esc(p.title||'未命名项目')+'</h3>'+
           (p.description?'<p class="pc-desc">'+esc(p.description)+'</p>':'<p class="pc-desc">&nbsp;</p>')+
@@ -672,8 +674,10 @@ html .sf-launch:hover{background:var(--hb-primary-hover)!important}
     if(!window.CreativeSettings){showToast('创作设定组件未加载，请刷新重试');return;}
     window.CreativeSettings.open({
       onCreate:function(creative,name){
+        // 一次用户点击 = 一个 request_id：服务端按它幂等，连点/双开标签页不会多建项目。
+        var rid='req_'+Date.now()+'_'+Math.random().toString(36).slice(2,10);
         return fetch('/api/projects',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({name:name,creative:creative})})
+          body:JSON.stringify({name:name,creative:creative,request_id:rid})})
           .then(function(r){return r.json();})
           .then(function(j){
             var id=j.project_id||j.id;
@@ -684,6 +688,25 @@ html .sf-launch:hover{background:var(--hb-primary-hover)!important}
     });
   });
   document.getElementById('pcRefresh').addEventListener('click',pcLoad);
+  // 清理空项目：先预览（名称 + 创建时间），用户确认后才删；只作用于当前账号。
+  document.getElementById('pcCleanEmpty').addEventListener('click',function(){
+    fetch('/api/project-maintenance/empty-projects',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){
+      var list=Array.isArray(j.projects)?j.projects:[];
+      if(!list.length){showToast('没有可清理的空项目');return;}
+      var lines=list.slice(0,30).map(function(p){return '· '+(p.title||'未命名项目')+'　'+String(p.created_at||'').replace('T',' ').slice(0,16);});
+      if(list.length>30)lines.push('… 其余 '+(list.length-30)+' 个');
+      var msg=document.getElementById('modalMsg');
+      msg.style.whiteSpace='pre-line';
+      openModal({title:'清理空项目（共 '+list.length+' 个）',msg:'以下项目没有任何内容（无对话、无剧本、无资产、无分镜、无生成任务），确认后删除：\n'+lines.join('\n'),okText:'确认清理',onOk:function(){
+        fetch('/api/project-maintenance/empty-projects/cleanup',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ids:list.map(function(p){return p.id;})})})
+          .then(function(r){return r.json();}).then(function(k){
+            if(k&&k.error){showToast('清理失败：'+String(k.error.message||k.error));return;}
+            showToast('已清理 '+(k.deleted_count||0)+' 个空项目');pcLoad();
+          }).catch(function(){showToast('清理失败，请稍后重试');});
+      }});
+    }).catch(function(){showToast('读取空项目失败，请稍后重试');});
+  });
   document.getElementById('pcKw').addEventListener('input',function(e){pcKw=e.target.value.trim();pcRender();});
   document.querySelectorAll('.pc-filters button').forEach(function(b){
     b.addEventListener('click',function(){pcFilter=b.getAttribute('data-f');document.querySelectorAll('.pc-filters button').forEach(function(x){x.classList.toggle('on',x===b);});pcRender();});

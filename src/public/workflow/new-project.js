@@ -39,7 +39,7 @@
       };
       request.onerror = () => reject(new Error("项目创建失败，请检查网络后重试"));
       request.ontimeout = () => reject(new Error("项目创建超时，请稍后重试"));
-      request.send(JSON.stringify({ name }));
+      request.send(JSON.stringify({ name, request_id: 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10) }));
     });
   }
 

@@ -1792,7 +1792,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const repl = negated ? '纯白或纯色无景背景' : '具体场景环境背景，必须画出剧本所述的具体空间、建筑与陈设，不得纯白或纯色底';
     return text.slice(0, idx) + repl + text.slice(idx + 6);
   }
-  router.post('/projects', (req, res) => res.json(S.createProject(req.body?.name, req.body?.creative)));
+  // 创建项目：只允许用户明确操作（新建项目弹窗 / 开始创作）触发；
+  // request_id 幂等 24h + 同参数 10 秒防重，连点/双标签页不会多建。
+  router.post('/projects', (req, res) => {
+    const b = req.body || {};
+    res.json(S.createProject(b.name, b.creative, {
+      requestId: b.request_id || b.requestId || b.client_token || b.clientToken,
+    }));
+  });
   router.get('/projects', (req, res) => res.json({ projects: S.listProjects(Number(req.query.limit) || 50) }));
 
   // ---------- 创作设定（画幅/风格/背景/站位）----------
@@ -2020,6 +2027,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           });
           continue;
         }
+        let isEmptyProject = false;
+        try { isEmptyProject = S.isProjectEmpty(id); } catch (_) {}
         out.push({
           source: 'workflow',
           project_id: id,
@@ -2027,6 +2036,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           title: p.name || '未命名项目',
           updated_at: p.updated_at || p.created_at,
           href: `/novel?projectId=${encodeURIComponent(id)}`,
+          empty: isEmptyProject,
           script_chars: safeCount('SELECT COALESCE(SUM(LENGTH(content)),0) c FROM na_scripts WHERE project_id=?', id),
           asset_count: safeCount('SELECT COUNT(*) c FROM na_extracted_assets_v2 WHERE project_id=?', id),
           block_count: safeCount('SELECT COUNT(*) c FROM na_jobs WHERE project_id=? AND kind=?', id, 'storyboard_batch'),
@@ -2071,6 +2081,22 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   });
   router.get('/projects/:id', (req, res) => res.json(S.getProject(req.params.id)));
   router.put('/projects/:id/settings/name', (req, res) => res.json(S.renameProject(req.params.id, req.body?.name)));
+
+  // ---------- 空项目清理（只标记 + 预览确认后删除，按账号隔离） ----------
+  router.get('/project-maintenance/empty-projects', (req, res) => {
+    try {
+      const list = S.listEmptyProjects();
+      ok(res, { projects: list, count: list.length });
+    } catch (e) { fail(res, e.message || '读取空项目失败', 500); }
+  });
+  router.post('/project-maintenance/empty-projects/cleanup', (req, res) => {
+    try {
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      if (!ids.length) return fail(res, '没有选择要清理的空项目');
+      const r = S.deleteEmptyProjects(ids);
+      ok(res, { deleted: r.deleted, deleted_count: r.deleted.length, skipped: r.skipped });
+    } catch (e) { fail(res, e.message || '清理空项目失败', 500); }
+  });
   router.get('/projects/:id/creative-state', (req, res) => res.json(S.getProject(req.params.id)));
   router.put('/projects/:id/creative-state', (req, res) => res.json(S.setCreativeState(req.params.id, req.body || {})));
 
@@ -2098,8 +2124,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   router.post('/script', (req, res) => {
     const projectId = pid(req);
     // 绝不把用户编辑写进占位项目：否则前端显示"已保存"，刷新后内容全丢。
+    // 拿不到真实 projectId 时静默跳过：不建项目、不打扰用户，只留一条调试日志。
     if (isUnreadyProject(projectId)) {
-      return res.status(409).json({ ok: false, error: '项目尚未就绪，剧本没有保存，请稍后重试', script_version: 0 });
+      try { log.warnw && log.warnw('自动保存跳过：缺少 projectId', { route: 'POST /api/script' }); } catch (_) {}
+      return res.json({ ok: true, skipped: true, project_ready: false, script_version: 0 });
     }
     const r = S.saveScript(projectId, String(req.body?.content || ''), req.body?.expected_script_version);
     res.json(r);
@@ -8720,8 +8748,10 @@ ${String(text).slice(0, 30000)}`;
   router.post('/novel', (req, res) => {
     const projectId = pid(req);
     // 同剧本接口：占位项目不收写入，避免"提示保存成功、刷新却恢复原样"。
+    // 拿不到真实 projectId 时静默跳过，不建项目也不打扰用户。
     if (isUnreadyProject(projectId)) {
-      return res.status(409).json({ ok: false, error: '项目尚未就绪，原文没有保存，请稍后重试' });
+      try { log.warnw && log.warnw('自动保存跳过：缺少 projectId', { route: 'POST /api/novel' }); } catch (_) {}
+      return res.json({ ok: true, skipped: true, project_ready: false });
     }
     res.json(S.saveNovel(projectId, req.body?.title, req.body?.text));
   });
@@ -8796,6 +8826,8 @@ ${String(text).slice(0, 30000)}`;
   router.get('/process-novel-chapter/history', (req, res) => {
     const projectId = pid(req);
     const accountId = requestContext.currentAccountId();
+    // 页面刚打开、projectId 还没就绪时只返回空历史，绝不因为"没有项目"就建一个空项目。
+    if (isUnreadyProject(projectId)) return res.json({ ok: true, tasks: [], script_episodes: {}, project_ready: false });
     const queueJobs = S.listQueueJobs(accountId, projectId);
     const legacy = listNovelChapterJobs().filter((j) => j.project_id === projectId || !j.project_id);
     const script = S.getScript(projectId);

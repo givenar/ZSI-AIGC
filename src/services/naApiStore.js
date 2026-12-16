@@ -18,6 +18,8 @@ const DEFAULT_CREATIVE = {
   aspect_ratio: '16:9', style_key: '3d_anime', story_background: '遵循原文',
   storyboard_layout_mode: 'station', settings_version: 1,
 };
+// 创建幂等台账是否已建（每进程只需建一次）
+let _projectRequestTableReady = false;
 
 function createStore(db) {
   const get = (sql, ...args) => db.prepare(sql).get(...args);
@@ -240,12 +242,89 @@ function createStore(db) {
     return { refunded, charged };
   }
 
+  // ---------- 空项目识别与清理（只标记 + 用户确认后删除） ----------
+  const EMPTY_DEFAULT_NAMES = ['未命名项目', '未命名视频项目', ''];
+  const countOf = (sql, ...args) => {
+    try { return Number(get(sql, ...args)?.c || 0); } catch (_) { return 0; }
+  };
+  // 判定「疑似误建的空项目」：默认名 + 无创作设定改动 + 全链路零内容。
+  // 任何一项不满足都不算空项目，绝不进入清理范围。
+  function isEmptyProjectRow(p) {
+    if (!p) return false;
+    const name = String(p.name == null ? '' : p.name).trim();
+    if (EMPTY_DEFAULT_NAMES.indexOf(name) < 0) return false;
+    const cs = String(p.creative_state == null ? '' : p.creative_state).trim();
+    if (cs && cs !== '{}' && cs !== 'null') return false;
+    const st = String(p.settings == null ? '' : p.settings).trim();
+    if (st && st !== '{}' && st !== 'null') return false;
+    const checks = [
+      'SELECT COUNT(*) c FROM na_novel_messages WHERE project_id=?',
+      "SELECT COUNT(*) c FROM na_scripts WHERE project_id=? AND TRIM(COALESCE(content,''))<>''",
+      "SELECT COUNT(*) c FROM na_novels WHERE project_id=? AND TRIM(COALESCE(text,''))<>''",
+      'SELECT COUNT(*) c FROM na_extracted_assets WHERE project_id=?',
+      'SELECT COUNT(*) c FROM na_extracted_assets_v2 WHERE project_id=?',
+      'SELECT COUNT(*) c FROM na_canvas_storyboards WHERE project_id=?',
+      'SELECT COUNT(*) c FROM na_jobs WHERE project_id=?',
+      'SELECT COUNT(*) c FROM na_references WHERE project_id=?',
+      'SELECT COUNT(*) c FROM na_submit_queue WHERE project_id=?',
+      'SELECT COUNT(*) c FROM na_novel_creative WHERE project_id=?',
+      "SELECT COUNT(*) c FROM na_storyboards WHERE project_id=? AND COALESCE(episodes,'{}') NOT IN ('{}','','null')",
+      "SELECT COUNT(*) c FROM na_workbench_state WHERE project_id=? AND COALESCE(state,'') NOT IN ('','{}','null')",
+    ];
+    for (const sql of checks) if (countOf(sql, p.id) > 0) return false;
+    return true;
+  }
+  function listEmptyProjects() {
+    const rows = all('SELECT id,name,created_at,updated_at FROM na_projects WHERE account_id=? ORDER BY created_at ASC', currentAccountId());
+    return rows.filter(isEmptyProjectRow)
+      .map((p) => ({ id: p.id, project_id: p.id, title: p.name || '未命名项目', name: p.name || '未命名项目', created_at: p.created_at }));
+  }
+  function isProjectEmpty(projectId) {
+    const p = findProjectRow(projectId);
+    return !!p && isEmptyProjectRow(p);
+  }
+  // 删除项目实体（含其从属数据）；清理与手动删除共用，按当前账号隔离。
+  function deleteProjectRow(id) {
+    const p = findProjectRow(id);
+    if (!p) return false;
+    run('DELETE FROM na_projects WHERE id=? AND account_id=?', p.id, currentAccountId());
+    for (const t of ['na_scripts', 'na_novels', 'na_extracted_assets', 'na_storyboards', 'na_jobs']) {
+      try { run(`DELETE FROM ${t} WHERE project_id=?`, p.id); } catch (_) {}
+    }
+    try { deleteNovelCreative(p.id); } catch (_) {}
+    return true;
+  }
+  // 批量清理空项目：只删「当前账号 + 判定为空」的，其余一律跳过。
+  function deleteEmptyProjects(ids) {
+    const list = Array.isArray(ids) ? ids : [];
+    const deleted = [], skipped = [];
+    for (const raw of list) {
+      const id = String(raw == null ? '' : raw).trim();
+      const p = findProjectRow(id);
+      if (!p || !isEmptyProjectRow(p)) { skipped.push(id); continue; }
+      if (deleteProjectRow(p.id)) deleted.push(p.id); else skipped.push(id);
+    }
+    return { deleted, skipped };
+  }
+
   // ---------- 项目 ----------
+  // 占位符/空值不是真实项目：读路径遇到它们必须"什么都不做"，绝不能落一条空项目。
+  const isRealProjectId = (value) => {
+    const s = String(value == null ? '' : value).trim();
+    return !!s && s !== '__AUTO__' && s !== '__PROJECT_ID__' && s !== 'undefined' && s !== 'null';
+  };
+  // 读取当前账号名下真实存在的项目行；不存在/占位符/别人的 → null（只读，不创建）。
+  function findProjectRow(id) {
+    const s = String(id == null ? '' : id).trim();
+    if (!isRealProjectId(s)) return null;
+    return get('SELECT * FROM na_projects WHERE id=? AND account_id=?', s, currentAccountId()) || null;
+  }
   // ensureProject 仅用于「新建/确保当前用户自己的项目」路径。传入的 id 若已存在
   // 且不属于当前用户，一律拒绝（返回 null），防止凭 id 越权占用他人的项目。
+  // 注意：没有 id / 占位 id 一律拒绝，不再"没有项目就新建一个"（那是空项目污染的源头）。
   function ensureProject(id, name, creative) {
     const acc = currentAccountId();
-    if (!id) id = uid('project_');
+    if (!isRealProjectId(id)) return null;
     const p = get('SELECT * FROM na_projects WHERE id=?', id);
     if (p) {
       if (p.account_id !== acc) return null;
@@ -254,12 +333,65 @@ function createStore(db) {
     insertProject(id, name || '未命名项目', acc, creative);
     return get('SELECT * FROM na_projects WHERE id=?', id);
   }
-  function createProject(name, creative) {
-    const id = uid('project_');
+  // 创建幂等台账：同一账号同一 request_id 只落一次库；顺带用于同参数短时防重。
+  function ensureProjectRequestTable() {
+    if (_projectRequestTableReady) return;
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS na_project_requests(
+        account_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        params_hash TEXT NOT NULL DEFAULT '',
+        project_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(account_id, request_id))`);
+      db.exec('CREATE INDEX IF NOT EXISTS idx_na_project_requests_dedupe ON na_project_requests(account_id, params_hash, created_at)');
+      _projectRequestTableReady = true;
+    } catch (_) { /* 建表失败不阻断创建，只是少一层幂等 */ }
+  }
+  function rememberProjectRequest(acc, rid, hash, projectId) {
+    try {
+      run(`INSERT INTO na_project_requests(account_id,request_id,params_hash,project_id,created_at)
+           VALUES(?,?,?,?,?) ON CONFLICT(account_id,request_id) DO UPDATE SET project_id=excluded.project_id`,
+        acc, rid, hash, projectId, now());
+      // 幂等记录只保留 24 小时
+      run('DELETE FROM na_project_requests WHERE created_at < ?', new Date(Date.now() - 24 * 3600 * 1000).toISOString());
+    } catch (_) {}
+  }
+  function createdPayload(p, reused) {
+    return {
+      project_id: p.id, id: p.id, name: p.name,
+      creative: projectCreative(p), reused: !!reused,
+    };
+  }
+  // 创建项目（只允许用户明确操作触发）：request_id 幂等 24h + 同参数 10 秒防重。
+  function createProject(name, creative, opts = {}) {
     const acc = currentAccountId();
-    insertProject(id, name || '未命名项目', acc, creative);
-    const cr = buildCreativeRow(creative);
-    return { project_id: id, id, name: name || '未命名项目', creative: cr };
+    const rid = String(opts.requestId == null ? '' : opts.requestId).trim().slice(0, 120);
+    const finalName = String(name == null ? '' : name).trim() || '未命名项目';
+    const hash = crypto.createHash('sha1')
+      .update(JSON.stringify({ n: finalName, c: creative || null })).digest('hex');
+    ensureProjectRequestTable();
+    if (rid) {
+      const hit = get('SELECT project_id FROM na_project_requests WHERE account_id=? AND request_id=?', acc, rid);
+      if (hit) {
+        const p = get('SELECT * FROM na_projects WHERE id=? AND account_id=?', hit.project_id, acc);
+        if (p) return createdPayload(p, true);
+      }
+    }
+    const winStart = new Date(Date.now() - 10000).toISOString();
+    const dup = get(`SELECT project_id FROM na_project_requests
+      WHERE account_id=? AND params_hash=? AND created_at>=? ORDER BY created_at DESC LIMIT 1`, acc, hash, winStart);
+    if (dup) {
+      const p = get('SELECT * FROM na_projects WHERE id=? AND account_id=?', dup.project_id, acc);
+      if (p) {
+        if (rid) rememberProjectRequest(acc, rid, hash, p.id);
+        return createdPayload(p, true);
+      }
+    }
+    const id = uid('project_');
+    insertProject(id, finalName, acc, creative);
+    rememberProjectRequest(acc, rid || ('auto_' + id), hash, id);
+    return createdPayload(get('SELECT * FROM na_projects WHERE id=?', id), false);
   }
   function getProject(id) {
     const p = get('SELECT * FROM na_projects WHERE id=? AND account_id=?', id, currentAccountId());
@@ -425,9 +557,13 @@ function createStore(db) {
 
   function listUnfinishedNovelCreative(limit = 20) {
     const acc = currentAccountId();
-    return all(`SELECT project_id FROM na_novel_creative
-      WHERE account_id=? AND status IN ('draft','questioning','requirement_confirmed','proposals_ready')
-      ORDER BY updated_at DESC LIMIT ?`, acc, limit).map((r) => getNovelCreative(r.project_id));
+    // 「未完成创作」只统计真实有内容的项目：空壳的「未命名项目」不算。
+    return all(`SELECT nc.project_id FROM na_novel_creative nc
+      JOIN na_projects p ON p.id=nc.project_id AND p.account_id=nc.account_id
+      WHERE nc.account_id=? AND nc.status IN ('draft','questioning','requirement_confirmed','proposals_ready')
+        AND (TRIM(COALESCE(nc.idea,''))<>'' OR TRIM(COALESCE(nc.outline,''))<>'')
+        AND TRIM(COALESCE(p.name,'')) NOT IN ('未命名项目','未命名视频项目')
+      ORDER BY nc.updated_at DESC LIMIT ?`, acc, limit).map((r) => getNovelCreative(r.project_id));
   }
 
   function deleteNovelCreative(projectId) {
@@ -507,7 +643,10 @@ function createStore(db) {
     return out;
   }
   function getScript(projectId) {
-    ensureProject(projectId);
+    // 读路径不再"没有项目就建一个"：项目不存在/占位符 → 返回空剧本 + project_ready:false
+    if (!findProjectRow(projectId)) {
+      return { content: '', script_version: 0, script_episodes: {}, project_ready: false };
+    }
     let r = get('SELECT * FROM na_scripts WHERE project_id=?', projectId);
     if (!r) {
       run('INSERT INTO na_scripts(project_id,content,script_episodes,script_version,updated_at) VALUES(?,?,?,?,?)',
@@ -541,6 +680,7 @@ function createStore(db) {
     };
   }
   function saveScript(projectId, content, expectedVersion) {
+    if (!findProjectRow(projectId)) return { ok: false, project_ready: false, error: '项目不存在，未保存' };
     const cur = getScript(projectId);
     // 折叠重复分集头：否则每次保存都会把「第1集」这类空标题行再存一遍。
     content = collapseDuplicateEpisodeHeads(stripChatPreamble(content));
@@ -882,7 +1022,10 @@ function createStore(db) {
 
   // ---------- 分镜 ----------
   function getStoryboard(projectId) {
-    ensureProject(projectId);
+    // 只读：项目不存在时返回空分镜，不建空项目
+    if (!findProjectRow(projectId)) {
+      return { episodes: {}, episode_rev: {}, inherited_prompt: '', deleted_episodes: {}, project_ready: false };
+    }
     const r = get('SELECT * FROM na_storyboards WHERE project_id=?', projectId);
     return {
       episodes: parse(r?.episodes, {}),
@@ -892,7 +1035,7 @@ function createStore(db) {
     };
   }
   function saveStoryboard(projectId, doc) {
-    ensureProject(projectId);
+    if (!findProjectRow(projectId)) return { ok: false, project_ready: false, error: '项目不存在，未保存' };
     run('INSERT INTO na_storyboards(project_id,episodes,episode_rev,inherited_prompt,deleted_episodes,updated_at) '
       + 'VALUES(?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET episodes=excluded.episodes, '
       + 'episode_rev=excluded.episode_rev, inherited_prompt=excluded.inherited_prompt, '
@@ -904,12 +1047,12 @@ function createStore(db) {
 
   // ---------- 小说原文 ----------
   function getNovel(projectId) {
-    ensureProject(projectId);
+    if (!findProjectRow(projectId)) return { ok: true, title: '', text: '', project_ready: false };
     const r = get('SELECT title,text FROM na_novels WHERE project_id=?', projectId);
     return { ok: true, title: r?.title || '', text: r?.text || '' };
   }
   function saveNovel(projectId, title, text) {
-    ensureProject(projectId);
+    if (!findProjectRow(projectId)) return { ok: false, project_ready: false, error: '项目不存在，未保存' };
     run('INSERT INTO na_novels(project_id,title,text,updated_at) VALUES(?,?,?,?) '
       + 'ON CONFLICT(project_id) DO UPDATE SET title=excluded.title, text=excluded.text, updated_at=excluded.updated_at',
       projectId, String(title || ''), String(text || ''), now());
@@ -1219,6 +1362,7 @@ function createStore(db) {
     session, billingSummary, creditBalance, chargeCredits, listCreditLedger, setGenerationBilling, settleVideoBilling,
     ensureProject, createProject, getProject, getProjectSettings, updateProjectSettings,
     renameProject, listProjects, setCreativeState,
+    listEmptyProjects, isProjectEmpty, deleteProjectRow, deleteEmptyProjects,
     getNovelCreative, createNovelCreative, updateNovelCreative, appendNovelMessage, listNovelMessages,
     saveNovelRequirements, getNovelRequirements, saveNovelProposalBatch, listNovelProposalBatches,
     listUnfinishedNovelCreative, deleteNovelCreative,

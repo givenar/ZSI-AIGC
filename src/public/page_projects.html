@@ -81,6 +81,7 @@ a{color:inherit;text-decoration:none}button,input,textarea{font:inherit}button{c
       <p>全部项目均来自本地数据库，点击卡片继续创作。所有数据仅保存在本机。</p>
     </div>
     <div class="actions">
+      <button class="btn ghost" id="btnCleanEmpty">清理空项目</button>
       <button class="btn ghost" id="btnRefresh">刷新</button>
       <button class="btn" id="btnNew">+ 新建项目</button>
     </div>
@@ -180,6 +181,7 @@ a{color:inherit;text-decoration:none}button,input,textarea{font:inherit}button{c
       }
       return '<div class="card" data-src="'+esc(p.source)+'" data-id="'+esc(p.id)+'">'+
         '<span class="tag'+(isFilm?' film':'')+'">'+(isFilm?'影视画布':'创作链路')+'</span>'+
+        (p.empty?'<span class="tag" title="没有任何内容，可在「清理空项目」里删除">空项目</span>':'')+
         '<h3>'+esc(p.title||'未命名项目')+'</h3>'+
         (p.description?'<p class="desc">'+esc(p.description)+'</p>':'<p class="desc">&nbsp;</p>')+
         '<div class="stats">'+stats.join('')+'</div>'+
@@ -252,8 +254,9 @@ a{color:inherit;text-decoration:none}button,input,textarea{font:inherit}button{c
     if(!window.CreativeSettings){showToast('创作设定组件未加载，请刷新重试');return;}
     window.CreativeSettings.open({
       onCreate:function(creative,name){
+        var rid='req_'+Date.now()+'_'+Math.random().toString(36).slice(2,10);
         return fetch('/api/projects',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({name:name,creative:creative})})
+          body:JSON.stringify({name:name,creative:creative,request_id:rid})})
           .then(function(r){return r.json();})
           .then(function(j){
             var id=j.project_id||j.id;
@@ -264,6 +267,24 @@ a{color:inherit;text-decoration:none}button,input,textarea{font:inherit}button{c
     });
   });
   document.getElementById('btnRefresh').addEventListener('click',load);
+  // 清理空项目：先预览（名称 + 创建时间），用户确认后才删；只作用于当前账号。
+  document.getElementById('btnCleanEmpty').addEventListener('click',function(){
+    fetch('/api/project-maintenance/empty-projects',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){
+      var list = Array.isArray(j.projects)?j.projects:[];
+      if(!list.length){showToast('没有可清理的空项目');return;}
+      var lines = list.slice(0,30).map(function(p){return '· '+(p.title||'未命名项目')+'　'+fmtTime(p.created_at);});
+      if(list.length>30) lines.push('… 其余 '+(list.length-30)+' 个');
+      modalMsg.style.whiteSpace = 'pre-line';
+      openModal({title:'清理空项目（共 '+list.length+' 个）',msg:'以下项目没有任何内容（无对话、无剧本、无资产、无分镜、无生成任务），确认后删除：\n'+lines.join('\n'),okText:'确认清理',onOk:function(){
+        fetch('/api/project-maintenance/empty-projects/cleanup',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ids:list.map(function(p){return p.id;})})})
+          .then(function(r){return r.json();}).then(function(k){
+            if(k&&k.error){showToast('清理失败：'+String(k.error.message||k.error));return;}
+            showToast('已清理 '+(k.deleted_count||0)+' 个空项目');load();
+          }).catch(function(){showToast('清理失败，请稍后重试');});
+      }});
+    }).catch(function(){showToast('读取空项目失败，请稍后重试');});
+  });
   document.getElementById('kw').addEventListener('input',function(e){kw=e.target.value.trim();render();});
   document.querySelectorAll('.filters button').forEach(function(b){
     b.addEventListener('click',function(){filter=b.getAttribute('data-f');document.querySelectorAll('.filters button').forEach(function(x){x.classList.toggle('on',x===b);});render();});

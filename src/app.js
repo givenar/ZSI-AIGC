@@ -428,10 +428,8 @@ function createApp() {
         try {
           let html = fs.readFileSync(path.join(publicDir, file), 'utf8');
           let projectId = req.query.projectId || req.query.project_id || '';
-          if (projectId) {
-            const S = require('./services/naApiStore').createStore(db);
-            S.ensureProject(projectId);
-          }
+          // 页面加载绝不创建项目：不带 projectId 时保持空状态（懒创建，等用户明确操作）。
+          if (projectId === '__AUTO__' || projectId === '__PROJECT_ID__') projectId = '';
           // 没有 projectId 时：占位符先替换为 __AUTO__
           // 视频画布例外：从首页直接点进来时必须保持空状态，不能自动建项目。
           // 只有显式带 projectId 打开某个项目（或从分镜导入）才加载对应项目内容。
@@ -441,7 +439,7 @@ function createApp() {
               const canvasBootstrap = `<script>(function(){var u=new URL(location.href);var p=u.searchParams.get('project_id')||u.searchParams.get('projectId')||'';if(p){var m=document.querySelector('meta[name="workflow-project-id"]');if(m)m.content=p;}})();</script>`;
               html = html.replace('</head>', canvasBootstrap + '</head>');
             } else {
-              const bootstrap = `<script>(function(){var u=new URL(location.href);var p=u.searchParams.get('projectId');var acc='';try{acc=window.__NA_HOME_ACCOUNT__||localStorage.getItem('na_active_account_id')||''}catch(e){}try{p=p||(acc&&localStorage.getItem('na_last_project:'+acc))||localStorage.getItem('northaigc_last_project_id')||''}catch(e){}function apply(id){if(!id||id==='__AUTO__'||id==='__PROJECT_ID__')return;try{u.searchParams.set('projectId',id);history.replaceState(null,'',u.pathname+u.search);}catch(e){}var m=document.querySelector('meta[name="workflow-project-id"]');if(m)m.content=id;document.querySelectorAll('a[href]').forEach(function(a){if(a.getAttribute('href').indexOf('__AUTO__')>=0)a.setAttribute('href',a.getAttribute('href').split('__AUTO__').join(id));});try{localStorage.setItem('northaigc_last_project_id',id);if(acc)localStorage.setItem('na_last_project:'+acc,id);}catch(e){}window.dispatchEvent(new CustomEvent('na:project-id-ready',{detail:{projectId:id}}));}if(p){apply(p);return;}(async function(){var id;try{var r=await fetch('/api/projects',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'未命名视频项目'})});var d=await r.json();id=d.project_id||d.id;}catch(e){id='project_local_default';}apply(id);})();})();</script>`;
+              const bootstrap = `<script>(function(){var u=new URL(location.href);var p=u.searchParams.get('projectId');var acc='';try{acc=window.__NA_HOME_ACCOUNT__||localStorage.getItem('na_active_account_id')||''}catch(e){}try{p=p||(acc&&localStorage.getItem('na_last_project:'+acc))||localStorage.getItem('northaigc_last_project_id')||''}catch(e){}function apply(id){if(!id||id==='__AUTO__'||id==='__PROJECT_ID__')return;try{u.searchParams.set('projectId',id);history.replaceState(null,'',u.pathname+u.search);}catch(e){}var m=document.querySelector('meta[name="workflow-project-id"]');if(m)m.content=id;document.querySelectorAll('a[href]').forEach(function(a){if(a.getAttribute('href').indexOf('__AUTO__')>=0)a.setAttribute('href',a.getAttribute('href').split('__AUTO__').join(id));});try{localStorage.setItem('northaigc_last_project_id',id);if(acc)localStorage.setItem('na_last_project:'+acc,id);}catch(e){}window.dispatchEvent(new CustomEvent('na:project-id-ready',{detail:{projectId:id}}));}if(p){apply(p);return;}window.dispatchEvent(new CustomEvent('na:project-id-ready',{detail:{projectId:''}}));})();</script>`;
               html = html.replace('</head>', bootstrap + '</head>');
             }
           } else {

@@ -1782,8 +1782,16 @@
   (async function restoreNovelHistory() {
     processBtn.disabled = true;
     document.getElementById('batchProcessBtn').disabled = true;
+    // 页面刚打开时 projectId 可能还没解析出来。没有真实 projectId 就什么都不请求：
+    // 以前这里会带着空 projectId 去拉历史，服务端当成"没有项目"顺手建了个空的未命名项目。
+    const historyProjectId = await waitProjectId(3000);
+    if (!historyProjectId) {
+      processBtn.disabled = false;
+      document.getElementById('batchProcessBtn').disabled = false;
+      return;
+    }
     try {
-      const response = await fetch('/api/process-novel-chapter/history?projectId=' + encodeURIComponent(projectIdForApi), {cache: 'no-store'});
+      const response = await fetch('/api/process-novel-chapter/history?projectId=' + encodeURIComponent(historyProjectId), {cache: 'no-store'});
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || '读取失败');
       const taskMap = new Map((data.tasks || []).map(task => [Number(task.chapter), task]));
