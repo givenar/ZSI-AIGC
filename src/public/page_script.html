@@ -779,8 +779,25 @@
     return '';
   }
   let projectIdForApi = resolveProjectId();
+  // 兜底取项目 id：直接解析 location.href 与 meta。
+  // 实测有页面里 resolveProjectId() 会返回空（哪怕 URL/meta 都有值），
+  // 导致首屏读取被"项目未就绪"挡住、页面一直空白，所以读取链路单独用这个更直接的实现。
+  function pidFromLocation() {
+    try {
+      const m = String(location.href).match(/[?&]project_?[iI]d=([^&#]+)/);
+      if (m) {
+        const v = decodeURIComponent(m[1]);
+        if (v && v !== '__AUTO__' && v !== '__PROJECT_ID__') return v;
+      }
+    } catch (_) {}
+    try {
+      const meta = (document.querySelector('meta[name="workflow-project-id"]') || {}).content || '';
+      if (meta && meta !== '__AUTO__' && meta !== '__PROJECT_ID__') return meta;
+    } catch (_) {}
+    return '';
+  }
   function requireProjectId() {
-    projectIdForApi = resolveProjectId() || projectIdForApi;
+    projectIdForApi = resolveProjectId() || pidFromLocation() || projectIdForApi;
     return projectIdForApi;
   }
   function waitProjectId(timeoutMs) {
@@ -794,8 +811,7 @@
         resolve(requireProjectId());
       };
       window.addEventListener('na:project-id-ready', finish);
-      setTimeout(finish, timeoutMs || 8000);
-    });
+      setTimeout(finish, timeoutMs || 8000);    });
   }
   // 本页有 6 处跳转（资产生成 / 分镜页）都走 workflowWithProject。bridge 在项目 id
   // 还没就绪时不会补 projectId，目标页就会被服务端当成一个新项目——看起来就是空白页。
@@ -1160,9 +1176,16 @@
   // 首屏读取：等真实项目 id + 3 次重试。一次失败就留空会让用户以为剧本丢了，
   // 最终失败也明确提示（而不是静默空白）。
   async function loadScriptFromServer() {
+    window.__scriptLoadAttempted = true;
     const seq = ++scriptInitSeq;
     if (!(await waitProjectId(8000))) {
-      if (seq === scriptInitSeq) setSaveState('项目未就绪，请刷新重试', 'error');
+      if (seq === scriptInitSeq) {
+        setSaveState('项目未就绪，请刷新重试', 'error');
+        try {
+          statusEl.textContent = '未识别到项目 ID（地址栏 projectId='
+            + (new URLSearchParams(location.search).get('projectId') || '空') + '），请从项目中心重新进入';
+        } catch (_) {}
+      }
       return;
     }
     let data = null;
@@ -1238,11 +1261,31 @@
     lastEditorSnapshot = rebuildFull();
     boundProjectId = requireProjectId();
     setSaveState(content ? '已加载服务端剧本' : '还没有剧本，可粘贴或导入', 'saved');
+    window.__scriptLoadOk = true;
+    // 把读取结果显示在页面状态栏（含项目 id 与字数），
+    // 用户遇到空白时能一眼看出是"项目里就没有剧本"还是"读取失败"。
+    try {
+      statusEl.textContent = content
+        ? `已读取剧本：项目 ${requireProjectId()} · ${content.length} 字 · ${allNums.length || 1} 集`
+        : `项目 ${requireProjectId()} 还没有剧本（可粘贴或导入）`;
+    } catch (_) {}
 
     // 动态检测资产表是否已确认（有带提示词的资产），决定转分镜校验是否放行
     void refreshAssetPromptsReady();
   }
   void loadScriptFromServer();
+  // 看门狗：页面初始化链路（账号就绪、项目 meta）偶发卡住时，loadScriptFromServer
+  // 根本不会被执行，页面就停在空白、状态仍显示"内容自动保存"，用户会以为剧本被清空。
+  // 3 秒后如果一次读取都没发起、编辑器也还是空的，就主动补一次。
+  setTimeout(() => {
+    try {
+      if (window.__scriptLoadAttempted) return;
+      if (scriptEl && scriptEl.value.trim()) return;
+      if (!resolveProjectId()) return;
+      setSaveState('初始化超时，正在重新读取…', 'saving');
+      void loadScriptFromServer();
+    } catch (_) {}
+  }, 3000);
   // 项目 id 晚到（新建项目后异步就绪）：用户还没动过剧本就补一次加载；
   // 已经输入过内容则不再覆盖，直接把这些内容存进真实项目。
   window.addEventListener('na:project-id-ready', () => {
@@ -2312,6 +2355,63 @@
 <script src="/site-feedback.js?v=20261203" defer></script>
 <script src="/site-config.js?v=20261204" defer></script>
 <script src="/style-badge.js?v=20261205" defer></script>
+<!-- 独立兜底：主脚本异常或项目 id 解析失败时，直接向服务器读取剧本，
+     以只读面板显示出来并说明原因，保证用户能看到"内容还在"，不因空白误判为被清空。 -->
+<script>
+(function () {
+  var tries = 0;
+  var timer = setInterval(function () {
+    tries += 1;
+    var ta = document.getElementById('scriptContent');
+    if (!ta) { if (tries > 40) clearInterval(timer); return; }
+    if (ta.value.trim() || window.__scriptLoadOk) { clearInterval(timer); return; }
+    if (tries === 6 && typeof loadScriptFromServer === 'function') {
+      try { loadScriptFromServer(); } catch (e) {}
+    }
+    if (tries < 10) return;
+    clearInterval(timer);
+    var m = String(location.href).match(/[?&]project_?[iI]d=([^&#]+)/);
+    var pid = m ? decodeURIComponent(m[1]) : '';
+    if (!pid) { setRecovery('未识别到项目 ID，请从项目中心重新进入。'); return; }
+    fetch('/api/script?projectId=' + encodeURIComponent(pid), { cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (d) { return { s: r.status, d: d }; }); })
+      .then(function (x) {
+        var d = x.d || {};
+        if (x.s === 401 || x.s === 403 || x.s === 404) { setRecovery('无法读取剧本：' + (d.error || ('HTTP ' + x.s)) + '。内容仍在服务器上，请确认左上角账号与项目是否正确。'); return; }
+        if (!d.content) { setRecovery('服务器上该项目还没有剧本（不是被清空）。可直接粘贴或导入。'); return; }
+        showRecovered(d.content, Object.keys(d.script_episodes || {}).length);
+      })
+      .catch(function (e) { setRecovery('读取剧本失败：' + (e && e.message ? e.message : e)); });
+
+    function setRecovery(text) {
+      var box = document.getElementById('script-recovery-note');
+      if (box) { box.textContent = text; return; }
+      box = document.createElement('div');
+      box.id = 'script-recovery-note';
+      box.style.cssText = 'margin:10px 12px;padding:10px 12px;border:1px solid #8a6d3b;border-radius:8px;background:#2e2718;color:#ffe1a8;font:600 13px/1.6 system-ui,sans-serif';
+      box.textContent = text;
+      var host = ta.closest('section') || ta.parentElement;
+      if (host) host.insertBefore(box, host.firstChild);
+    }
+    function showRecovered(content, eps) {
+      var host = ta.closest('section') || ta.parentElement;
+      if (!host || document.getElementById('script-recovery-panel')) return;
+      var wrap = document.createElement('div');
+      wrap.id = 'script-recovery-panel';
+      wrap.style.cssText = 'margin:10px 12px;padding:10px 12px;border:1px solid #8a6d3b;border-radius:8px;background:#2e2718;color:#ffe1a8;font:13px/1.6 system-ui,sans-serif';
+      var btn = '<button id="script-recovery-copy" style="margin-top:8px;padding:4px 10px;border-radius:6px;border:1px solid #ffd479;background:transparent;color:#ffd479;cursor:pointer">复制全文</button>';
+      wrap.innerHTML = '<div style="font-weight:700;margin-bottom:6px">页面读取组件异常，以下是从服务器读取到的剧本原文（只读，' + (eps || 1) + ' 集 / ' + content.length + ' 字）</div>'
+        + '<pre style="max-height:320px;overflow:auto;white-space:pre-wrap;margin:0;font:12px/1.7 ui-monospace,Consolas,monospace;color:#f3e2bf">'
+        + content.replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</pre>' + btn;
+      host.insertBefore(wrap, host.firstChild);
+      var copy = document.getElementById('script-recovery-copy');
+      if (copy) copy.onclick = function () {
+        try { navigator.clipboard.writeText(content); copy.textContent = '已复制'; } catch (e) {}
+      };
+    }
+  }, 500);
+})();
+</script>
 </body>
 
 </html>
