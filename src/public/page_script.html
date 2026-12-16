@@ -774,7 +774,7 @@
     const candidates = [window.workflowProjectId, query.get('projectId'), query.get('project_id'), meta];
     for (const value of candidates) {
       const id = String(value || '').trim();
-      if (id && id !== '__AUTO__' && id !== '__PROJECT_ID__') return id;
+      if (id && id !== '__AUTO__' && !/^__/.test(id)) return id;
     }
     return '';
   }
@@ -787,12 +787,12 @@
       const m = String(location.href).match(/[?&]project_?[iI]d=([^&#]+)/);
       if (m) {
         const v = decodeURIComponent(m[1]);
-        if (v && v !== '__AUTO__' && v !== '__PROJECT_ID__') return v;
+        if (v && v !== '__AUTO__' && !/^__/.test(v)) return v;
       }
     } catch (_) {}
     try {
       const meta = (document.querySelector('meta[name="workflow-project-id"]') || {}).content || '';
-      if (meta && meta !== '__AUTO__' && meta !== '__PROJECT_ID__') return meta;
+      if (meta && meta !== '__AUTO__' && !/^__/.test(meta)) return meta;
     } catch (_) {}
     return '';
   }

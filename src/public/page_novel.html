@@ -737,7 +737,7 @@
     const candidates = [window.workflowProjectId, query.get('projectId'), query.get('project_id'), meta];
     for (const value of candidates) {
       const id = String(value || '').trim();
-      if (id && id !== '__AUTO__' && id !== '__PROJECT_ID__') return id;
+      if (id && id !== '__AUTO__' && !/^__/.test(id)) return id;
     }
     return '';
   }
