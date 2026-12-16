@@ -446,6 +446,20 @@ function createApp() {
             html = html.replace(/__PROJECT_ID__/g, projectId);
           }
           html = html.replace('</head>', apiProjectBootstrap + '</head>');
+          // 小说页：本项目没有小说原文、但已有剧本时，直接在 HTML 里给出说明。
+          // 不依赖前端 JS 与会话（会话异常/接口 502 时页面会空白，用户会误以为内容被清空）。
+          if (file === 'page_novel.html' && projectId && projectId !== '__AUTO__' && projectId !== '__PROJECT_ID__') {
+            try {
+              const nov = db.prepare("SELECT length(coalesce(text,'')) l FROM na_novels WHERE project_id=?").get(projectId);
+              const scr = db.prepare("SELECT length(coalesce(content,'')) l, script_episodes ep FROM na_scripts WHERE project_id=?").get(projectId);
+              if ((!nov || !nov.l) && scr && scr.l) {
+                let eps = 0;
+                try { eps = Object.keys(JSON.parse(scr.ep || '{}')).filter((k) => /^\d+$/.test(k)).length; } catch (_) {}
+                const banner = `<div id="novel-script-static-notice" style="margin:10px 12px;padding:10px 12px;border:1px solid #8a6d3b;border-radius:8px;background:#2e2718;color:#ffe1a8;font:600 13px/1.6 system-ui,sans-serif">本项目没有小说原文，但已有剧本${eps ? '（' + eps + ' 集）' : ''}，共 ${scr.l} 字。<b>小说页为空不代表内容丢失</b>。<a href="/script?projectId=${encodeURIComponent(projectId)}" style="color:#ffd479;text-decoration:underline;margin-left:6px">前往剧本页查看</a></div>`;
+                html = html.replace(/<body([^>]*)>/i, (m0) => m0 + banner);
+              }
+            } catch (_) {}
+          }
           res.setHeader('Content-Type', 'text/html; charset=utf-8');
           // 工作流页面经常热修复 JS/HTML，禁用强缓存：每次导航都回源校验，
           // 避免用户普通刷新仍拿到旧的 findAssetByName 等逻辑（必须 Ctrl+F5 才生效）。
