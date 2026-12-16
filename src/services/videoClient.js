@@ -1242,6 +1242,9 @@ function buildQueryUrl(config, taskId, extras = {}) {
   const base = (config.base_url || '').replace(/\/$/, '');
   // pipi 网关：创建 /videos，查询 /videos/{id}（base_url 已含 /api/v1）
   if (proto === 'pipi') {
+    if (/-global$/i.test(String(getModelFromConfig(config) || ''))) {
+      return base + '/contents/generations/tasks/' + encodeURIComponent(taskId);
+    }
     let qEp = String(config.query_endpoint || '/videos/{taskId}');
     qEp = qEp.replace(/\{taskId\}/gi, encodeURIComponent(taskId)).replace(/\{task_id\}/gi, encodeURIComponent(taskId)).replace(/\{id\}/gi, encodeURIComponent(taskId));
     if (!qEp.startsWith('/')) qEp = '/' + qEp;
@@ -3424,14 +3427,31 @@ async function callPipiVideoApi(config, log, opts) {
   const ratioList = ['auto', '1:1', '3:4', '4:3', '9:16', '16:9', '21:9'];
   const rawRatio = String(aspect_ratio || '').trim();
   const ratio = ratioList.includes(rawRatio) ? rawRatio : '9:16';
-  // 原生接口秒数下限 4、上限 30（越界会被拒）
-  const secs = Math.min(30, Math.max(4, Math.round(Number(duration) || 5)));
+  // 分辨率与时长优先按通道声明下发：happywan 只收 1080p 且 10~45s，
+  // manju 系只收 720p（1080p 版才收 1080p），写死会直接被平台 400 拒掉。
+  let channelSettings = config.settings;
+  if (typeof channelSettings === 'string') {
+    try { channelSettings = JSON.parse(channelSettings); } catch (_) { channelSettings = {}; }
+  }
+  if (!channelSettings || typeof channelSettings !== 'object') channelSettings = {};
+  const declaredRes = Array.isArray(channelSettings.resolutions)
+    ? channelSettings.resolutions.map((r) => String(r).trim().toLowerCase()).filter(Boolean) : [];
+  const declaredDurations = Array.isArray(channelSettings.durations)
+    ? channelSettings.durations.map(Number).filter((n) => Number.isFinite(n) && n > 0) : [];
+  const minSec = declaredDurations.length ? Math.min(...declaredDurations) : 4;
+  const maxSec = declaredDurations.length ? Math.max(...declaredDurations) : 30;
+  const secs = Math.min(maxSec, Math.max(minSec, Math.round(Number(duration) || 5)));
   const resRaw = String(resolution || '').trim().toLowerCase();
   const resMap = { '480p': '480p', '720p': '720p', '768p': '768p', '1080p': '1080p', '2k': '2k' };
-  // manju 系模型只接受 720p（1080p 版才收 1080p），其它模型按请求值透传
-  let finalRes = resMap[resRaw] || '';
-  if (/1080p/.test(finalModel)) finalRes = '1080p';
-  else if (/seedance|manju|happywan/i.test(finalModel)) finalRes = '720p';
+  const requestedRes = resMap[resRaw] || '';
+  let finalRes = requestedRes;
+  if (declaredRes.length) {
+    finalRes = declaredRes.includes(requestedRes) && requestedRes ? requestedRes : declaredRes[0];
+  } else if (/1080p/.test(finalModel)) {
+    finalRes = '1080p';
+  } else if (/seedance|manju|happywan/i.test(finalModel)) {
+    finalRes = '720p';
+  }
 
   const resolveMedia = async (raw, tag) => {
     const u = String(raw || '').trim();
@@ -3453,11 +3473,18 @@ async function callPipiVideoApi(config, log, opts) {
   const pushFile = (u, name) => {
     if (u) files.push({ name: String(name || 'ref'), url: u });
   };
-  pushFile(await resolveMedia(first_frame_url || image_url, 'first_frame.jpg'), 'first_frame.jpg');
-  pushFile(await resolveMedia(last_frame_url, 'last_frame.jpg'), 'last_frame.jpg');
+  // 先把每个素材解析成最终可用地址：原生 /videos 用 files 数组，
+  // 海外（-global）模型走方舟 content 数组，两边共用同一批 URL。
+  const firstUrl = await resolveMedia(first_frame_url || image_url, 'first_frame.jpg');
+  const lastUrl = await resolveMedia(last_frame_url, 'last_frame.jpg');
+  pushFile(firstUrl, 'first_frame.jpg');
+  pushFile(lastUrl, 'last_frame.jpg');
+  const arkRefImages = [];
   const refImages = (Array.isArray(reference_urls) ? reference_urls : []).slice(0, 9);
   for (let i = 0; i < refImages.length; i++) {
-    pushFile(await resolveMedia(refImages[i], `reference_${i + 1}.jpg`), `reference_${i + 1}.jpg`);
+    const u = await resolveMedia(refImages[i], `reference_${i + 1}.jpg`);
+    arkRefImages.push(u);
+    pushFile(u, `reference_${i + 1}.jpg`);
   }
   const refVideos = (Array.isArray(reference_video_urls) ? reference_video_urls : []).slice(0, 4);
   for (let i = 0; i < refVideos.length; i++) {
@@ -3467,6 +3494,10 @@ async function callPipiVideoApi(config, log, opts) {
   for (let i = 0; i < refAudios.length; i++) {
     pushFile(await resolveMedia(refAudios[i], `reference_${i + 1}.mp3`), `reference_${i + 1}.mp3`);
   }
+  const arkOpts = { base, model: finalModel, prompt, secs, ratio, finalRes,
+    firstUrl, lastUrl, refImageUrls: arkRefImages, video_gen_id };
+  // 海外模型只开放方舟任务接口，原生 /videos 会 404 并提示改用 /contents/generations/tasks。
+  if (/-global$/i.test(finalModel)) return callPipiArkTask(config, log, arkOpts);
 
   const body = {
     model: finalModel,
@@ -3525,11 +3556,21 @@ async function callPipiVideoApi(config, log, opts) {
     break;
   }
   if (!res || !res.ok) {
+    if (res && res.status === 404 && /contents\/generations\/tasks/i.test(rawText)) {
+      log.warn('[Pipi] 该模型需走方舟任务接口，自动改道', { video_gen_id, model: finalModel });
+      return callPipiArkTask(config, log, arkOpts);
+    }
     let errMsg = 'pipi 视频提交失败: ' + (res ? res.status : 'network');
     try {
       const errJson = JSON.parse(rawText);
+      const errObj = errJson.error && typeof errJson.error === 'object' ? errJson.error : {};
       const msg = errJson.error?.message || errJson.message || errJson.error;
       if (msg) errMsg += ' - ' + (typeof msg === 'string' ? msg : JSON.stringify(msg).slice(0, 200));
+      // 平台返回的错误码/请求编号原样透出，方便用户和客服定位
+      const code = String(errObj.code || errObj.type || '').trim();
+      const reqId = String(errJson.request_id || errObj.request_id || '').trim();
+      const detail = [code ? '平台错误码：' + code : '', reqId ? '请求编号：' + reqId : ''].filter(Boolean).join('，');
+      if (detail) errMsg += '（' + detail + '）';
     } catch (_) {
       if (rawText) errMsg += ' - ' + rawText.slice(0, 200);
     }
@@ -3543,6 +3584,94 @@ async function callPipiVideoApi(config, log, opts) {
   if (directUrl) return { video_url: directUrl };
   const taskId = data.id || data.request_id || data.task_id || data.data?.id;
   if (taskId) return { task_id: String(taskId), status: data.status || 'processing' };
+  return { error: 'pipi 接口未返回任务 ID: ' + JSON.stringify(data).slice(0, 300) };
+}
+
+/**
+ * pipi 网关的「火山方舟」路由：海外（-global）模型只接受
+ * POST {base}/contents/generations/tasks（content 数组），
+ * 查询 GET {base}/contents/generations/tasks/{id}。
+ * 这些模型走原生 POST /videos 会被网关 404 拒绝。
+ */
+async function callPipiArkTask(config, log, opts) {
+  const {
+    base, model, prompt, secs, ratio, finalRes,
+    firstUrl, lastUrl, refImageUrls, video_gen_id,
+  } = opts || {};
+  const url = String(base || config.base_url || '').replace(/\/$/, '') + '/contents/generations/tasks';
+  const content = [{ type: 'text', text: String(prompt || '').trim() || 'cinematic scene' }];
+  if (firstUrl) content.push({ type: 'image_url', image_url: { url: firstUrl }, role: 'first_frame' });
+  if (lastUrl) content.push({ type: 'image_url', image_url: { url: lastUrl }, role: 'last_frame' });
+  for (const u of (Array.isArray(refImageUrls) ? refImageUrls : [])) {
+    if (u) content.push({ type: 'image_url', image_url: { url: u }, role: 'reference_image' });
+  }
+  // 方舟海外通道时长只收 4~15 秒，ratio 用 adaptive 表示跟随首帧
+  const body = {
+    model,
+    content,
+    duration: Math.min(15, Math.max(4, Math.round(Number(secs) || 5))),
+    ratio: !ratio || ratio === 'auto' ? 'adaptive' : ratio,
+  };
+  if (finalRes) body.resolution = finalRes;
+
+  const idemKey = (`vg_${video_gen_id || 'x'}_${crypto.randomBytes(6).toString('hex')}`).slice(0, 120);
+  log.info('[Pipi-Ark] 提交', { url, video_gen_id, model, duration: body.duration, ratio: body.ratio,
+    resolution: body.resolution || '(model default)', images: content.length - 1 });
+  let res;
+  let rawText = '';
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + (config.api_key || ''),
+          'Idempotency-Key': idemKey,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(180000),
+      });
+    } catch (e) {
+      const msg = formatNetError(e);
+      log.error('[Pipi-Ark] 请求失败', { video_gen_id, message: msg, attempt });
+      if (e?.name === 'TimeoutError') return { error: 'pipi 视频接口提交超时（180 秒未返回任务 ID），请稍后重新生成' };
+      if (attempt < 3) { await new Promise((r) => setTimeout(r, 2000 * attempt)); continue; }
+      return { error: 'pipi 视频接口连接失败: ' + msg };
+    }
+    rawText = await res.text();
+    log.info('[Pipi-Ark] raw response', { video_gen_id, status: res.status, attempt, raw: rawText.slice(0, 1000) });
+    if (res.ok) break;
+    if ([402, 429, 502, 503, 504].includes(res.status) && attempt < 3 && res.status !== 402) {
+      await new Promise((r) => setTimeout(r, 3000 * attempt));
+      continue;
+    }
+    break;
+  }
+  if (!res || !res.ok) {
+    let errMsg = 'pipi 视频提交失败: ' + (res ? res.status : 'network');
+    try {
+      const errJson = JSON.parse(rawText);
+      const errObj = errJson.error && typeof errJson.error === 'object' ? errJson.error : {};
+      const msg = errJson.error?.message || errJson.message || errJson.error;
+      if (msg) errMsg += ' - ' + (typeof msg === 'string' ? msg : JSON.stringify(msg).slice(0, 200));
+      // 平台返回的错误码/请求编号原样透出，方便用户和客服定位
+      const code = String(errObj.code || errObj.type || '').trim();
+      const reqId = String(errJson.request_id || errObj.request_id || '').trim();
+      const detail = [code ? '平台错误码：' + code : '', reqId ? '请求编号：' + reqId : ''].filter(Boolean).join('，');
+      if (detail) errMsg += '（' + detail + '）';
+    } catch (_) {
+      if (rawText) errMsg += ' - ' + rawText.slice(0, 200);
+    }
+    return { error: errMsg };
+  }
+  let data;
+  try { data = JSON.parse(rawText); } catch (e) {
+    return { error: 'pipi 响应非 JSON: ' + e.message + ' | raw: ' + rawText.slice(0, 200) };
+  }
+  const directUrl = coerceHttpVideoUrl(data.content?.video_url || data.video_url || data.content_url);
+  if (directUrl) return { video_url: directUrl };
+  const taskId = data.id || data.task_id || data.data?.id;
+  if (taskId) return { task_id: String(taskId), status: data.status || 'queued' };
   return { error: 'pipi 接口未返回任务 ID: ' + JSON.stringify(data).slice(0, 300) };
 }
 
@@ -5476,11 +5605,16 @@ async function pollVideoTask(db, log, videoGenId, taskId, config, maxAttempts = 
 
       if (isPipi) {
         const st = String(data.status || '').toLowerCase();
-        const u = coerceHttpVideoUrl(data.content_url || data.video_url || data.output?.video_url);
+        const u = coerceHttpVideoUrl(data.content_url || data.video_url || data.output?.video_url
+          || data.content?.video_url || data.content?.url);
         log.info('[Pipi poll] 状态', { video_gen_id: videoGenId, attempt, status: st, has_url: !!u });
-        if (st === 'failed' || st === 'error') {
-          const msg = data.error_message || data.error_code || '任务失败';
-          return { error: 'pipi 视频生成失败: ' + String(msg).slice(0, 400) };
+        if (st === 'failed' || st === 'error' || st === 'cancelled' || st === 'canceled') {
+          const errObj = data.error && typeof data.error === 'object' ? data.error : {};
+          const rawMsg = data.error_message || errObj.message || data.error_code || '任务失败';
+          const code = String(data.error_code || errObj.code || errObj.type || '').trim();
+          const reqId = String(data.id || data.task_id || taskId || '').trim();
+          const detail = [code ? '平台错误码：' + code : '', reqId ? '请求编号：' + reqId : ''].filter(Boolean).join('，');
+          return { error: 'pipi 视频生成失败: ' + String(rawMsg).slice(0, 400) + (detail ? '（' + detail + '）' : '') };
         }
         if (u) {
           log.info('[Pipi poll] 视频生成完成', { video_gen_id: videoGenId, video_url: u });

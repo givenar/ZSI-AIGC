@@ -89,7 +89,7 @@
       <h1>小说工作台</h1>
       <p>管理章节原文，整理内容后按段落生成对应剧本。</p>
     </div>
-    <span class="workspace-save-state">内容自动保存</span>
+    <span class="workspace-save-state" id="novelSaveState">内容自动保存</span>
   </header>
 
   <div class="novel-editor">
@@ -727,7 +727,39 @@
   const progressMeta  = document.getElementById('progressMeta');
   const batchProgressList = document.getElementById('batchProgressList');
   let _saveTimer = null;
-  const projectIdForApi = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+  // 项目 id 不能只在脚本执行时读一次 meta：不带 projectId 打开页面时，服务端先用
+  // __AUTO__ 占位，真实项目由引导脚本异步创建后再广播 na:project-id-ready。
+  // 之前把 __AUTO__/空串当成项目 id，读写都会落到一个假项目上——表现就是页面空白、
+  // 刷新之后内容又「恢复原样」。
+  function resolveProjectId() {
+    const meta = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+    const query = new URLSearchParams(location.search);
+    const candidates = [window.workflowProjectId, query.get('projectId'), query.get('project_id'), meta];
+    for (const value of candidates) {
+      const id = String(value || '').trim();
+      if (id && id !== '__AUTO__' && id !== '__PROJECT_ID__') return id;
+    }
+    return '';
+  }
+  let projectIdForApi = resolveProjectId();
+  function requireProjectId() {
+    projectIdForApi = resolveProjectId() || projectIdForApi;
+    return projectIdForApi;
+  }
+  function waitProjectId(timeoutMs) {
+    return new Promise((resolve) => {
+      if (requireProjectId()) return resolve(projectIdForApi);
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.removeEventListener('na:project-id-ready', finish);
+        resolve(requireProjectId());
+      };
+      window.addEventListener('na:project-id-ready', finish);
+      setTimeout(finish, timeoutMs || 8000);
+    });
+  }
   // 后台转剧本任务在服务端 na_jobs 里跑，切页不会中断；跳转只在本页仍可见时执行，
   // 避免用户已经手动切到别的页面后被强行拉走。
   let leftNovelPage = false;
@@ -768,15 +800,44 @@
   const chapterContents = {};
   let currentChapter = 1;
 
-  (async function init() {
-    try {
-      const r = await fetch('/api/novel?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
-      const d = await r.json();
-      if (r.ok && d.text) {
-        fullContent = d.text;
-        if (d.title) titleEl.value = d.title;
+  let novelInitSeq = 0;
+  // 编辑器里的原文属于哪个真实项目（'' = 还没绑定）。
+  let boundProjectId = '';
+  // 首屏读取：一次失败就空白到底会让用户以为原文丢了，这里先等真实项目 id，
+  // 再对读取做 3 次重试，最终失败也明确提示，而不是静默留空。
+  async function loadNovel() {
+    const seq = ++novelInitSeq;
+    if (!(await waitProjectId(8000))) {
+      if (seq === novelInitSeq) novelSaveState('项目未就绪，请刷新重试', 'error');
+      return;
+    }
+    let data = null;
+    let lastError = null;
+    for (let attempt = 0; attempt < 3 && !data; attempt += 1) {
+      try {
+        const r = await fetch('/api/novel?projectId=' + encodeURIComponent(requireProjectId()), { cache: 'no-store' });
+        if (!r.ok) throw new Error('读取原文失败（HTTP ' + r.status + '）');
+        data = await r.json();
+      } catch (error) {
+        lastError = error;
+        await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
       }
-    } catch {}
+    }
+    if (seq !== novelInitSeq) return;
+    if (!data) {
+      novelSaveState('读取原文失败，请刷新重试', 'error');
+      showToast(lastError?.message || '读取原文失败，请刷新重试', 5000);
+      return;
+    }
+    // 项目 id 晚到的那次读取可能晚于用户输入：不能拿服务端原文覆盖用户刚粘贴/删改的内容，
+    // 改为先把页面上的内容存进真实项目。
+    if (novelDirty || textEl.value.trim()) {
+      boundProjectId = requireProjectId();
+      scheduleSave();
+      return;
+    }
+    fullContent = String(data.text || '');
+    if (data.title) titleEl.value = data.title;
     // 标题框未存过小说标题时，回退显示当前打开项目的真实名称，而不是硬编码「未命名视频项目」。
     if (!titleEl.value.trim() && projectIdForApi) {
       try {
@@ -790,11 +851,25 @@
     }
     const parsed = splitNovelChapters(fullContent);
     const nums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+    for (const key of Object.keys(chapterContents)) delete chapterContents[key];
     nums.forEach(n => { chapterContents[n] = parsed[n]; });
     currentChapter = nums.length ? nums[0] : 1;
     buildTabs(nums);
     showChapter(currentChapter);
-  })();
+    savedSnapshot = currentSnapshot();
+    novelDirty = false;
+    boundProjectId = requireProjectId();
+    novelSaveState('内容已加载', 'saved');
+  }
+  void loadNovel();
+  // 项目 id 晚到（新建项目后异步就绪）：用户还没动过内容时补一次加载；
+  // 已经输入过内容则不再覆盖，改为把现有内容存到真实项目。
+  window.addEventListener('na:project-id-ready', () => {
+    const next = resolveProjectId();
+    if (!next || next === boundProjectId) return;
+    if (novelDirty || textEl.value.trim()) { boundProjectId = next; scheduleSave(); return; }
+    void loadNovel();
+  });
 
   function countChars(text) {
     return (text || '').replace(/\s/g, '').length;
@@ -866,20 +941,102 @@
     return nums.map(n => chapterContents[n]).filter(t => (t || '').trim()).join('\n\n');
   }
 
-  async function saveNovel() {
+  // 保存串行化：以前每次输入都并发 POST，大原文那一次可能比后面的删减请求更晚落库，
+  // 刷新就看到「删了又回来」。这里排队串行 + 快照比对，保证最后落库的一定是最新内容。
+  let saveQueue = Promise.resolve();
+  let savePending = 0;
+  let savedSnapshot = null;
+  let novelDirty = false;
+
+  function novelSaveState(text, state) {
+    const el = document.getElementById('novelSaveState');
+    if (!el) return;
+    el.textContent = text;
+    el.dataset.state = state || '';
+  }
+
+  function currentSnapshot() {
+    return JSON.stringify({ title: titleEl.value, text: rebuildFullNovel() });
+  }
+
+  async function postNovel(payload) {
     const response = await fetch('/api/novel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projectId: projectIdForApi, title: titleEl.value, text: rebuildFullNovel() }),
+      body: JSON.stringify(payload),
     });
-    const data = await response.json();
-    if (!response.ok || data.ok === false) throw new Error(data.error || '小说保存失败，请重试后再生成');
+    let data = null;
+    try { data = await response.json(); } catch (_) {}
+    if (!response.ok || data?.ok === false) throw new Error(data?.error || '小说保存失败，请重试后再生成');
+    savedSnapshot = JSON.stringify({ title: payload.title, text: payload.text });
+    novelDirty = false;
+    novelSaveState('已自动保存 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }), 'saved');
+    return data;
+  }
+
+  function saveNovel() {
+    const pid = requireProjectId();
+    if (!pid) {
+      novelSaveState('项目未就绪，内容尚未保存', 'error');
+      return Promise.reject(new Error('项目还没准备好，请稍候再试'));
+    }
+    const payload = { projectId: pid, title: titleEl.value, text: rebuildFullNovel() };
+    if (JSON.stringify({ title: payload.title, text: payload.text }) === savedSnapshot) {
+      return Promise.resolve({ ok: true, skipped: true });
+    }
+    novelSaveState('保存中…', 'saving');
+    savePending += 1;
+    const run = saveQueue.then(() => postNovel(payload));
+    saveQueue = run.catch(() => {});
+    return run.finally(() => { savePending -= 1; });
   }
 
   function scheduleSave() {
+    novelDirty = true;
     clearTimeout(_saveTimer);
-    _saveTimer = setTimeout(() => { void saveNovel().catch(error => showToast(error.message, 4000)); }, 900);
+    _saveTimer = setTimeout(() => {
+      _saveTimer = null;
+      void saveNovel().catch(error => {
+        novelSaveState('保存失败，请勿刷新', 'error');
+        showToast(error.message, 5000);
+      });
+    }, 900);
   }
+
+  // 失焦立刻落盘；粘贴完马上刷新也不会被 900ms 防抖吃掉。
+  function flushSave() {
+    if (!_saveTimer && savePending === 0) return;
+    clearTimeout(_saveTimer);
+    _saveTimer = null;
+    void saveNovel().catch(() => {});
+  }
+  textEl.addEventListener('blur', flushSave);
+  titleEl.addEventListener('blur', flushSave);
+
+  // 卸载页面时用 keepalive 冲刷一版（小原文可靠）；超大原文超出 keepalive 上限时，
+  // 交给 beforeunload 拦一下，避免静默丢失。
+  window.addEventListener('pagehide', () => {
+    const pid = requireProjectId();
+    if (!pid) return;
+    if (!novelDirty && savePending === 0) return;
+    try {
+      void fetch('/api/novel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: pid, title: titleEl.value, text: rebuildFullNovel() }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch (_) {}
+  });
+  window.addEventListener('beforeunload', (event) => {
+    const pid = requireProjectId();
+    if (!pid) return;
+    const unsaved = savePending > 0 || (savedSnapshot !== null && currentSnapshot() !== savedSnapshot);
+    if (!unsaved) return;
+    event.preventDefault();
+    event.returnValue = '小说原文还有未保存的修改，确定离开吗？';
+    return event.returnValue;
+  });
 
   // "自动识别多段并拆分"只在还没拆过段（只有1个tab）时生效——避免把已经拆好的
   // 段落，因为正文里出现看起来像标题的一行就被误判重新拆分、串位。
@@ -923,7 +1080,13 @@
     currentChapter = parsedNums[0];
     buildTabs(parsedNums);
     showChapter(currentChapter);
-    await saveNovel();
+    try {
+      await saveNovel();
+    } catch (error) {
+      novelSaveState('保存失败，请勿刷新', 'error');
+      showToast(error.message || '保存失败，请重试', 5000);
+      return;
+    }
     showToast(`已整理为 ${parsedNums.length} 段并保存`);
   };
 
@@ -1003,7 +1166,13 @@
     showChapter(currentChapter);
     editUnlocked = false;
     updateEditLockUI();
-    await saveNovel();
+    try {
+      await saveNovel();
+    } catch (error) {
+      novelSaveState('保存失败，请勿刷新', 'error');
+      showToast(error.message || '保存失败，请重试', 5000);
+      return;
+    }
     novelImportModal.style.display = 'none';
     showToast(`已导入 ${parsedNums.length} 段并保存`);
   };
@@ -1129,7 +1298,13 @@
     if (processBtn.disabled) return;
     chapterContents[currentChapter] = textEl.value;
     if (!rebuildFullNovel().trim()) { showToast('请先导入或粘贴小说内容'); return; }
-    await saveNovel();
+    try {
+      await saveNovel();
+    } catch (error) {
+      novelSaveState('保存失败，请勿刷新', 'error');
+      showToast('原文保存失败：' + (error.message || '请重试'), 5000);
+      return;
+    }
     void runBatchNovelParallel([currentChapter]);
   };
 
@@ -1381,9 +1556,16 @@
         // 常为 hidden，会把跳转误拦掉。
         setTimeout(() => {
           if (leftNovelPage) return;
-          location.href = typeof window.workflowWithProject === 'function'
+          // 跳转必须带上真实 projectId：只靠 bridge 的话，项目 id 还没就绪时会跳到
+          // 一个没有 projectId 的 /script，服务端会当成新项目——剧本页就"空白"了。
+          const pid = requireProjectId();
+          const base = typeof window.workflowWithProject === 'function'
             ? window.workflowWithProject('/script')
-            : '/script?projectId=' + encodeURIComponent(projectIdForApi);
+            : '/script';
+          if (!pid) { location.href = base; return; }
+          const url = new URL(base, location.origin);
+          url.searchParams.set('projectId', pid);
+          location.href = url.pathname + url.search;
         }, 900);
       }
     }
@@ -1481,7 +1663,13 @@
     if (!rebuildFullNovel().trim()) { showToast('请先导入或粘贴小说内容'); return; }
     const concurrency = Math.max(1, Math.min(BATCH_CONCURRENCY_MAX, parseInt(document.getElementById('batchChapterConcurrency').value, 10) || BATCH_CONCURRENCY_MAX));
     batchChapterModal.style.display = 'none';
-    await saveNovel();
+    try {
+      await saveNovel();
+    } catch (error) {
+      novelSaveState('保存失败，请勿刷新', 'error');
+      showToast('原文保存失败：' + (error.message || '请重试'), 5000);
+      return;
+    }
     void runBatchNovelParallel(selected, [], concurrency).then(() => refreshNovelQueue());
     showToast(`已加入处理队列：共 ${selected.length} 段，同时处理 ${concurrency} 段`, 3000);
     refreshNovelQueue();

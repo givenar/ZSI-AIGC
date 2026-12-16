@@ -1,0 +1,1643 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+
+<head>
+<script src="/workflow/theme-boot.js?v=20261205-noflash"></script>
+
+<script id="dreamman-theme-before-paint">(function(){var t;try{t=new URLSearchParams(location.search).get('appearance')||localStorage.getItem('na-theme-mode')||localStorage.getItem('dreamman-ink-theme')||'dark';}catch(e){}t=t==='light'?'light':'dark';document.documentElement.dataset.appTheme=t;document.documentElement.dataset.inkTheme=t;document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;})();</script>
+
+  <meta charset="UTF-8">
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <title>宙斯AIGC · 小说原文</title>
+
+  <link rel="stylesheet" href="/workflow/source.css?v=20260830-workflow2">
+
+  
+
+<style id="previs-entry-disabled">a[href^="/previs-batch.html"],a[href^="/previs-batch.html"] + .step-arrow { display: none !important; }</style>
+
+<link rel="stylesheet" href="/workflow/forest-studio.css?v=20260916-black-gold">
+
+  <meta name="workflow-account-id" content="account_2ffe3102a15d41d384ea313d8c0d69b0">
+  <meta name="workflow-project-id" content="__PROJECT_ID__">
+  <meta name="workflow-source-mode" content="false">
+  <link rel="icon" href="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20261210-icon1" type="image/png">
+  <link rel="stylesheet" href="/workflow/brand.css?v=20260902-logo-preview1">
+  <link rel="stylesheet" href="/workflow/stitch-direction-1.css?v=20261207-navfix">
+  <link rel="stylesheet" href="/assets/brand/brand-icon.css?v=20261210-icon1">
+  <script src="/auth-shell.js?v=20261202-credit1" defer></script>
+  <script src="/workflow/bridge.js?v=20261206-autoproject"></script>
+<style id="mm-no-autoedit">#canvasAutoEdit,#canvasAutoEditProjects,.canvas-tool[aria-label*="自动剪辑"],a[href^="/auto-edit-projects"]{display:none!important}</style></head>
+
+<body class="mm-forest" data-forest-page="novel" data-workflow-page="novel">
+
+  <nav class="top-nav">
+
+    <a href="/?projectId=__PROJECT_ID__" class="nav-brand"><img class="brand-logo" src="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20261210-icon1" alt="宙斯AIGC · STORY TO SCREEN"><span class="brand-wordmark">宙斯AIGC</span><span class="nav-version" title="当前版本">v1.0.0</span></a>
+
+    <a href="/" class="nav-home" title="回到宙斯AIGC 主页">回到主页</a>
+
+    <a href="/projects-local.html?view=novel&amp;from=workflow" class="nav-project " title="项目管理">
+
+      📁 未命名视频项目
+
+    </a>
+
+    <a href="/projects" class="nav-project" title="查看所有项目">项目中心</a>
+
+    <a href="/projects-local.html?delete=__PROJECT_ID__&amp;view=novel" class="nav-project" id="workflowDeleteProjectButton" title="删除当前项目（需确认）">删除项目</a>
+
+    <a class="nav-project" id="workflowNewProjectLink"
+
+      href="/projects-local.html?view=novel&amp;new=1&amp;from=workflow"
+
+      title="新建小说项目，设置画幅比例和画面风格">
+
+      ＋ 新建项目
+
+    </a>
+
+    <div class="nav-steps" aria-label="制作流程">
+      <a href="/novel?projectId=__PROJECT_ID__" class="nav-step active"><span class="step-dot">1</span><span class="step-label">小说</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/script?projectId=__PROJECT_ID__" class="nav-step done"><span class="step-dot">2</span><span class="step-label">剧本</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/asset-gen?projectId=__PROJECT_ID__" class="nav-step "><span class="step-dot">3</span><span class="step-label">资产</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/storyboard?projectId=__PROJECT_ID__" class="nav-step "><span class="step-dot">4</span><span class="step-label">分镜</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/previs-batch.html?project_id=__PROJECT_ID__" class="nav-step"><span class="step-label">白模运镜</span><small>测试版</small></a>
+      <span class="step-arrow">›</span>
+      <a href="/video-local.html?project_id=__PROJECT_ID__" class="nav-step"><span class="step-dot">5</span><span class="step-label">视频画布</span></a>
+      <span class="step-arrow">›</span>
+      <a href="/auto-edit-projects.html?project_id=__PROJECT_ID__" class="nav-step"><span class="step-dot">6</span><span class="step-label">自动剪辑</span></a>
+    </div>
+    <span class="su-slot" aria-hidden="true" style="width:36px;height:36px;flex:0 0 36px;border-radius:50%;margin-left:auto;background:rgba(139,92,246,.22)"></span>
+  </nav>
+
+
+
+  
+<div class="novel-page">
+
+  <header class="workspace-intro">
+    <div>
+      <span class="workspace-eyebrow">NOVEL WORKSPACE</span>
+      <h1>小说工作台</h1>
+      <p>管理章节原文，整理内容后按段落生成对应剧本。</p>
+    </div>
+    <span class="workspace-save-state">内容自动保存</span>
+  </header>
+
+  <div class="novel-editor">
+    <div class="card" style="flex:1;display:flex;flex-direction:column;gap:0">
+      <div class="card-title" style="flex-shrink:0">
+        <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:0">
+          <span style="font-weight:900;white-space:nowrap">小说内容</span>
+          <input type="text" id="novelTitle" placeholder="输入标题（选填）"
+            value="" style="flex:1;max-width:320px">
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-shrink:0;flex-wrap:wrap">
+          <span class="hint" id="charCount">0 字</span>
+          <button class="ghost-btn" id="importNovelBtn" style="padding:6px 12px;font-size:13px" title="粘贴完整的、已经按章节分好的小说原文导入">导入</button>
+          <button class="ghost-btn" id="organizeBtn" style="padding:6px 12px;font-size:13px" title="将混在一起的多段内容按标题标记自动拆分到各段">整理分段</button>
+          <button class="ghost-btn" id="editLockBtn" style="padding:6px 12px;font-size:13px">编辑</button>
+        </div>
+      </div>
+
+      <!-- 章节切换标签栏 -->
+      <div id="chapterTabBar" style="display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px 0;flex-shrink:0;border-bottom:1px solid var(--line)"></div>
+
+      <textarea id="novelText" class="full-textarea" readonly
+        placeholder="点击上方「导入」粘贴完整小说原文，或点击「编辑」直接修改……"
+        style="flex:1;border-radius:0;border:none;resize:none;padding:14px 16px;min-height:0"></textarea>
+    </div>
+  </div>
+
+  <div class="novel-sidebar">
+
+    <div class="card">
+      <div class="card-title">转剧本</div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:10px">
+        <button class="primary-btn" id="processBtn" style="width:100%">
+          本段转剧本 →
+        </button>
+        <button class="ghost-btn" id="batchProcessBtn" style="width:100%">
+          批量转剧本 →
+        </button>
+        <div id="progressWrap" style="display:none;flex-direction:column;gap:6px">
+          <div style="height:8px;background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:999px;overflow:hidden">
+            <div id="progressBar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--purple),var(--purple2));transition:width .25s ease"></div>
+          </div>
+          <div id="progressMeta" class="hint" style="display:flex;justify-content:space-between;font-size:12px">
+            <span>原文 0 字</span><span>剧本 0 字</span>
+          </div>
+        </div>
+        <div id="processStatus" class="hint" style="text-align:center;min-height:16px"></div>
+        <div id="batchProgressList" class="episode-progress-list" role="region" tabindex="0"
+          aria-label="各章节转剧本状态，可上下滚动" style="display:none;flex-direction:column;gap:10px"></div>
+      </div>
+    </div>
+
+    
+
+  </div>
+</div>
+
+<!-- 批量转剧本选段弹窗（无单次上限，超出并发数自动排队） -->
+<div id="batchChapterModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9000;align-items:center;justify-content:center;padding:16px">
+  <div style="background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px 26px;width:min(460px,96vw);max-height:86vh;display:flex;flex-direction:column;gap:14px;overflow:hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <div style="font-weight:700;font-size:17px">选择要处理的段落</div>
+      <button id="batchChapterModalClose" class="ghost-btn" style="padding:3px 10px">✕</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">
+      <button id="batchChapterSelectAll" class="ghost-btn" style="padding:5px 0;font-size:12px">全选</button>
+      <button id="batchChapterSelectNone" class="ghost-btn" style="padding:5px 0;font-size:12px">全不选</button>
+      <button id="batchChapterSelectInvert" class="ghost-btn" style="padding:5px 0;font-size:12px">反选</button>
+      <button id="batchChapterSelectPending" class="ghost-btn" style="padding:5px 0;font-size:12px">未处理</button>
+    </div>
+    <div id="batchChapterSelectionStatus" class="hint" style="font-size:12px">已选 0 段</div>
+    <div id="batchChapterList" style="overflow-y:auto;flex:1;min-height:120px;display:flex;flex-direction:column;gap:6px;padding-right:2px"></div>
+    <label style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--muted);gap:10px">
+      <span>同时处理段数（并发数，1–5）<br><span class="hint" style="font-size:11px">超过的段落会自动排队，前面的完成后依次开始。</span></span>
+      <input id="batchChapterConcurrency" type="number" min="1" max="5" value="5"
+        style="width:60px;flex:none;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font-size:12px;text-align:center">
+    </label>
+    <div id="batchChapterCost" class="hint" style="font-size:12px;text-align:right"></div>
+    <button id="batchChapterConfirmBtn" class="primary-btn" style="padding:10px" disabled>开始处理</button>
+  </div>
+</div>
+
+<!-- 常驻处理队列面板（可折叠悬浮条） -->
+<div id="novelQueueDock" style="display:none;position:fixed;right:18px;bottom:18px;z-index:8900;width:min(340px,94vw);background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.28);overflow:hidden">
+  <div id="novelQueueBar" style="display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-size:13px">
+    <span id="novelQueueSpinner" style="display:none;width:13px;height:13px;border:2px solid var(--muted);border-top-color:transparent;border-radius:50%;animation:nqspin .8s linear infinite;flex:none"></span>
+    <span id="novelQueueSummaryText" style="flex:1;font-weight:700">处理队列</span>
+    <button id="novelQueueToggle" class="ghost-btn" style="padding:2px 8px;font-size:12px">展开</button>
+  </div>
+  <div id="novelQueueBody" style="display:none;border-top:1px solid var(--line);max-height:320px;overflow-y:auto">
+    <div style="display:flex;gap:6px;padding:10px 12px;flex-wrap:wrap">
+      <button id="novelQueuePause" class="ghost-btn" style="padding:4px 9px;font-size:12px">暂停</button>
+      <button id="novelQueueResume" class="ghost-btn" style="padding:4px 9px;font-size:12px">继续</button>
+      <button id="novelQueueRetryFailed" class="ghost-btn" style="padding:4px 9px;font-size:12px">重试失败项</button>
+      <button id="novelQueueCancelAll" class="ghost-btn" style="padding:4px 9px;font-size:12px;color:#e0586b">全部取消</button>
+    </div>
+    <div id="novelQueueList" style="padding:0 12px 10px;display:flex;flex-direction:column;gap:6px"></div>
+  </div>
+</div>
+<style>
+@keyframes nqspin{to{transform:rotate(360deg)}}
+.nq-row{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;font-size:12px;background:rgba(127,127,127,.06)}
+.nq-badge{font-size:11px;padding:2px 7px;border-radius:20px;font-weight:700;white-space:nowrap;flex:none}
+.nq-badge.queued{background:rgba(124,58,237,.14);color:#a78bfa}
+.nq-badge.running{background:rgba(59,130,246,.16);color:#60a5fa}
+.nq-badge.done{background:rgba(34,197,94,.15);color:#4ade80}
+.nq-badge.failed{background:rgba(224,88,107,.15);color:#f87171}
+.nq-badge.cancelled{background:rgba(127,127,127,.16);color:var(--muted)}
+.nq-badge.paused{background:rgba(245,158,11,.16);color:#fbbf24}
+.nq-retry{padding:2px 8px;font-size:11px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--text);cursor:pointer}
+</style>
+
+<!-- 导入完整小说弹窗 -->
+<div id="novelImportModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9100;align-items:center;justify-content:center;padding:24px">
+  <div style="background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(760px,96vw);max-height:90vh;display:flex;flex-direction:column;overflow:hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)">
+      <div style="font-weight:800;font-size:16px">导入小说</div>
+      <button id="novelImportClose" class="ghost-btn" style="padding:4px 10px">×</button>
+    </div>
+    <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;overflow:hidden;flex:1;min-height:0">
+      <div class="hint" style="font-size:12px">粘贴小说全文，支持「第X章 / 第X段 / 第X节 / 第X集 / 第X卷 / 第X篇 / 第X话 / 第X回」或「EP N / Chapter N」等分段标记，导入后会覆盖当前已保存的原文。</div>
+      <textarea id="novelImportText" class="full-textarea"
+        style="flex:1;min-height:280px;resize:none;padding:10px 12px;border:1px solid var(--line);border-radius:8px"
+        placeholder="粘贴完整小说全文……"></textarea>
+      <div id="novelImportPreview" style="display:none;background:rgba(124,58,237,.08);border:1px solid rgba(124,58,237,.3);border-radius:8px;padding:10px 12px;font-size:13px"></div>
+      <div id="novelImportError" class="hint" style="color:#fca5a5;font-size:12px"></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;padding:12px 16px;border-top:1px solid var(--line)">
+      <button id="novelImportCancel" class="ghost-btn">取消</button>
+      <button id="novelImportCheckBtn" class="ghost-btn">检测</button>
+      <button id="novelImportConfirmBtn" class="primary-btn" style="display:none">确认导入</button>
+    </div>
+  </div>
+</div>
+
+
+
+
+  <div class="toast" id="toast"></div>
+
+
+
+  <!-- 客户资料补填提醒：服务端缺哪项（联系人称呼/微信号/抖音号）就只弹哪项，
+
+       可以关闭继续用软件，关闭后本次启动不再弹，下次重新打开软件还会检查一次 -->
+
+  <div class="modal-overlay" id="profileReminderOverlay" style="display:none">
+
+    <div style="width:min(420px,92vw);background:rgba(15,23,42,.98);border:1px solid var(--line);border-radius:16px;padding:24px">
+
+      <div style="font-size:16px;font-weight:900;margin-bottom:6px">完善您的联系方式</div>
+
+      <div style="font-size:13px;color:var(--muted);margin-bottom:18px">方便后续有更新或问题时能联系到您</div>
+
+      <div id="profileReminderFields" style="display:flex;flex-direction:column;gap:12px"></div>
+
+      <div id="profileReminderError" style="color:#f87171;font-size:12px;margin-top:10px;display:none"></div>
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:20px">
+
+        <button class="ghost-btn" onclick="dismissProfileReminder()">稍后再说</button>
+
+        <button class="primary-btn" onclick="submitProfileReminder()">提交</button>
+
+      </div>
+
+    </div>
+
+  </div>
+
+
+
+  <!-- 参考图悬停放大预览 -->
+
+  <div id="img-hover-preview" style="
+
+    display:none; position:fixed; z-index:99999; pointer-events:none;
+
+    border-radius:12px; overflow:hidden;
+
+    box-shadow:0 12px 40px rgba(0,0,0,.7), 0 0 0 1px rgba(255,255,255,.12);
+
+    background:#0a0a14; max-width:360px; max-height:360px;
+
+    transition:opacity .1s ease;
+
+  ">
+
+    <img id="img-hover-preview-img" style="
+
+      display:block; max-width:360px; max-height:360px;
+
+      object-fit:contain; image-rendering:auto;
+
+    ">
+
+  </div>
+
+
+
+  <script>
+
+    function escHtml(s) {
+
+      return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;')
+
+                            .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+    }
+
+
+
+    function sceneBase(name) {
+
+      const clean = String(name || '').replace(/[（(][^）)]*[）)]/g, '').trim();
+
+      const parts = clean.split(/[\s　]+/).filter(Boolean);
+
+      if (!parts.length) return '';
+
+      if (parts.length > 1) return parts[0].trim();
+
+      const stopWords = new Set([
+
+        '内', '外', '内景', '外景',
+
+        '日', '夜', '晨', '昏', '白天', '夜晚', '黑夜',
+
+        '清晨', '凌晨', '早晨', '上午', '中午', '午后', '下午', '傍晚', '黄昏', '深夜',
+
+        '第二天', '次日', '当天', '同日'
+
+      ]);
+
+      const isStopPart = (part) => {
+
+        if (stopWords.has(part) || /^(第[一二三四五六七八九十\d]+天|次日|当天|同日)/.test(part)) return true;
+
+        const slashParts = part.split(/[\/／]+/).filter(Boolean);
+
+        return slashParts.length > 1 && slashParts.every(p => stopWords.has(p));
+
+      };
+
+      const kept = [];
+
+      for (const part of parts) {
+
+        if (isStopPart(part)) break;
+
+        kept.push(part);
+
+      }
+
+      return (kept.length ? kept : [parts[0]]).join(' ').trim();
+
+    }
+
+
+
+    function showToast(text, ms) {
+
+      const el = document.getElementById('toast');
+
+      el.textContent = text;
+
+      el.classList.add('show');
+
+      setTimeout(() => el.classList.remove('show'), ms || 1400);
+
+    }
+
+
+
+    // SSE 流式请求辅助：POST 接口返回 text/event-stream，
+
+    // 每帧格式：data: {"c":"chunk"} / {"status":"..."} / {"done":true,...} / {"error":"..."}
+
+    async function streamFetch(url, { body, onChunk, onStatus, onProgress, onDone, onError } = {}) {
+
+      let r;
+
+      try {
+
+        r = await fetch(url, { method: 'POST',
+
+          headers: { 'Content-Type': 'application/json' },
+
+          body: body !== undefined ? JSON.stringify(body) : undefined });
+
+      } catch (err) {
+
+        if (onError) onError(err.message);
+
+        return;
+
+      }
+
+      if (!r.ok) {
+
+        const d = await r.json().catch(() => ({}));
+
+        if (onError) onError(d.error || r.statusText);
+
+        return;
+
+      }
+
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+
+      if (!ct.includes('text/event-stream')) {
+
+        const text = await r.text().catch(() => '');
+
+        if (onError) onError(text ? `服务端返回了非流式响应：${text.slice(0, 300)}` : '服务端返回了非流式响应');
+
+        return;
+
+      }
+
+      if (!r.body || !r.body.getReader) {
+
+        if (onError) onError('当前环境不支持读取流式响应');
+
+        return;
+
+      }
+
+      const reader = r.body.getReader();
+
+      const dec    = new TextDecoder();
+
+      let buf = '';
+
+      let sawEvent = false;
+
+      const handleLine = line => {
+
+        if (!line.startsWith('data: ')) return;
+
+        sawEvent = true;
+
+        try {
+
+          const d = JSON.parse(line.slice(6));
+
+          if (d.c      !== undefined && onChunk)  onChunk(d.c);
+
+          if (d.status !== undefined && onStatus) onStatus(d.status);
+
+          if (d.progress !== undefined && onProgress) onProgress(d);
+
+          if (d.done   !== undefined && onDone)   onDone(d);
+
+          if (d.error  !== undefined && onError)  onError(d.error);
+
+        } catch {}
+
+      };
+
+      try {
+
+        while (true) {
+
+          const { done, value } = await reader.read();
+
+          if (done) break;
+
+          buf += dec.decode(value, { stream: true });
+
+          const lines = buf.split('\n');
+
+          buf = lines.pop() ?? '';
+
+          for (const line of lines) handleLine(line);
+
+        }
+
+        if (buf.trim()) handleLine(buf.trim());
+
+        if (!sawEvent && onError) onError('流式响应已结束，但没有收到有效数据');
+
+      } catch (err) {
+
+        if (onError) onError('流式连接中断：' + err.message);
+
+      }
+
+    }
+
+  // ── 参考图悬停放大预览 ─────────────────────────────────────────
+
+  (function () {
+
+    const popup    = document.getElementById('img-hover-preview');
+
+    const popupImg = document.getElementById('img-hover-preview-img');
+
+    const MARGIN   = 18;
+
+    const MAX_SIZE = 360;
+
+    let   current  = null;
+
+    let   hideTimer = null;
+
+
+
+    function isPreviewTarget(el) {
+
+      if (!el || el.tagName !== 'IMG') return false;
+
+      return el.matches(
+
+        'img.asset-req-thumb, img.scene-ref-thumb, img.ref-img'
+
+      ) || !!el.closest('.img-card');
+
+    }
+
+
+
+    function positionPopup(e) {
+
+      const vw = window.innerWidth, vh = window.innerHeight;
+
+      let x = e.clientX + MARGIN, y = e.clientY + MARGIN;
+
+      if (x + MAX_SIZE > vw - 8) x = e.clientX - MAX_SIZE - MARGIN;
+
+      if (y + MAX_SIZE > vh - 8) y = e.clientY - MAX_SIZE - MARGIN;
+
+      if (x < 8) x = 8;
+
+      if (y < 8) y = 8;
+
+      popup.style.left = x + 'px';
+
+      popup.style.top  = y + 'px';
+
+    }
+
+
+
+    document.addEventListener('mouseover', e => {
+
+      const el = e.target;
+
+      if (!isPreviewTarget(el)) return;
+
+      clearTimeout(hideTimer);
+
+      current = el;
+
+      const src = el.src;
+
+      // 用原始 URL（去掉缩略图参数）
+
+      const fullSrc = src.replace(/\/thumb(\/pictures\/|\/uploads\/)/, '$1').replace(/\?s=\d+/, '');
+
+      if (popupImg.dataset.src !== fullSrc) {
+
+        popupImg.dataset.src = fullSrc;
+
+        popupImg.src = fullSrc;
+
+      }
+
+      popup.style.opacity = '1';
+
+      popup.style.display = 'block';
+
+      positionPopup(e);
+
+    });
+
+
+
+    document.addEventListener('mouseout', e => {
+
+      if (e.target !== current) return;
+
+      hideTimer = setTimeout(() => {
+
+        popup.style.display = 'none';
+
+        current = null;
+
+      }, 80);
+
+    });
+
+
+
+    document.addEventListener('mousemove', e => {
+
+      if (!current) return;
+
+      positionPopup(e);
+
+    });
+
+  })();
+
+
+
+  // ── 客户资料补填提醒 ──────────────────────────────────────────────
+
+  const PROFILE_FIELD_LABELS = { contact_name: '您的称呼', wechat: '微信号', douyin: '抖音号' };
+
+  const PROFILE_DISMISS_KEY  = 'profile_reminder_dismissed';
+
+
+
+  async function checkProfileReminder() {
+
+    if (sessionStorage.getItem(PROFILE_DISMISS_KEY)) return;
+
+    try {
+
+      const r = await fetch('/api/license/status');
+
+      const d = await r.json();
+
+      const missing = d.missing_profile_fields || [];
+
+      if (!missing.length) return;
+
+      document.getElementById('profileReminderFields').innerHTML = missing.map(f =>
+
+        `<div>
+
+          <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px">${PROFILE_FIELD_LABELS[f] || f}</label>
+
+          <input type="text" data-field="${f}" placeholder="请输入${PROFILE_FIELD_LABELS[f] || f}" style="width:100%">
+
+        </div>`
+
+      ).join('');
+
+      document.getElementById('profileReminderOverlay').style.display = 'grid';
+
+    } catch (e) { /* 静默失败，不打扰客户 */ }
+
+  }
+
+
+
+  function dismissProfileReminder() {
+
+    sessionStorage.setItem(PROFILE_DISMISS_KEY, '1');
+
+    document.getElementById('profileReminderOverlay').style.display = 'none';
+
+  }
+
+
+
+  async function submitProfileReminder() {
+
+    const errEl = document.getElementById('profileReminderError');
+
+    errEl.style.display = 'none';
+
+    const inputs = document.querySelectorAll('#profileReminderFields input[data-field]');
+
+    const body = {};
+
+    for (const inp of inputs) {
+
+      const v = inp.value.trim();
+
+      if (!v) {
+
+        errEl.textContent = `${PROFILE_FIELD_LABELS[inp.dataset.field] || inp.dataset.field}不能为空`;
+
+        errEl.style.display = 'block';
+
+        inp.focus();
+
+        return;
+
+      }
+
+      body[inp.dataset.field] = v;
+
+    }
+
+    try {
+
+      const r = await fetch('/api/license/profile', {
+
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+
+      });
+
+      const d = await r.json();
+
+      if (!d.ok) { errEl.textContent = d.error || '提交失败'; errEl.style.display = 'block'; return; }
+
+      sessionStorage.removeItem(PROFILE_DISMISS_KEY);
+
+      document.getElementById('profileReminderOverlay').style.display = 'none';
+
+      showToast('感谢您的填写');
+
+    } catch (e) {
+
+      errEl.textContent = '网络错误，请稍后重试';
+
+      errEl.style.display = 'block';
+
+    }
+
+  }
+
+
+
+  checkProfileReminder();
+
+  </script>
+
+  <script src="/workflow/new-project.js?v=20260831-workflow-route1"></script>
+
+  
+<script>
+  const titleEl       = document.getElementById('novelTitle');
+  const textEl        = document.getElementById('novelText');
+  const charCount      = document.getElementById('charCount');
+  const statusEl      = document.getElementById('processStatus');
+  const processBtn    = document.getElementById('processBtn');
+  const chapterTabBar = document.getElementById('chapterTabBar');
+  const progressWrap  = document.getElementById('progressWrap');
+  const progressBar   = document.getElementById('progressBar');
+  const progressMeta  = document.getElementById('progressMeta');
+  const batchProgressList = document.getElementById('batchProgressList');
+  let _saveTimer = null;
+  const projectIdForApi = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+  // 后台转剧本任务在服务端 na_jobs 里跑，切页不会中断；跳转只在本页仍可见时执行，
+  // 避免用户已经手动切到别的页面后被强行拉走。
+  let leftNovelPage = false;
+  window.addEventListener('pagehide', () => { leftNovelPage = true; });
+  window.addEventListener('pageshow', () => { leftNovelPage = false; });
+
+  let fullContent = "";
+
+  // ── 按段解析：跟后端 _split_novel_sections（main.py）保持同一套识别范围
+  // 分段标记：第X章 / 第X段 / 第X节 / 第X集 / 第X卷 / 第X篇 / 第X话 / 第X回，
+  // 也兼容 Chapter/Section/Part N、EP N 及 Markdown 标题/加粗写法。
+  // 按出现顺序编号（1,2,3...），不看标题里的原始数字——标记格式五花八门，
+  // 原始数字只用来定边界，不代表最终的段落序号。 ──
+  const NOVEL_SECTION_HEAD_RE = /^(?:#{1,6}\s*)?(?:\*+)?\s*(?:第\s*[零〇一二两三四五六七八九十百千万\d]+\s*(?:集|章|段|节|卷|篇|话|回|部|折|幕)(?:[：:·.\s]*[^。！？\n]{0,40})?|(?:EP|Episode|Chapter|Section|Part|Vol(?:ume)?)\s*\.?\s*\d+)/i;
+
+  function splitNovelChapters(text) {
+    const lines = (text || '').split('\n');
+    const starts = [];
+    lines.forEach((line, i) => {
+      const clean = line.trim().replace(/^\*+/, '').replace(/\*+$/, '').trim();
+      if (NOVEL_SECTION_HEAD_RE.test(clean)) starts.push(i);
+    });
+    if (!starts.length) return { 1: text || '' };
+    const result = {};
+    starts.forEach((start, idx) => {
+      const end = idx + 1 < starts.length ? starts[idx + 1] : lines.length;
+      let chunkLines = lines.slice(start, end);
+      if (idx === 0 && start > 0) {
+        const prefix = lines.slice(0, start).join('\n').trim();
+        if (prefix) chunkLines = [prefix, '', ...chunkLines];
+      }
+      result[idx + 1] = chunkLines.join('\n').trim();
+    });
+    return result;
+  }
+
+  // chapterContents: { chapter_index(1-based): text }
+  const chapterContents = {};
+  let currentChapter = 1;
+
+  (async function init() {
+    try {
+      const r = await fetch('/api/novel?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
+      const d = await r.json();
+      if (r.ok && d.text) {
+        fullContent = d.text;
+        if (d.title) titleEl.value = d.title;
+      }
+    } catch {}
+    // 标题框未存过小说标题时，回退显示当前打开项目的真实名称，而不是硬编码「未命名视频项目」。
+    if (!titleEl.value.trim() && projectIdForApi) {
+      try {
+        const pr = await fetch('/api/projects/' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
+        if (pr.ok) {
+          const project = await pr.json();
+          const name = String(project?.name || '').trim();
+          if (name && name !== '未命名视频项目') titleEl.value = name;
+        }
+      } catch {}
+    }
+    const parsed = splitNovelChapters(fullContent);
+    const nums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+    nums.forEach(n => { chapterContents[n] = parsed[n]; });
+    currentChapter = nums.length ? nums[0] : 1;
+    buildTabs(nums);
+    showChapter(currentChapter);
+  })();
+
+  function countChars(text) {
+    return (text || '').replace(/\s/g, '').length;
+  }
+
+  function updateCharCount() {
+    const n = countChars(textEl.value);
+    charCount.textContent = n ? n.toLocaleString() + ' 字' : '0 字';
+    const activeTab = document.querySelector(`.chapter-tab[data-ch="${currentChapter}"]`);
+    if (activeTab) activeTab.textContent = tabLabel(currentChapter);
+  }
+
+  function tabLabel(n) {
+    const c = countChars(chapterContents[n]);
+    return c ? `第${n}段 · ${c.toLocaleString()}字` : `第${n}段`;
+  }
+
+  function buildTabs(nums) {
+    chapterTabBar.innerHTML = '';
+    if (nums.length <= 1) { chapterTabBar.style.display = 'none'; return; }
+    chapterTabBar.style.display = 'flex';
+    nums.forEach(n => {
+      const btn = document.createElement('button');
+      btn.className = 'small-btn chapter-tab' + (n === currentChapter ? ' active' : '');
+      btn.textContent = tabLabel(n);
+      btn.dataset.ch = n;
+      btn.onclick = () => switchChapter(n);
+      chapterTabBar.appendChild(btn);
+    });
+  }
+
+  function switchChapter(n) {
+    chapterContents[currentChapter] = textEl.value;
+    currentChapter = n;
+    showChapter(n);
+    document.querySelectorAll('.chapter-tab').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.ch) === n);
+    });
+  }
+
+  function showChapter(n) {
+    textEl.value = chapterContents[n] ?? '';
+    updateCharCount();
+  }
+
+  // 段落内容被清空时移除该段，并把后面的段号前移，保持编号连续。
+  // 否则左侧 tab 会一直留着一个空段落，保存时还会写入一堆空行。
+  function removeEmptyCurrentChapter() {
+    const nums = Object.keys(chapterContents).map(Number).sort((a, b) => a - b);
+    if (nums.length <= 1) return false;
+    const removed = currentChapter;
+    if (!Object.prototype.hasOwnProperty.call(chapterContents, removed)) return false;
+    const rebuilt = {};
+    nums.forEach(n => {
+      if (n === removed) return;
+      rebuilt[n > removed ? n - 1 : n] = chapterContents[n];
+    });
+    for (const k of Object.keys(chapterContents)) delete chapterContents[k];
+    Object.assign(chapterContents, rebuilt);
+    const nextNums = Object.keys(chapterContents).map(Number).sort((a, b) => a - b);
+    currentChapter = removed > 1 ? removed - 1 : nextNums[0];
+    buildTabs(nextNums);
+    showChapter(currentChapter);
+    return true;
+  }
+
+  function rebuildFullNovel() {
+    const nums = Object.keys(chapterContents).map(Number).sort((a, b) => a - b);
+    return nums.map(n => chapterContents[n]).filter(t => (t || '').trim()).join('\n\n');
+  }
+
+  async function saveNovel() {
+    const response = await fetch('/api/novel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: projectIdForApi, title: titleEl.value, text: rebuildFullNovel() }),
+    });
+    const data = await response.json();
+    if (!response.ok || data.ok === false) throw new Error(data.error || '小说保存失败，请重试后再生成');
+  }
+
+  function scheduleSave() {
+    clearTimeout(_saveTimer);
+    _saveTimer = setTimeout(() => { void saveNovel().catch(error => showToast(error.message, 4000)); }, 900);
+  }
+
+  // "自动识别多段并拆分"只在还没拆过段（只有1个tab）时生效——避免把已经拆好的
+  // 段落，因为正文里出现看起来像标题的一行就被误判重新拆分、串位。
+  textEl.addEventListener('input', () => {
+    updateCharCount();
+    const alreadySplit = Object.keys(chapterContents).length > 1;
+    if (!alreadySplit) {
+      const parsed = splitNovelChapters(textEl.value);
+      const nums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+      if (nums.length > 1) {
+        nums.forEach(n => { chapterContents[n] = parsed[n]; });
+        currentChapter = nums[0];
+        buildTabs(nums);
+        showChapter(currentChapter);
+      }
+    }
+    chapterContents[currentChapter] = textEl.value;
+    // 当前段被清空：从左侧段落列表移除，避免留下一个空 tab 和空行。
+    if (!textEl.value.trim() && Object.keys(chapterContents).length > 1) {
+      if (removeEmptyCurrentChapter()) showToast('空段落已移除');
+    }
+    updateCharCount();
+    scheduleSave();
+  });
+  titleEl.addEventListener('input', scheduleSave);
+
+  // ── 整理分段 ──────────────────────────────────────────────────────
+  document.getElementById('organizeBtn').onclick = async () => {
+    chapterContents[currentChapter] = textEl.value;
+    const allNums = Object.keys(chapterContents).map(Number).sort((a, b) => a - b);
+    const joined  = allNums.map(n => chapterContents[n]).filter(Boolean).join('\n\n');
+    const parsed  = splitNovelChapters(joined);
+    const parsedNums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+
+    if (parsedNums.length <= 1) {
+      showToast('未检测到多段标记（如"第2章"），无需整理');
+      return;
+    }
+    for (const k of Object.keys(chapterContents)) delete chapterContents[k];
+    parsedNums.forEach(n => { chapterContents[n] = parsed[n]; });
+    currentChapter = parsedNums[0];
+    buildTabs(parsedNums);
+    showChapter(currentChapter);
+    await saveNovel();
+    showToast(`已整理为 ${parsedNums.length} 段并保存`);
+  };
+
+  // ── 编辑锁：默认只读，点「编辑」才能改，避免误触直接改动已导入的原文 ──
+  let editUnlocked = false;
+  const editLockBtn = document.getElementById('editLockBtn');
+  function updateEditLockUI() {
+    textEl.readOnly = !editUnlocked;
+    titleEl.readOnly = !editUnlocked;
+    editLockBtn.textContent = editUnlocked ? '完成编辑' : '编辑';
+  }
+  editLockBtn.onclick = () => { editUnlocked = !editUnlocked; updateEditLockUI(); };
+  updateEditLockUI();
+
+  // ── 导入完整小说 ──────────────────────────────────────────────────
+  const novelImportModal   = document.getElementById('novelImportModal');
+  const novelImportText    = document.getElementById('novelImportText');
+  const novelImportPreview = document.getElementById('novelImportPreview');
+  const novelImportError   = document.getElementById('novelImportError');
+  const novelImportCheckBtn   = document.getElementById('novelImportCheckBtn');
+  const novelImportConfirmBtn = document.getElementById('novelImportConfirmBtn');
+
+  function resetNovelImportModal() {
+    novelImportPreview.style.display = 'none';
+    novelImportPreview.textContent = '';
+    novelImportError.textContent = '';
+    novelImportConfirmBtn.style.display = 'none';
+    novelImportCheckBtn.style.display = '';
+  }
+
+  document.getElementById('importNovelBtn').onclick = () => {
+    novelImportText.value = '';
+    resetNovelImportModal();
+    novelImportModal.style.display = 'flex';
+  };
+  document.getElementById('novelImportClose').onclick =
+  document.getElementById('novelImportCancel').onclick = () => { novelImportModal.style.display = 'none'; };
+
+  // 首页创意一键带入：直接打开导入弹窗并预填，确认后才正式写入小说。
+  (function restoreHomeIdea() {
+    var idea = null;
+    try { idea = sessionStorage.getItem('dreamman_idea'); sessionStorage.removeItem('dreamman_idea'); } catch (e) {}
+    if (!idea || !String(idea).trim()) return;
+    novelImportText.value = idea;
+    resetNovelImportModal();
+    novelImportModal.style.display = 'flex';
+  })();
+
+  novelImportCheckBtn.onclick = async () => {
+    const text = novelImportText.value;
+    if (!text.trim()) { novelImportError.textContent = '请先粘贴小说内容'; return; }
+    novelImportError.textContent = '';
+    try {
+      const r = await fetch('/api/text/preview-split', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      const d = await r.json();
+      if (!r.ok || d.error) { novelImportError.textContent = d.error || '检测失败'; return; }
+      const localParsed = splitNovelChapters(text);
+      const segmentCount = Number.isFinite(Number(d.count)) ? Number(d.count) : Object.keys(localParsed).length;
+      const totalChars = Number.isFinite(Number(d.total_chars)) ? Number(d.total_chars) : countChars(text);
+      novelImportPreview.style.display = 'block';
+      novelImportPreview.textContent = `检测到 ${segmentCount} 段（集/章/话/回/EP），共 ${totalChars.toLocaleString()} 字。确认导入将覆盖当前已保存的原文。`;
+      novelImportConfirmBtn.style.display = '';
+      novelImportCheckBtn.style.display = 'none';
+    } catch (e) { novelImportError.textContent = '检测失败：' + e.message; }
+  };
+
+  novelImportConfirmBtn.onclick = async () => {
+    const parsed = splitNovelChapters(novelImportText.value);
+    const parsedNums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+    for (const k of Object.keys(chapterContents)) delete chapterContents[k];
+    parsedNums.forEach(n => { chapterContents[n] = parsed[n]; });
+    currentChapter = parsedNums[0];
+    buildTabs(parsedNums);
+    showChapter(currentChapter);
+    editUnlocked = false;
+    updateEditLockUI();
+    await saveNovel();
+    novelImportModal.style.display = 'none';
+    showToast(`已导入 ${parsedNums.length} 段并保存`);
+  };
+
+  // ── 转剧本：单段 + 批量并发（跟剧本页"转分镜"完全一致的思路）──────────────
+  function setNovelProgress(percent, sourceChars, scriptChars) {
+    const p = Math.max(0, Math.min(100, Math.round(percent || 0)));
+    progressWrap.style.display = 'flex';
+    progressBar.style.width = p + '%';
+    progressMeta.innerHTML = `<span>原文 ${(sourceChars || 0).toLocaleString()} 字</span><span>剧本 ${(scriptChars || 0).toLocaleString()} 字 · ${p}%</span>`;
+  }
+
+  const singleUi = {
+    setStatus(text)      { statusEl.textContent = text; },
+    setProgress(p, s, o) { setNovelProgress(p, s, o); },
+  };
+
+  const NOVEL_PROCESS_KEY = window.workflowStorageKey('mj_novel_processing');
+  let pendingNovelSubmission = null;
+  try {
+    const saved = JSON.parse(localStorage.getItem(NOVEL_PROCESS_KEY) || 'null');
+    if (saved?.mode === 'batch' && /^[A-Za-z0-9:._-]{1,120}$/.test(saved.batch_id || '')
+        && Array.isArray(saved.jobs) && saved.jobs.length
+        && saved.jobs.every(job => Number.isInteger(Number(job.chapter)) && Number(job.chapter) > 0)
+        && (saved.submission_pending || saved.jobs.every(job => !job.gen_id && job.status === 'pending'))) {
+      pendingNovelSubmission = saved;
+    }
+  } catch {} // Browser storage is a recovery hint, never a prerequisite to submit.
+
+  function clearCoveredNovelSubmission(taskMap) {
+    if (!pendingNovelSubmission || !pendingNovelSubmission.jobs.every(job => {
+      const task = taskMap.get(Number(job.chapter));
+      return task?.gen_id || task?.task_id;
+    })) return;
+    // Project history is authoritative when another session has restored these chapters.
+    pendingNovelSubmission = null;
+    try { localStorage.removeItem(NOVEL_PROCESS_KEY); } catch {}
+  }
+
+  async function novelBatchRequest(url, options = {}, timeoutMs = 25000) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      const data = await response.json();
+      if (!response.ok || !Array.isArray(data.tasks)) {
+        const error = new Error(data.error || '批量任务提交失败');
+        error.rejected = response.status >= 400 && response.status < 500;
+        throw error;
+      }
+      return data;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  function makeNovelBatchId() {
+    if (window.crypto?.randomUUID) return `novel-${window.crypto.randomUUID()}`;
+    return `novel-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+
+  // 单段/批量共用的流式连接器，ui 只需要 setStatus/setProgress 两个方法。
+  function connectNovelChapterStream(gen_id, chapter, ui, onDone) {
+    let chars = 0;
+    let sourceChars = countChars(chapterContents[chapter] || (chapter === currentChapter ? textEl.value : ''));
+    ui.setStatus(`第${chapter}段生成中…`);
+    ui.setProgress(3, sourceChars, 0);
+    // Local HTTP/1.x must not reserve one persistent connection per chapter.
+    const es = { close() {} };
+    let finished = false;
+    let polling = false;
+    const finish = result => {
+      if (finished) return;
+      finished = true;
+      es.close();
+      onDone(result);
+    };
+    const handlePayload = d => {
+      if (d.status) ui.setStatus(d.status);
+      if (d.input_chars != null) sourceChars = Number(d.input_chars) || sourceChars;
+      if (d.output_chars != null) chars = Number(d.output_chars) || chars;
+      else if (d.c) chars += d.c.length;
+      if (d.progress != null) ui.setProgress(d.progress, sourceChars, chars);
+      if (d.c) ui.setStatus(`第${chapter}段生成中… ${chars.toLocaleString()} 字`);
+      if (d.done || d.state === 'done') {
+        ui.setProgress(100, sourceChars, d.final_chars || d.output_chars || chars);
+        ui.setStatus(`第${chapter}段已完成`);
+        ui.setContent?.(d.c);
+        showToast(`第${chapter}段剧本生成成功`);
+        finish({ ok: true, chapter });
+        return true;
+      }
+      if (d.error || d.state === 'error') {
+        ui.setStatus(`第${chapter}段错误：` + (d.error || '处理失败'));
+        showToast('处理失败', 2500);
+        finish({ ok: false, chapter });
+        return true;
+      }
+      return false;
+    };
+    const pollUntilSettled = async () => {
+      if (polling || finished) return;
+      polling = true;
+      es.close();
+      ui.setStatus(`第${chapter}段后台生成中…`);
+      while (!finished) {
+        try {
+          const response = await fetch('/api/process-novel-chapter/status?gen_id=' + encodeURIComponent(gen_id), { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+          const data = await response.json();
+          if (response.ok && handlePayload(data)) return;
+          if (!response.ok && response.status === 404) {
+            handlePayload({ state: 'error', error: data.error || '任务不存在' });
+            return;
+          }
+        } catch {}
+        await new Promise(resolve => setTimeout(resolve, 5000));
+      }
+    };
+    void pollUntilSettled();
+  }
+
+  processBtn.onclick = async () => {
+    if (processBtn.disabled) return;
+    chapterContents[currentChapter] = textEl.value;
+    if (!rebuildFullNovel().trim()) { showToast('请先导入或粘贴小说内容'); return; }
+    await saveNovel();
+    void runBatchNovelParallel([currentChapter]);
+  };
+
+  // ── 批量转剧本：一次请求把整批任务写入服务器队列。离开页面后，未轮到的
+  // 段落也已经是持久化任务，不再依赖浏览器逐条提交。 ────────────────────
+
+  function renderBatchProgressRow(ch) {
+    const existing = batchProgressList.querySelector(`[data-chapter="${Number(ch)}"]`);
+    if (existing) return existing;
+    const row = document.createElement('div');
+    row.dataset.chapter = Number(ch);
+    row.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;font-size:12px">
+        <span>第${ch}段</span><span class="row-status hint">排队中…</span>
+      </div>
+      <div style="height:6px;background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:999px;overflow:hidden">
+        <div class="row-bar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--purple),var(--purple2));transition:width .25s ease"></div>
+      </div>`;
+    const retry = document.createElement('button');
+    retry.className = 'ghost-btn'; retry.textContent = '重新转剧本';
+    retry.style.cssText = 'align-self:flex-end;padding:4px 10px;font-size:12px';
+    retry.hidden = true;
+    retry.type = 'button';
+    retry.onclick = async event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (retry.disabled) return;
+      if (row.dataset.active === '1') {
+        showToast(`第${ch}段任务正在生成中，无需重复提交`, 3000);
+        return;
+      }
+      retry.disabled = true;
+      retry.textContent = '正在重新提交…';
+      row.querySelector('.row-status').textContent = `第${ch}段正在重新提交…`;
+      try {
+        await saveNovel();
+        await runBatchNovelParallel([Number(ch)]);
+      } catch (e) {
+        makeBatchRowUi(row).setStatus('提交失败：' + (e.message || e));
+      } finally {
+        retry.disabled = false;
+        retry.textContent = pendingNovelSubmission ? '核对提交结果' : '重新转剧本';
+      }
+    };
+    const details = document.createElement('details'); details.hidden = true;
+    const summary = document.createElement('summary'); summary.textContent = '查看已保存剧本';
+    const content = document.createElement('pre'); content.className = 'saved-script';
+    content.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;font:inherit;font-size:12px';
+    details.append(summary, content); row.append(retry, details);
+    return row;
+  }
+
+  function setSavedChapter(row, text) {
+    if (!text) return;
+    row.querySelector('.saved-script').textContent = text;
+    row.querySelector('details').hidden = false;
+  }
+
+  function makeBatchRowUi(row) {
+    const statusSpan = row.querySelector('.row-status');
+    const barEl      = row.querySelector('.row-bar');
+    return {
+      setStatus(text) {
+        statusSpan.textContent = text;
+        const terminal = /已完成|错误|失败/.test(text);
+        row.dataset.active = terminal ? '0' : '1';
+        row.querySelector('button').hidden = !terminal;
+      },
+      setContent(text) { setSavedChapter(row, text); },
+      setProgress(p)  { barEl.style.width = Math.max(0, Math.min(100, Math.round(p || 0))) + '%'; },
+    };
+  }
+
+  let novelBatchRunning = false;
+  async function runBatchNovelParallel(chapters, submittedTasks = [], concurrency = 5, savedBatchId = '') {
+    const recovering = !submittedTasks.length && pendingNovelSubmission;
+    if (recovering) {
+      chapters = recovering.jobs.map(job => Number(job.chapter));
+      savedBatchId = recovering.batch_id;
+      concurrency = recovering.concurrency || concurrency;
+    }
+    chapters = chapters.filter(ch => recovering || !batchProgressList.querySelector(`[data-chapter="${Number(ch)}"][data-active="1"]`));
+    if (!chapters.length) { showToast('所选段落已经在处理中'); return []; }
+    novelBatchRunning = true;
+    const batchBtn = document.getElementById('batchProcessBtn');
+    batchBtn.disabled  = true;
+    processBtn.disabled = true;
+    try {
+    progressWrap.style.display = 'none';
+    batchProgressList.style.display = 'flex';
+
+    statusEl.textContent = `正在把 ${chapters.length} 段加入后台队列…`;
+
+    const rows = {};
+    chapters.forEach(ch => {
+      const row = renderBatchProgressRow(ch);
+      batchProgressList.appendChild(row);
+      rows[ch] = row;
+      makeBatchRowUi(row).setStatus('正在提交…');
+      makeBatchRowUi(row).setProgress(0);
+    });
+
+    const batchId = savedBatchId || makeNovelBatchId();
+    const jobsState = {};
+    let submissionPending = true;
+    const saveJobs = () => {
+      const saved = {
+        mode: 'batch', batch_id: batchId,
+        concurrency, submission_pending: submissionPending,
+        jobs: chapters.map(ch => ({
+          chapter: ch,
+          gen_id:  jobsState[ch]?.gen_id || null,
+          status:  jobsState[ch]?.status || 'pending',
+        })),
+      };
+      if (submissionPending) pendingNovelSubmission = saved;
+      else if (pendingNovelSubmission?.batch_id === batchId) pendingNovelSubmission = null;
+      if (!pendingNovelSubmission || pendingNovelSubmission.batch_id === batchId) {
+        try { localStorage.setItem(NOVEL_PROCESS_KEY, JSON.stringify(saved)); } catch {}
+      }
+    };
+    // The batch id is persisted before the request. If the response gets lost
+    // after the server accepted it, a reload can still recover every task.
+    saveJobs();
+
+    let tasks = Array.isArray(submittedTasks) ? submittedTasks : [];
+    const submissionErrors = [];
+    if (!tasks.length) {
+      const statusUrl = '/api/process-novel-chapter/batch/status?batch_id=' + encodeURIComponent(batchId)
+        + '&projectId=' + encodeURIComponent(projectIdForApi);
+      const recoverSubmission = async () => {
+        const data = await novelBatchRequest(statusUrl, { cache: 'no-store' }, 8000);
+        const accepted = new Set(data.tasks.filter(task => task.gen_id || task.task_id).map(task => Number(task.chapter)));
+        if (!chapters.every(ch => accepted.has(Number(ch)))) throw new Error('提交结果尚未确认');
+        return data;
+      };
+      try {
+        const data = recovering ? await recoverSubmission() : await novelBatchRequest('/api/process-novel-chapter/batch', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId: projectIdForApi, batch_id: batchId, chapters, concurrency }),
+        });
+        tasks = data.tasks;
+        if (Array.isArray(data.errors)) submissionErrors.push(...data.errors);
+      } catch (error) {
+        if (!error.rejected && !recovering) {
+          try { tasks = (await recoverSubmission()).tasks; } catch {}
+        }
+        if (!tasks.length) {
+          if (error.rejected) {
+            submissionPending = false;
+            statusEl.textContent = '批量提交失败：' + (error.message || error);
+            chapters.forEach(ch => makeBatchRowUi(rows[ch]).setStatus('提交失败：' + (error.message || error)));
+          } else {
+            statusEl.textContent = '暂未确认是否入队；“核对提交结果”只查询原批次，不会重复提交。';
+            chapters.forEach(ch => {
+              makeBatchRowUi(rows[ch]).setStatus('提交结果待核对');
+              rows[ch].dataset.active = '0';
+              const retry = rows[ch].querySelector('button');
+              retry.hidden = false;
+              retry.textContent = '核对提交结果';
+            });
+          }
+          saveJobs();
+          return [];
+        }
+      }
+    }
+    submissionPending = false;
+
+    const taskByChapter = new Map(tasks.map(task => [Number(task.chapter), task]));
+    submissionErrors.forEach(error => {
+      const chapter = Number(error.chapter);
+      if (!chapter || !rows[chapter]) return;
+      jobsState[chapter] = { status: 'failed' };
+      makeBatchRowUi(rows[chapter]).setStatus('提交失败：' + (error.error || '未知错误'));
+    });
+    chapters.forEach(chapter => {
+      const task = taskByChapter.get(chapter);
+      if (!task) {
+        if (!jobsState[chapter]) jobsState[chapter] = { status: 'failed' };
+        return;
+      }
+      jobsState[chapter] = {
+        gen_id: task.gen_id || task.task_id,
+        status: task.state === 'done' ? 'done' : task.state === 'error' ? 'failed' : 'running',
+      };
+    });
+    saveJobs();
+    statusEl.textContent = `${tasks.length} 个后台任务已入队；现在可继续选择其他失败段落重试`;
+    // Submission is durable at this point. Keep the controls usable while
+    // background jobs run; active rows still block duplicate submissions.
+    batchBtn.disabled = false;
+    processBtn.disabled = false;
+
+    const results = await Promise.all(chapters.map(chapter => {
+      const task = taskByChapter.get(chapter);
+      const genId = task?.gen_id || task?.task_id;
+      if (!genId) return Promise.resolve({ ok: false, chapter });
+      const ui = makeBatchRowUi(rows[chapter]);
+      if (task.state === 'done' || task.done) {
+        ui.setProgress(100);
+        ui.setStatus(`第${chapter}段已完成`);
+        ui.setContent?.(task.c);
+        return Promise.resolve({ ok: true, chapter });
+      }
+      if (task.state === 'error' || task.error) {
+        ui.setStatus(`第${chapter}段错误：${task.error || '处理失败'}`);
+        return Promise.resolve({ ok: false, chapter });
+      }
+      return new Promise(resolve => {
+        connectNovelChapterStream(genId, chapter, ui, result => {
+          jobsState[chapter] = { gen_id: genId, status: result.ok ? 'done' : 'failed' };
+          saveJobs();
+          resolve(result);
+        });
+      });
+    }));
+
+    if (!pendingNovelSubmission || pendingNovelSubmission.batch_id === batchId) {
+      try { localStorage.removeItem(NOVEL_PROCESS_KEY); } catch {}
+    }
+    batchBtn.disabled   = false;
+    processBtn.disabled = false;
+    if (!pendingNovelSubmission || pendingNovelSubmission.batch_id === batchId) {
+      const failed = results.filter(result => !result.ok);
+      if (failed.length) {
+        statusEl.textContent = `完成，${failed.length} 段失败：${failed.map(result => '第' + result.chapter + '段').join('、')}`;
+        showToast('部分段落处理失败', 2500);
+      } else {
+        // 还有没生成过的段落时留在本页，方便直接继续选下一批；全部完成才跳剧本页。
+        let pendingCount = 0;
+        try {
+          const s = await fetch('/api/script?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' }).then(r => r.json());
+          const doneEps = new Set(Object.keys(s.script_episodes || {}).map(n => Number(n)).filter(n => Number.isFinite(n)));
+          const allNums = Object.keys(chapterContents).map(Number).filter(n => (chapterContents[n] || '').trim());
+          pendingCount = allNums.filter(n => !doneEps.has(n)).length;
+        } catch (_) {}
+        if (pendingCount > 0) {
+          statusEl.textContent = `本批 ${chapters.length} 段完成；还有 ${pendingCount} 段未生成，可继续选择下一批`;
+          showToast('本批完成，可继续选择下一批', 3000);
+          return results;
+        }
+        statusEl.textContent = `${chapters.length} 段处理完成，即将跳转剧本页`;
+        showToast('批量转剧本完成！');
+        // 900ms 让用户看到完成提示；后台任务已落 na_jobs，切页不会打断生成。
+        // 转完即跳到剧本页：只在用户主动导航离开本页（pagehide）时才不跳。
+        // 不再用 visibilityState/pathname 判断——部署预览面板里 visibilityState
+        // 常为 hidden，会把跳转误拦掉。
+        setTimeout(() => {
+          if (leftNovelPage) return;
+          location.href = typeof window.workflowWithProject === 'function'
+            ? window.workflowWithProject('/script')
+            : '/script?projectId=' + encodeURIComponent(projectIdForApi);
+        }, 900);
+      }
+    }
+    return results;
+    } finally {
+      novelBatchRunning = false;
+      batchBtn.disabled = false;
+      processBtn.disabled = false;
+    }
+  }
+
+  // ── 批量转剧本选段弹窗（无上限，超出并发数自动排队）───────────────
+  const batchChapterModal = document.getElementById('batchChapterModal');
+  const batchChapterList  = document.getElementById('batchChapterList');
+  const BATCH_CONCURRENCY_MAX = 5;
+  const CREDITS_PER_CHAPTER = 2;
+  let chapterStateMap = {};  // 段落号 -> 状态（由队列状态刷新填充）
+
+  function selectedBatchChapters() {
+    return [...batchChapterList.querySelectorAll('input[type=checkbox]:checked')].map(cb => Number(cb.value));
+  }
+  function updateBatchSelectionStatus() {
+    const sel = selectedBatchChapters();
+    const statusEl = document.getElementById('batchChapterSelectionStatus');
+    const costEl = document.getElementById('batchChapterCost');
+    const btn = document.getElementById('batchChapterConfirmBtn');
+    if (statusEl) statusEl.textContent = `已选 ${sel.length} 段`;
+    if (costEl) costEl.textContent = sel.length ? `预计消耗 ${sel.length * CREDITS_PER_CHAPTER} 积分（实际以执行为准）` : '';
+    if (btn) { btn.disabled = sel.length === 0; btn.textContent = sel.length ? `开始处理（共 ${sel.length} 段）` : '开始处理'; }
+  }
+
+  function openBatchChapterModal() {
+    chapterContents[currentChapter] = textEl.value;
+    const nums = Object.keys(chapterContents).map(Number)
+      .filter(n => (chapterContents[n] || '').trim())
+      .sort((a, b) => a - b);
+    if (!nums.length) { showToast('暂无段落可处理'); return; }
+    batchChapterList.innerHTML = '';
+    nums.forEach((ch) => {
+      const st = chapterStateMap[ch] || '';
+      const done = st === 'done';
+      const label = document.createElement('label');
+      label.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 12px;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;cursor:pointer;font-size:14px';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.value = ch; cb.checked = !done && !['running', 'queued', 'paused'].includes(st);
+      cb.style.cssText = 'width:15px;height:15px;cursor:pointer;accent-color:#7c3aed';
+      cb.onchange = updateBatchSelectionStatus;
+      label.append(cb, `第 ${ch} 段`);
+      if (done) {
+        const tip = document.createElement('span');
+        tip.className = 'nq-badge done'; tip.style.marginLeft = 'auto';
+        tip.textContent = '已完成'; label.appendChild(tip);
+      } else if (['running', 'queued', 'paused'].includes(st)) {
+        const tip = document.createElement('span');
+        tip.className = 'nq-badge ' + st; tip.style.marginLeft = 'auto';
+        tip.textContent = st === 'running' ? '处理中' : st === 'paused' ? '已暂停' : '排队中';
+        label.appendChild(tip);
+      }
+      batchChapterList.appendChild(label);
+    });
+    updateBatchSelectionStatus();
+    batchChapterModal.style.display = 'flex';
+  }
+
+  document.getElementById('batchProcessBtn').onclick = openBatchChapterModal;
+  document.getElementById('batchChapterModalClose').onclick = () => { batchChapterModal.style.display = 'none'; };
+  document.getElementById('batchChapterSelectAll').onclick = () => {
+    batchChapterList.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = true; });
+    updateBatchSelectionStatus();
+  };
+  document.getElementById('batchChapterSelectNone').onclick = () => {
+    batchChapterList.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = false; });
+    updateBatchSelectionStatus();
+  };
+  document.getElementById('batchChapterSelectInvert').onclick = () => {
+    batchChapterList.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = !cb.checked; });
+    updateBatchSelectionStatus();
+  };
+  document.getElementById('batchChapterSelectPending').onclick = () => {
+    batchChapterList.querySelectorAll('input[type=checkbox]').forEach(cb => {
+      const st = chapterStateMap[Number(cb.value)] || '';
+      cb.checked = !['done', 'running', 'queued', 'paused'].includes(st);
+    });
+    updateBatchSelectionStatus();
+  };
+  document.getElementById('batchChapterConcurrency').oninput = (e) => {
+    const n = Number(e.target.value);
+    if (!Number.isFinite(n) || n > BATCH_CONCURRENCY_MAX) e.target.value = String(BATCH_CONCURRENCY_MAX);
+    else if (n < 1) e.target.value = '1';
+  };
+
+  document.getElementById('batchChapterConfirmBtn').onclick = async () => {
+    const selected = selectedBatchChapters();
+    if (!selected.length) return;
+    if (!rebuildFullNovel().trim()) { showToast('请先导入或粘贴小说内容'); return; }
+    const concurrency = Math.max(1, Math.min(BATCH_CONCURRENCY_MAX, parseInt(document.getElementById('batchChapterConcurrency').value, 10) || BATCH_CONCURRENCY_MAX));
+    batchChapterModal.style.display = 'none';
+    await saveNovel();
+    void runBatchNovelParallel(selected, [], concurrency).then(() => refreshNovelQueue());
+    showToast(`已加入处理队列：共 ${selected.length} 段，同时处理 ${concurrency} 段`, 3000);
+    refreshNovelQueue();
+  };
+
+  // ── 常驻队列面板：单轮询（2.5s），页面隐藏时降频到 8s ──────────────
+  const queueDock = document.getElementById('novelQueueDock');
+  const queueBody = document.getElementById('novelQueueBody');
+  const queueList = document.getElementById('novelQueueList');
+  const queueSummaryText = document.getElementById('novelQueueSummaryText');
+  const queueSpinner = document.getElementById('novelQueueSpinner');
+  const STATE_LABEL = { queued: '排队中', running: '处理中', done: '已完成', error: '失败', cancelled: '已取消', paused: '已暂停' };
+  let queuePollTimer = null;
+
+  async function refreshNovelQueue() {
+    try {
+      const r = await fetch('/api/novel-queue/status?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
+      const d = await r.json();
+      if (!d.ok) return;
+      const s = d.summary || {};
+      const active = (s.queued || 0) + (s.running || 0) + (s.paused || 0);
+      // 更新段落状态缓存（供弹窗标签使用）
+      (d.tasks || []).forEach(t => { chapterStateMap[t.chapter] = t.state; });
+      if (!active && !(s.failed || 0)) { queueDock.style.display = 'none'; return; }
+      queueDock.style.display = 'block';
+      queueSummaryText.textContent = `已完成 ${s.done || 0} / ${s.total || 0}，处理中 ${s.running || 0}，排队 ${(s.queued || 0) + (s.paused || 0)}`;
+      queueSpinner.style.display = (s.running || 0) > 0 ? 'block' : 'none';
+      queueList.innerHTML = '';
+      // 排序：生成中 → 等待中 → 已完成/已取消 → 失败（历史失败记录沉底）
+      const STATE_RANK = { running: 0, queued: 1, paused: 1, done: 2, cancelled: 2, error: 3, failed: 3 };
+      const sortedTasks = (d.tasks || []).slice().sort((a, b) => {
+        const ra = STATE_RANK[a.state] ?? 9, rb = STATE_RANK[b.state] ?? 9;
+        if (ra !== rb) return ra - rb;
+        const oa = Number(a.order_no) || 0, ob = Number(b.order_no) || 0;
+        if (oa !== ob) return oa - ob;
+        return (Number(a.chapter) || 0) - (Number(b.chapter) || 0);
+      });
+      sortedTasks.forEach(t => {
+        const row = document.createElement('div'); row.className = 'nq-row';
+        const badge = document.createElement('span');
+        badge.className = 'nq-badge ' + t.state;
+        badge.textContent = STATE_LABEL[t.state] || t.state;
+        if (t.state === 'queued' && t.queue_position) badge.textContent += ` · 第 ${t.queue_position} 位`;
+        row.appendChild(badge);
+        const name = document.createElement('span');
+        name.style.flex = '1';
+        name.textContent = `第 ${t.chapter} 段` + (t.error ? ' · ' + String(t.error).slice(0, 24) : '');
+        row.appendChild(name);
+        if (t.state === 'error') {
+          const rb = document.createElement('button'); rb.className = 'nq-retry'; rb.textContent = '重试';
+          rb.onclick = async () => {
+            await fetch('/api/novel-queue/retry', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ task_ids: [t.task_id] }) });
+            refreshNovelQueue();
+          };
+          row.appendChild(rb);
+        }
+        if (t.state === 'queued' || t.state === 'paused') {
+          const cb = document.createElement('button'); cb.className = 'nq-retry'; cb.textContent = '取消';
+          cb.onclick = async () => {
+            await fetch('/api/novel-queue/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ task_id: t.task_id }) });
+            refreshNovelQueue();
+          };
+          row.appendChild(cb);
+        }
+        queueList.appendChild(row);
+      });
+    } catch (_) {}
+  }
+  function scheduleQueuePoll() {
+    if (queuePollTimer) return;
+    const tick = async () => {
+      await refreshNovelQueue();
+      queuePollTimer = setTimeout(tick, document.hidden ? 8000 : 2500);
+    };
+    queuePollTimer = setTimeout(tick, 1500);
+  }
+  document.getElementById('novelQueueBar').onclick = () => {
+    const open = queueBody.style.display === 'none';
+    queueBody.style.display = open ? 'block' : 'none';
+    document.getElementById('novelQueueToggle').textContent = open ? '收起' : '展开';
+  };
+  async function queueAction(url, body) {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const d = await r.json();
+    if (!r.ok && d.error) {
+      // 二次确认场景：用 confirm 重试一次
+      if (r.status === 409 && confirm(typeof d.error === 'string' ? d.error : '确认操作？')) {
+        const r2 = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(body || {}), confirm: 1 }) });
+        const d2 = await r2.json();
+        if (d2.error) showToast(String(d2.error));
+      } else if (r.status !== 409) showToast(String(d.error));
+    } else if (d.message) showToast(d.message);
+    refreshNovelQueue();
+  }
+  document.getElementById('novelQueuePause').onclick = () => queueAction('/api/novel-queue/pause', { projectId: projectIdForApi });
+  document.getElementById('novelQueueResume').onclick = () => queueAction('/api/novel-queue/resume', { projectId: projectIdForApi });
+  document.getElementById('novelQueueRetryFailed').onclick = async () => {
+    const r = await fetch('/api/novel-queue/status?projectId=' + encodeURIComponent(projectIdForApi));
+    const d = await r.json();
+    const ids = (d.tasks || []).filter(t => t.state === 'error').map(t => t.task_id);
+    if (!ids.length) { showToast('没有失败段落'); return; }
+    await queueAction('/api/novel-queue/retry', { task_ids: ids });
+  };
+  document.getElementById('novelQueueCancelAll').onclick = () => queueAction('/api/novel-queue/cancel-all', { projectId: projectIdForApi });
+  scheduleQueuePoll();
+
+  // Terminal results and current attempts belong to the project, not browser storage.
+  (async function restoreNovelHistory() {
+    processBtn.disabled = true;
+    document.getElementById('batchProcessBtn').disabled = true;
+    try {
+      const response = await fetch('/api/process-novel-chapter/history?projectId=' + encodeURIComponent(projectIdForApi), {cache: 'no-store'});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || '读取失败');
+      const taskMap = new Map((data.tasks || []).map(task => [Number(task.chapter), task]));
+      clearCoveredNovelSubmission(taskMap);
+      const scripts = data.script_episodes || {};
+      const chapters = [...new Set([...taskMap.keys(), ...Object.keys(scripts).map(Number)])].sort((a,b)=>a-b);
+      batchProgressList.style.display = chapters.length ? 'flex' : 'none';
+      for (const ch of chapters) {
+        const row = renderBatchProgressRow(ch); batchProgressList.appendChild(row);
+        const ui = makeBatchRowUi(row), task = taskMap.get(ch);
+        setSavedChapter(row, scripts[String(ch)] || '');
+        if (!task || task.done || task.state === 'done') {
+          ui.setStatus(`第${ch}段已完成`); ui.setProgress(100);
+          setSavedChapter(row, scripts[String(ch)] || task?.c || '');
+        } else if (task.error || task.state === 'error') {
+          ui.setStatus(`第${ch}段错误：${task.error || '处理失败'}`); ui.setProgress(task.progress || 0);
+        } else {
+          connectNovelChapterStream(task.gen_id, ch, ui, () => {});
+        }
+      }
+      statusEl.textContent = chapters.length ? '已恢复各段状态，已保存剧本可展开查看' : '';
+      if (pendingNovelSubmission) {
+        await runBatchNovelParallel(pendingNovelSubmission.jobs.map(job => Number(job.chapter)));
+      }
+    } catch (error) {
+      statusEl.textContent = '暂时无法恢复章节状态，请刷新重试：' + error.message;
+      return; // Do not invite duplicate submission while task state is unknown.
+    }
+    processBtn.disabled = false;
+    document.getElementById('batchProcessBtn').disabled = false;
+  })();
+</script>
+<script src="/novel-agent/novel-project-entry.js?v=20261008-release1" defer></script>
+
+
+
+
+<script src="/workflow/theme-toggle.js?v=20261204-theme1" defer></script><script src="/site-user.js?v=20261207-navfix" defer></script>
+<script src="/site-feedback.js?v=20261203" defer></script>
+<script src="/site-config.js?v=20261204" defer></script>
+<script src="/style-badge.js?v=20261205" defer></script>
+</body>
+
+</html>
+

@@ -97,15 +97,107 @@ function isEnabled(db, key) {
 
 const FORMAT_FOOTER = '【格式提醒】以上方法只用于内部判断与描写质量，不要输出方法说明、自检清单或任何额外字段；输出格式、字段名、数量与「只输出 JSON」等要求，严格按上文执行。';
 
+// ---------- 自定义 Skill（管理后台上传，全局生效）----------
+// 存数据库而不是文件：后台可直接增删改，无需动方法包目录与 manifest；
+// 按环节（script / storyboard / asset）注入，与内置导演套件同一优先级。
+const customCache = { db: null, ts: 0, list: [] };
+function ensureCustomTable(db) {
+  db.prepare(`CREATE TABLE IF NOT EXISTS na_custom_skills (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    content TEXT NOT NULL,
+    token_budget INTEGER NOT NULL DEFAULT 1200,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT,
+    updated_at TEXT
+  )`).run();
+}
+function invalidateCustom() { customCache.ts = 0; customCache.db = null; }
+function readCustom(db) {
+  const nowTs = Date.now();
+  if (customCache.db === db && nowTs - customCache.ts < STATE_TTL_MS) return customCache.list;
+  let list = [];
+  try {
+    ensureCustomTable(db);
+    list = db.prepare('SELECT * FROM na_custom_skills ORDER BY created_at').all();
+  } catch (_) { list = []; }
+  customCache.db = db;
+  customCache.ts = nowTs;
+  customCache.list = list;
+  return list;
+}
+function clipSkillContent(content, budget) {
+  const raw = String(content || '').trim();
+  const maxChars = Math.floor(((Number(budget) || 1200) * 1.1) / 1.05);
+  if (raw.length <= maxChars) return raw;
+  const cut = raw.lastIndexOf('\n', maxChars);
+  return raw.slice(0, cut > maxChars * 0.6 ? cut : maxChars).trimEnd() + '\n（Skill 内容按预算裁剪）';
+}
+function customBodiesForStage(db, stage) {
+  return readCustom(db)
+    .filter((r) => r.stage === stage && Number(r.enabled) === 1)
+    .map((r) => ({ id: r.id, title: r.title, body: clipSkillContent(r.content, r.token_budget) }))
+    .filter((r) => r.body);
+}
+function listCustomSkills(db) {
+  return readCustom(db).map((r) => ({
+    id: r.id, title: r.title, stage: r.stage, content: r.content,
+    token_budget: r.token_budget, enabled: Number(r.enabled) === 1,
+    chars: String(r.content || '').length,
+    est_tokens: estimateTokens(clipSkillContent(r.content, r.token_budget)),
+    created_at: r.created_at, updated_at: r.updated_at,
+  }));
+}
+function saveCustomSkill(db, input) {
+  ensureCustomTable(db);
+  const b = input || {};
+  const title = String(b.title || '').trim();
+  const stage = String(b.stage || '').trim();
+  const content = String(b.content || '').trim();
+  if (!title) throw new Error('请填写 Skill 名称');
+  if (!['script', 'storyboard', 'asset'].includes(stage)) throw new Error('环节必须是 script / storyboard / asset');
+  if (!content) throw new Error('请粘贴 Skill 内容');
+  const id = String(b.id || '').trim() || ('csk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
+  const budget = Math.max(200, Math.min(8000, Number(b.token_budget) || 1200));
+  const enabled = b.enabled === false || b.enabled === 0 || b.enabled === '0' ? 0 : 1;
+  const ts = new Date().toISOString();
+  db.prepare(`INSERT INTO na_custom_skills(id,title,stage,content,token_budget,enabled,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET title=excluded.title, stage=excluded.stage, content=excluded.content,
+      token_budget=excluded.token_budget, enabled=excluded.enabled, updated_at=excluded.updated_at`)
+    .run(id, title, stage, content, budget, enabled, ts, ts);
+  invalidateCustom();
+  return listCustomSkills(db).find((x) => x.id === id);
+}
+function deleteCustomSkill(db, id) {
+  ensureCustomTable(db);
+  db.prepare('DELETE FROM na_custom_skills WHERE id=?').run(String(id || ''));
+  invalidateCustom();
+}
+function setCustomEnabled(db, id, enabled) {
+  ensureCustomTable(db);
+  db.prepare('UPDATE na_custom_skills SET enabled=?, updated_at=? WHERE id=?')
+    .run(enabled ? 1 : 0, new Date().toISOString(), String(id || ''));
+  invalidateCustom();
+}
+
 /**
  * 把方法包注入到提示词末尾。未启用 / 片段缺失时原样返回，保证可回滚。
  */
 function apply(db, key, prompt) {
   try {
-    if (!prompt || !isEnabled(db, key)) return prompt;
-    const body = loadModuleBody(key);
-    if (!body) return prompt;
-    return `${prompt}\n\n${PRIORITY_HEADER}${body}\n\n${FORMAT_FOOTER}`;
+    if (!prompt) return prompt;
+    let out = prompt;
+    if (isEnabled(db, key)) {
+      const body = loadModuleBody(key);
+      if (body) out = `${out}\n\n${PRIORITY_HEADER}${body}\n\n${FORMAT_FOOTER}`;
+    }
+    // 后台上传的自定义 Skill：按环节全局追加，与内置套件同一优先级。
+    for (const c of customBodiesForStage(db, key)) {
+      out = `${out}\n\n【自定义 Skill · ${c.title}（全局）】\n优先级：剧本/小说原文 > 项目设定（画幅、故事背景、画面风格、站位方式） > 本提示词已有的硬性规则 > 本 Skill。\n只用于提升专业度，不得新增原文没有的人物、场景、道具、动作与台词。\n${c.body}\n\n${FORMAT_FOOTER}`;
+    }
+    return out;
   } catch (_) {
     return prompt;
   }
@@ -151,4 +243,7 @@ function packMeta() {
   };
 }
 
-module.exports = { apply, isEnabled, listModules, setEnabled, packMeta, estimateTokens };
+module.exports = {
+  apply, isEnabled, listModules, setEnabled, packMeta, estimateTokens,
+  listCustomSkills, saveCustomSkill, deleteCustomSkill, setCustomEnabled,
+};

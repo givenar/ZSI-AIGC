@@ -764,7 +764,56 @@
 <script>
   const scriptEl    = document.getElementById('scriptContent');
   const saveStateEl = document.getElementById('workspaceSaveState');
-  const projectIdForApi = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+  // 项目 id 不能只在脚本执行时读一次 meta：不带 projectId 打开页面时服务端先用
+  // __AUTO__ 占位，真实项目由引导脚本异步创建后再广播 na:project-id-ready。
+  // 旧版把 __AUTO__/空串当项目 id，读到的是一份空剧本（页面空白），写也写进那个假项目，
+  // 刷新回到真项目就"恢复原样"了。
+  function resolveProjectId() {
+    const meta = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+    const query = new URLSearchParams(location.search);
+    const candidates = [window.workflowProjectId, query.get('projectId'), query.get('project_id'), meta];
+    for (const value of candidates) {
+      const id = String(value || '').trim();
+      if (id && id !== '__AUTO__' && id !== '__PROJECT_ID__') return id;
+    }
+    return '';
+  }
+  let projectIdForApi = resolveProjectId();
+  function requireProjectId() {
+    projectIdForApi = resolveProjectId() || projectIdForApi;
+    return projectIdForApi;
+  }
+  function waitProjectId(timeoutMs) {
+    return new Promise((resolve) => {
+      if (requireProjectId()) return resolve(projectIdForApi);
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.removeEventListener('na:project-id-ready', finish);
+        resolve(requireProjectId());
+      };
+      window.addEventListener('na:project-id-ready', finish);
+      setTimeout(finish, timeoutMs || 8000);
+    });
+  }
+  // 本页有 6 处跳转（资产生成 / 分镜页）都走 workflowWithProject。bridge 在项目 id
+  // 还没就绪时不会补 projectId，目标页就会被服务端当成一个新项目——看起来就是空白页。
+  // 这里统一兜一层，保证跳转一定带当前项目 id。
+  (function ensureProjectOnNavigation() {
+    const base = typeof window.workflowWithProject === 'function' ? window.workflowWithProject : null;
+    if (!base) return;
+    window.workflowWithProject = (input) => {
+      const next = base(input);
+      const pid = requireProjectId();
+      if (!pid || typeof next !== 'string') return next;
+      try {
+        const url = new URL(next, location.origin);
+        if (!url.searchParams.has('projectId')) url.searchParams.set('projectId', pid);
+        return url.pathname + url.search + url.hash;
+      } catch (_) { return next; }
+    };
+  })();
   const statusEl    = document.getElementById('processStatus');
   const processBtn  = document.getElementById('processBtn');
   const epTabBar    = document.getElementById('epTabBar');
@@ -785,6 +834,9 @@
   const fullContent = "";
   const savedEpisodes = {};
   let scriptVersion = 0;
+  // 编辑器里的内容属于哪个真实项目（'' = 还没绑定）。项目 id 可能晚到，
+  // 用它判断"要不要重新加载"，避免把用户已经输入/粘贴的内容覆盖掉。
+  let boundProjectId = '';
   let lastEditorSnapshot = '';
   let scriptSaveQueue = Promise.resolve();
   let scriptSavePending = 0;
@@ -808,7 +860,9 @@
 
   async function refreshAssetPromptsReady() {
     try {
-      const r = await fetch('/api/extracted-assets?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
+      const pid = requireProjectId();
+      if (!pid) return false;
+      const r = await fetch('/api/extracted-assets?projectId=' + encodeURIComponent(pid), { cache: 'no-store' });
       if (!r.ok) return false;
       const assets = await r.json();
       hasAssetPrompts = Array.isArray(assets) && assets.some(a =>
@@ -1095,33 +1149,81 @@
   function rebuildFull() { return serializeScriptEpisodes(episodeContents, scriptPreamble); }
 
   // ── 初始化：从自有 API 读取当前项目的剧本 ───────────────────────
-  (async function init() {
-    let parsed = {};
-    let content = '';
-    try {
-      const r = await fetch('/api/script?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
-      const d = await r.json();
-      if (r.ok) {
-        content = String(d.content || '');
-        scriptVersion = Number(d.script_version) || 0;
-        const apiEps = d.script_episodes || {};
-        const apiKeys = Object.keys(apiEps).filter(k => /^\d+$/.test(k) && Number(k) >= 1);
-        parsed = apiKeys.length ? apiEps : parseEpisodes(content);
-        scriptPreamble = splitScriptEpisodes(content).preamble;
+  let scriptInitSeq = 0;
+  // 首屏读取：等真实项目 id + 3 次重试。一次失败就留空会让用户以为剧本丢了，
+  // 最终失败也明确提示（而不是静默空白）。
+  async function loadScriptFromServer() {
+    const seq = ++scriptInitSeq;
+    if (!(await waitProjectId(8000))) {
+      if (seq === scriptInitSeq) setSaveState('项目未就绪，请刷新重试', 'error');
+      return;
+    }
+    let data = null;
+    let lastError = null;
+    for (let attempt = 0; attempt < 3 && !data; attempt += 1) {
+      try {
+        const r = await fetch('/api/script?projectId=' + encodeURIComponent(requireProjectId()), { cache: 'no-store' });
+        if (!r.ok) throw new Error('读取剧本失败（HTTP ' + r.status + '）');
+        data = await r.json();
+      } catch (error) {
+        lastError = error;
+        await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
       }
-    } catch (_) {}
+    }
+    if (seq !== scriptInitSeq) return;
+    if (!data) {
+      setSaveState('读取剧本失败，请刷新重试', 'error');
+      statusEl.textContent = lastError?.message || '读取剧本失败，请刷新重试';
+      showToast(lastError?.message || '读取剧本失败，请刷新重试', 5000);
+      return;
+    }
+    // 项目 id 晚到的那次读取可能比用户的输入更晚返回：这时不能拿服务端内容
+    // 覆盖用户刚粘贴/删改的正文，改为先把页面上的内容存进真实项目。
+    if (scriptEl.value.trim() || dirtyEpisodes.size) {
+      boundProjectId = requireProjectId();
+      void saveScript();
+      return;
+    }
+
+    let parsed = {};
+    let content = String(data.content || '');
+    scriptVersion = Number(data.script_version) || 0;
+    const apiEps = data.script_episodes || {};
+    const apiKeys = Object.keys(apiEps).filter(k => /^\d+$/.test(k) && Number(k) >= 1);
+    parsed = apiKeys.length ? apiEps : parseEpisodes(content);
+    scriptPreamble = splitScriptEpisodes(content).preamble;
 
     const allNums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+    for (const key of Object.keys(episodeContents)) delete episodeContents[key];
     allNums.forEach(n => { episodeContents[n] = parsed[n] ?? ''; });
     if (!allNums.length) episodeContents[1] = content || '';
+    // 服务端有时把「前言」也一起存进了第一集：此时 rebuildFull() = 前言 + 第一集，
+    // 用户删掉开头的文字保存后，前言又会被拼回去，刷新看就是「删了又出来」。
+    // 检测到第一集已经包含前言就丢弃前言，保证删掉的内容能真正落库。
+    {
+      const firstNum = allNums[0] ?? currentEpisode;
+      const firstText = String(episodeContents[firstNum] || '');
+      if (scriptPreamble && firstText.trim().startsWith(String(scriptPreamble).trim())) scriptPreamble = '';
+    }
     if (!allNums.includes(currentEpisode)) currentEpisode = allNums[0] ?? 1;
     buildTabs(allNums.length ? allNums : [1]);
     showEpisode(currentEpisode);
     lastEditorSnapshot = rebuildFull();
+    boundProjectId = requireProjectId();
+    setSaveState(content ? '已加载服务端剧本' : '还没有剧本，可粘贴或导入', 'saved');
 
     // 动态检测资产表是否已确认（有带提示词的资产），决定转分镜校验是否放行
     void refreshAssetPromptsReady();
-  })();
+  }
+  void loadScriptFromServer();
+  // 项目 id 晚到（新建项目后异步就绪）：用户还没动过剧本就补一次加载；
+  // 已经输入过内容则不再覆盖，直接把这些内容存进真实项目。
+  window.addEventListener('na:project-id-ready', () => {
+    const next = resolveProjectId();
+    if (!next || next === boundProjectId) return;
+    if (scriptEl.value.trim() || dirtyEpisodes.size || scriptSavePending) { boundProjectId = next; void saveScript(); return; }
+    void loadScriptFromServer();
+  });
 
   // 资产确认完成后返回这里，明确告诉用户下一步是在本页选择单集或批量生成分镜。
   (function initWorkflowHandoff() {
@@ -1282,6 +1384,15 @@
   // 自己的内容，绝不能拿去覆盖其他集号——之前就是这里导致别的集数内容被静默替换、
   // 越存越乱。
   function persistScript(content) {
+    // 兜底：前言被重复拼接（前言 + 第一集里又有一份）时只保留一份，
+    // 否则用户删掉开头文字后保存，前言仍会被写回，刷新就"又出来了"。
+    if (scriptPreamble) {
+      const pre = String(scriptPreamble).trim();
+      if (pre) {
+        const rest = content.indexOf(pre) === 0 ? content.slice(pre.length).trimStart() : '';
+        if (rest.startsWith(pre)) content = rest.slice(pre.length).trimStart();
+      }
+    }
     scriptSavePending += 1;
     const saving = scriptSaveQueue.then(() => persistScriptSnapshot(content));
     scriptSaveQueue = saving.catch(() => {});
@@ -1293,7 +1404,9 @@
   // 用户编辑也不会因为版本号过期而整份丢弃。
   async function rebaseFromServer() {
     try {
-      const response = await fetch('/api/script?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
+      const pid = requireProjectId();
+      if (!pid) return false;
+      const response = await fetch('/api/script?projectId=' + encodeURIComponent(pid), { cache: 'no-store' });
       const data = await response.json();
       if (!response.ok) return false;
       const latest = data.script_episodes || {};
@@ -1308,7 +1421,12 @@
       }
       scriptVersion = Number(data.script_version) || scriptVersion;
       const pre = splitScriptEpisodes(String(data.content || '')).preamble;
-      if (pre) scriptPreamble = pre;
+      if (pre) {
+        // 第一集本身已包含前言时不要再单独保留，否则保存时会被拼成两份。
+        const firstNum = allNums[0] ?? currentEpisode;
+        const firstText = String(episodeContents[firstNum] || '');
+        scriptPreamble = firstText.trim().startsWith(pre.trim()) ? '' : pre;
+      }
       if (!allNums.includes(currentEpisode)) currentEpisode = allNums[0] || 1;
       buildTabs(allNums.length ? allNums : [1]);
       showEpisode(currentEpisode);
@@ -1321,12 +1439,19 @@
 
   async function persistScriptSnapshot(content, _retried) {
     if (content === lastEditorSnapshot) return { ok: true };
+    // 没有真实项目 id 时绝不写：服务端会按 __AUTO__/空串建一份假记录，
+    // 看起来"保存成功"，刷新回真项目就全没了。
+    const pid = requireProjectId();
+    if (!pid) {
+      setSaveState('项目未就绪，内容尚未保存', 'error');
+      return { ok: false, error: '项目还没准备好，请稍候再试（内容仍在页面上，别刷新）' };
+    }
     setSaveState('保存中…', 'saving');
     try {
       const response = await fetch('/api/script', {
         method:  'POST',
         headers: {'Content-Type': 'application/json'},
-        body:    JSON.stringify({ projectId: projectIdForApi, content, expected_script_version: scriptVersion }),
+        body:    JSON.stringify({ projectId: pid, content, expected_script_version: scriptVersion }),
       });
       let data = null;
       try { data = await response.json(); } catch (_) {}
@@ -1390,9 +1515,12 @@
       return;
     }
     assetHandoffStatus.textContent = '剧本已保存，正在进入资产生成…';
+    // 本页跳转统一经 workflowWithProject：bridge 还没拿到 id 时它不会补 projectId，
+    // 目标页会被服务端当成新项目（看起来就是"空白页"），所以下面再兜一层保证带上 id。
     const url = new URL(window.workflowWithProject('/asset-gen'), location.origin);
     url.searchParams.set('from', 'script');
     url.searchParams.set('handoff', 'assets-storyboard');
+    if (requireProjectId()) url.searchParams.set('projectId', requireProjectId());
     if (selectEpisodes) url.searchParams.set('assetEpisodes', '1');
     location.href = url.pathname + url.search;
   }
@@ -1408,7 +1536,9 @@
     episodeContents[currentEpisode] = scriptEl.value;
     const content = rebuildFull();
     if (content === lastEditorSnapshot) return;
-    const payload = JSON.stringify({ projectId: projectIdForApi, content, expected_script_version: scriptVersion });
+    const pid = requireProjectId();
+    if (!pid) return;
+    const payload = JSON.stringify({ projectId: pid, content, expected_script_version: scriptVersion });
     if (payload === _lastPagehideScriptPayload) return;
     _lastPagehideScriptPayload = payload;
     void fetch('/api/script', {
@@ -1438,8 +1568,10 @@
     episodeContents[currentEpisode] = scriptEl.value;
     if (rebuildFull() !== lastEditorSnapshot) return;
     const requestedVersion = scriptVersion;
+    const pid = requireProjectId();
+    if (!pid) return;
     try {
-      const response = await fetch('/api/script?projectId=' + encodeURIComponent(projectIdForApi), { cache: 'no-store' });
+      const response = await fetch('/api/script?projectId=' + encodeURIComponent(pid), { cache: 'no-store' });
       const data = await response.json();
       episodeContents[currentEpisode] = scriptEl.value;
       if (!response.ok || !data.script_version || scriptVersion !== requestedVersion || scriptSavePending || scriptImportModal.style.display === 'flex' || rebuildFull() !== lastEditorSnapshot || data.script_version === scriptVersion) return;

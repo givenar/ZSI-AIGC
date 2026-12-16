@@ -1753,8 +1753,20 @@
     if (!a) return false;
     // 项目资产自己有图（生成出来的或手动上传的）就算可用；
     // 旧实现只看「素材库」里有没有同 id 的条目，导致站位的参考素材恒显示「无」。
-    if (a.image_url) return true;
-    return !!(a.asset_id && assetsLibrary.some(lib => lib.id === a.asset_id && lib.url));
+    return !!refImageUrl(a);
+  }
+  // 参考图真实地址：优先资产自身的 image_url（图就存在项目资产上），素材库只作兜底。
+  // /api/assets 在多数项目里是空表，只查素材库会把所有参考图都画成「未生成」。
+  function refImageUrl(a) {
+    if (!a) return '';
+    const direct = a.image_url || a.url || '';
+    if (direct) return direct;
+    const key = a.asset_id || a.id || '';
+    const lib = key ? assetsLibrary.find(item => item.id === key && item.url) : null;
+    return (lib && lib.url) || '';
+  }
+  function refKey(a) {
+    return (a && (a.asset_id || a.id)) || '';
   }
   function positionReferenceCandidates(item, text) {
     const ids = item && rescannedReferenceIds[item.id];
@@ -2383,11 +2395,6 @@
         </div>`;
     }
 
-    // 提示词清理 / 主版更新提示（后端字段，仅展示，不拦截）：
-    // desc_flagged=存量描述含场景/动作，建议核对。场景/动作清理标签已按需求下线。
-    if (item.desc_flagged) {
-      variantBadge += `<span class="tag" title="描述里出现场景/环境/动作，生图时会被服务端剔除，建议手动核对" style="font-size:10px;padding:2px 7px;flex-shrink:0;background:rgba(251,191,36,.15);color:#fbbf24;cursor:help">描述含场景/动作，建议核对</span>`;
-    }
     if (item.base_updated) {
       variantBadge += `<span class="tag amber" style="font-size:10px;padding:2px 7px;flex-shrink:0">主版已更新，建议重新生成</span>`;
     }
@@ -2532,22 +2539,23 @@
     const displayPrompt = composePositioningPromptText(item, selArray, basePrompts[item.id]);
 
     // 是否有关联资产尚未生成
-    const hasUngenerated = refExtracted.some(ea => ea.asset_id && sel.has(ea.asset_id) && !assetsLibrary.find(la => la.id === ea.asset_id));
+    const hasUngenerated = refExtracted.some(ea => sel.has(refKey(ea)) && !refImageUrl(ea));
     const canGenerate    = item.status !== 'generating' && selArray.length > 0;
     const genBtnTitle    = selArray.length === 0
       ? (stationAssetHint() || '请至少选择一张已生成的参考图')
       : '任务生成中，请稍候';
 
     const thumbsHtml = refExtracted.map(ea => {
-      const lib = ea.asset_id ? assetsLibrary.find(la => la.id === ea.asset_id) : null;
-      if (lib) {
-        const selected = sel.has(lib.id);
+      const key = refKey(ea);
+      const url = refImageUrl(ea);
+      if (url) {
+        const selected = sel.has(key);
         return `
-          <button class="ag-ref-thumb" data-eid="${escHtml(item.id)}" data-aid="${escHtml(lib.id)}"
+          <button class="ag-ref-thumb" data-eid="${escHtml(item.id)}" data-aid="${escHtml(key)}"
             title="${escHtml(ea.name)} — 点击${selected ? '取消选择' : '选为参考'}"
             style="border:2px solid ${selected ? '#86efac' : 'rgba(255,255,255,.12)'};
                    border-radius:6px;padding:2px;background:rgba(255,255,255,.05);cursor:pointer;flex-shrink:0">
-            <img src="${escHtml(thumbUrl(lib.url, 160))}" loading="lazy" decoding="async" width="52" height="52" style="width:52px;height:52px;object-fit:cover;border-radius:4px;display:block">
+            <img src="${escHtml(thumbUrl(url, 160))}" loading="lazy" decoding="async" width="52" height="52" style="width:52px;height:52px;object-fit:cover;border-radius:4px;display:block">
             <div style="font-size:10px;color:var(--muted);text-align:center;width:52px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(ea.name)}</div>
           </button>`;
       } else {
@@ -3365,10 +3373,10 @@
   function refreshEpisodeFilterOptions() {
     const select = document.getElementById('assetEpisodeFilter');
     if (!select) return;
-    const eps = [...new Set([
-      ...episodeNums,
-      ...boundEpisodeNumbers(assets.flatMap(a => Array.isArray(a.episodes) ? a.episodes : [])),
-    ])].sort((a, b) => a - b);
+    const assetEps = [...new Set(boundEpisodeNumbers(assets.flatMap(a => Array.isArray(a.episodes) ? a.episodes : [])))];
+    // 集数以资产实际绑定的为准：剧本结构里残留的旧集号（如第1集）和资产（第4集）不一致时，
+    // 会让筛选出现根本不存在的集。
+    const eps = (assetEps.length ? assetEps : episodeNums).slice().sort((a, b) => a - b);
     const previous = String(select.value || '0');
     select.innerHTML = '<option value="0">全部集数</option>'
       + eps.map(ep => `<option value="${ep}">第 ${ep} 集</option>`).join('');
@@ -3523,9 +3531,9 @@
     const statusEl = document.getElementById('extractStatus');
     const tasks = [
       { key: GEN_TASK_KEYS.extractPositioning, statusUrl: '/api/extract-positioning/status',    streamBase: '/api/extract-positioning',
-        label: '站位图提取', statusElementId: 'extractStatus', onDone: d => { assets = d.assets; renderGrid(); void monitorSupplementImages(d); showToast(`提取完成：${assets.length} 个资产`); } },
+        label: '站位图提取', statusElementId: 'extractStatus', onDone: d => { assets = d.assets; renderGrid(); void monitorSupplementImages(d); showToast(`提取完成：本次生成 ${Array.isArray(d.generated_assets) ? d.generated_assets.length : 0} 张站位图`); } },
       { key: GEN_TASK_KEYS.extractResume,      statusUrl: '/api/extract-assets-resume/status',  streamBase: '/api/extract-assets-resume',
-        label: '批量提取站位图', statusElementId: 'extractStatus', onDone: d => { assets = d.assets; renderGrid(); void monitorSupplementImages(d); showToast(`批量提取完成，新增 ${d.new_count} 个站位图`); } },
+        label: '批量提取站位图', statusElementId: 'extractStatus', onDone: d => { assets = d.assets; renderGrid(); void monitorSupplementImages(d); const stationTotal = (Array.isArray(d.assets) ? d.assets : []).filter(a => a.type === '人物站位').length; showToast(`批量提取完成，共 ${stationTotal} 张站位图`); } },
     ];
     tasks.forEach(async task => {
       const saved = assetStoredJson(task.key);
@@ -4191,6 +4199,16 @@
     let requestBody;
     try { requestBody = buildAssetImageRequest(item, batchContext); }
     catch (error) { showToast('未提交：' + (error.message || '请检查提示词和参考图'), 4500); return; }
+    // 站位图必须以人物/场景资产为参考：参考图一张都没有时不允许提交，
+    // 否则退化成纯文本生图，出图人物和场景跟资产对不上。
+    if (item.type === '人物站位') {
+      const readyRefs = Array.isArray(requestBody.ref_urls)
+        ? requestBody.ref_urls.filter(Boolean).length : 0;
+      if (!readyRefs) {
+        showToast('站位图必须至少选择 1 张参考图（人物或场景）才能生成，请在参考图区勾选后重试', 4500);
+        return;
+      }
+    }
     if (item.status === 'failed' && item.task_id) {
       requestBody.retry_failed_task_id = item.task_id;
     }
@@ -4955,7 +4973,8 @@
     document.getElementById('assetEditMarks').value = Array.isArray(item?.marks) ? item.marks.join('，') : '';
     document.getElementById('assetEditEvidence').textContent = item?.evidence || '';
     document.getElementById('assetEditEvidenceWrap').style.display = item?.evidence ? '' : 'none';
-    document.getElementById('assetEditDescParts').style.display = (item?.type || '人物') === '人物' ? 'flex' : 'none';
+    // 外貌/服饰/特征/原文依据四块不再在面板上呈现（用户 2026-12-13 反馈）；元素保留供保存逻辑读取原值
+    document.getElementById('assetEditDescParts').style.display = 'none';
     assetEditModal.dataset.orig = JSON.stringify(collectPersonDescParts());
 
     assetEditEpisodeRows.innerHTML = '';
@@ -4971,7 +4990,7 @@
   document.getElementById('assetEditType').addEventListener('change', e => {
     assetEditEpisodesSec.style.display = e.target.value === '人物站位' ? 'none' : '';
     document.getElementById('assetEditPersonFields').style.display = e.target.value === '人物' ? 'grid' : 'none';
-    document.getElementById('assetEditDescParts').style.display = e.target.value === '人物' ? 'flex' : 'none';
+    document.getElementById('assetEditDescParts').style.display = 'none';
     const current = collectEpisodesFromRows(assetEditEpisodeRows);
     assetEditEpisodeRows.innerHTML = '';
     const grouped = groupEpisodesField(current);
@@ -5723,8 +5742,11 @@
     const confirmButton = document.getElementById('importPreviewConfirmBtn');
     if (confirmButton.disabled) return;
     confirmButton.disabled = true;
+    // 导入必须带 projectId：不带时后端会把资产写进空项目，页面看起来就是「点了没反应」。
+    const currentProjectId = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+    const projQuery = currentProjectId ? ('?projectId=' + encodeURIComponent(currentProjectId)) : '';
     try {
-      const r = await fetch('/api/extracted-assets/import-table', {
+      const r = await fetch('/api/extracted-assets/import-table' + projQuery, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
           assets: payloadAssets, mode,
           ...(document.getElementById('importPreviewPartial').checked && assetTablePreviewCoverage?.review_token
@@ -5734,21 +5756,31 @@
         }),
       });
       const d = await r.json();
+      if (r.status === 404 || /项目不存在|无权访问/.test(String(d.error || ''))) {
+        // 页面可能还挂在已被删除的项目上：此时所有接口都 404，弹窗会一直关不掉。
+        closeImportPreview();
+        showToast('当前项目已不存在或无权访问，请回项目列表重新打开项目后再导入', 7000);
+        return;
+      }
       if (d.code === 'asset_coverage_required' && d.coverage_review) {
         showAssetTableCoverage(d.coverage_review);
         showToast('当前剧本仍有缺失资产，请查看清单。补齐预览，或勾选仅导入现有资产后再次确认。', 6000);
         return;
       }
       if (!d.ok) { showToast('导入失败：' + readableError(d.error), 3000); return; }
-      const refreshed = await fetch('/api/extracted-assets');
-      assets = await refreshed.json();
+      // 先关弹窗：后续刷新失败也不能让「导入其实成功了、弹窗却一直挂着」。
+      closeImportPreview();
+      try {
+        const refreshed = await fetch('/api/extracted-assets' + projQuery);
+        const refreshedData = await refreshed.json();
+        if (Array.isArray(refreshedData)) assets = refreshedData;
+      } catch (_) {}
       const pendingReview = Array.isArray(d.import_review) ? d.import_review : [];
       if (pendingReview.length) {
         openImportPreview(pendingReview.map(row => ({
           ...row.asset, _reviewReason: row.reason, _importSourceId: row.source_asset_id || '',
         })), sourceTaskId, d.coverage_review, false, d.asset_episode_numbers ?? assetTablePreviewEpisodes);
       } else {
-        closeImportPreview();
         if (sourceTaskId) {
           const saved = assetStoredJson(GEN_TASK_KEYS.generateAssetTable);
           if (saved?.gen_id === sourceTaskId) assetStorageRemove(GEN_TASK_KEYS.generateAssetTable);
@@ -5934,7 +5966,9 @@
     if (payload.type === '人物站位') {
       payload.image_prompt = payload.description;
       payload.prompt_customized = true;
-    } else { payload.episodes = collectEpisodesFromRows(assetEditEpisodeRows); payload.edited_image_prompt = null; }
+    } else {
+      payload.episodes = collectEpisodesFromRows(assetEditEpisodeRows);
+    }
     if (!payload.name) { showToast('请输入资产名称'); return; }
     const url = id ? `/api/extracted-assets/${encodeURIComponent(id)}` : '/api/extracted-assets/create';
     const method = id ? 'PATCH' : 'POST';
@@ -6638,9 +6672,10 @@
       await connectGenStream(sub.gen_id, '/api/extract-assets-resume', {
         onStatus: s => { statusEl.textContent = s; },
         onDone:  d => {
-          assets = d.assets;
+          assets = Array.isArray(d.assets) ? d.assets : assets;
           renderGrid();
-          showToast(`批量提取完成，新增 ${d.new_count} 个站位图`);
+          const stationTotal = (Array.isArray(d.assets) ? d.assets : []).filter(a => a.type === '人物站位').length;
+          showToast(`批量提取完成，共 ${stationTotal} 张站位图`);
           statusEl.textContent = '';
         },
         onError: e => {

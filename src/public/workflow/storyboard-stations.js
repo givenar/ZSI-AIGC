@@ -1117,7 +1117,10 @@
       const limit=stationReferenceLimit(imageModel);
       const referenceCount=Math.max(Number(m.reference_count)||0,(m.ref_urls||[]).length+(m.waiting?1:0));
       if(referenceCount>limit||(m.reference_limit_exceeded&&limit===9))throw new Error('参考图超过 '+limit+' 张（含待生成前张），请点击“管理参考图”手动移除多余图片后生成。');
-      let body={id:item.id,submission_id:submissionId(),project_id:project,image_prompt:m.prompt,ref_urls:stationRefUrls(m),asset_name:item.name,asset_type:'人物站位'};
+      // 一张可用参考图都没有时直接拦住：否则会退化成纯文本生图，人物和场景跟资产对不上。
+      const usableRefs=stationRefUrls(m);
+      if(!usableRefs.length)throw new Error('站位图必须至少传入 1 张参考图（人物或场景）才能生成，请先在「参考图」里勾选');
+      let body={id:item.id,submission_id:submissionId(),project_id:project,image_prompt:m.prompt,ref_urls:usableRefs,asset_name:item.name,asset_type:'人物站位'};
       if(imageModel)body.image_model=imageModel;
       if(item.status==='failed'&&item.task_id)body.retry_failed_task_id=item.task_id;
       if(batch){

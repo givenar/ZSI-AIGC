@@ -1665,14 +1665,31 @@
 
   function canvasHideJobKeys(job) {
     const localId = String(job.localJobId || '');
+    const taskId = String(job.id || '');
     const submitId = [job.request?.node_id, job.clientRequestId].find(id => typeof id === 'string' && id.startsWith('submit:'));
     const keys = [
       localId && 'job-local:' + localId,
+      // 刷新前后两个 id 的角色会互换（本地视频 id ↔ na_jobs 任务 id），
+      // 两个都记一份隐藏键，删掉的卡片才不会在下次打开时复活。
+      taskId && taskId !== localId && 'job-local:' + taskId,
       job.clientId && 'job-client:' + job.clientId,
       submitId && 'job-submit:' + submitId,
       !localId && !submitId && job.id && 'job-provider:' + String(job.provider || '') + ':' + job.id,
     ];
     return normalizeHiddenCanvasJobs(keys);
+  }
+
+  // 删除画布上的任务时同步删掉服务端历史任务：客户端快照可能因多设备冲突或离线没保存成功，
+  // 只靠隐藏键的话刷新后仍会从 /api/jobs 把这些视频重新铺回画布。
+  function deleteCanvasJobsOnServer(jobList) {
+    const ids = [...new Set((Array.isArray(jobList) ? jobList : [])
+      .map(job => String(job?.localJobId || job?.id || '')).filter(Boolean))];
+    for (const id of ids) {
+      try {
+        getJSON('/api/jobs/' + encodeURIComponent(id) + '?keep_video=1', { method: 'DELETE' }).catch(() => null);
+      } catch (_) {}
+    }
+    return ids.length;
   }
 
   function hiddenCanvasJob(job) {
@@ -1899,6 +1916,23 @@
   }
 
   const announcedGenerationFailures = new Set();
+  // 平台返回实时透传：画布上任何一个任务失败都立刻用平台原文提示一次，
+  // 不再只提示当前打开的那个镜头；首次载入的历史失败不重复弹窗。
+  let canvasFailureAnnounceReady = false;
+  function announceCanvasJobFailures(list) {
+    for (const job of (Array.isArray(list) ? list : currentJobs())) {
+      if (!job || !['failed', 'fail', 'expired'].includes(String(job.status || '').toLowerCase())) continue;
+      if (!jobVisibleOnCanvas(job)) continue;
+      const failure = generationFailureMessage(job);
+      if (!failure) continue;
+      const key = `${job.clientId || job.localJobId || job.id}:${failure}`;
+      if (announcedGenerationFailures.has(key)) continue;
+      announcedGenerationFailures.add(key);
+      if (!canvasFailureAnnounceReady) continue;
+      showToast(`${job.displayName || job.title || '视频任务'}：${failure}`);
+    }
+    canvasFailureAnnounceReady = true;
+  }
   function syncComposerGenerationFeedback() {
     if (!composer) return;
     let feedback = composer.querySelector('#canvasGenerationFeedback');
@@ -2506,7 +2540,7 @@
       : uncertain
         ? `<div class="canvas-output-empty"><span><strong>${safe(statusText)}</strong>${safe(publicVideoErrorMessage(job.error || '', job))}</span></div>`
       : terminalFailure
-        ? `<div class="canvas-output-empty"><span><strong>${safe(statusText)}</strong>${safe(publicVideoErrorMessage(job.queueMessage || job.error || '视频生成未完成', job))}</span></div>`
+        ? `<div class="canvas-output-empty"><span><strong>${safe(statusText)}</strong>${safe(publicVideoErrorMessage(job.error || job.queueMessage || '视频生成未完成', job))}</span></div>`
         : `<div class="canvas-generation-stage" style="--canvas-generation-progress:${progress}%" role="progressbar" aria-label="视频生成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><span class="canvas-generation-fill" aria-hidden="true"></span><div class="canvas-generation-content"><strong>${progress}%</strong><span>${safe(progressSourceLabel)} · ${safe(statusText)}</span><small>${safe(publicVideoErrorMessage(job.queueMessage || '生成结果会自动显示在这里', job))}</small></div><div class="canvas-generation-track" aria-hidden="true"><span style="width:${progress}%"></span></div></div>`;
     const canCancel = job.provider === 'comfyui-local' && job.id && !['succeeded', 'failed', 'cancelled'].includes(status);
     const canContinueQuery = status === 'failed' && job.pollingUncertain && Boolean(String(job.provider === 'comfyui-local' ? job.id || '' : job.localJobId || job.id || '').trim());
@@ -5357,6 +5391,26 @@
     remember();
     state.nodes = state.nodes.filter((item) => item.id !== id);
     removeCanvasGroupMembers([id]);
+    // 删掉的视频节点不能以“历史任务”的形式在刷新后被重新渲染出来：
+    // 同时记下隐藏键与退役记录，历史任务仍在账号里，只是不再回到这张画布。
+    const relatedJobs = jobsForPrompt(node);
+    const relatedJobKeys = relatedJobs.flatMap(canvasHideJobKeys);
+    if (relatedJobKeys.length) state.hiddenCanvasJobs = normalizeHiddenCanvasJobs([...state.hiddenCanvasJobs, ...relatedJobKeys]);
+    const storyboardId = String(node.canonicalStoryboardId || '');
+    const shotId = String(node.canonicalStoryboardShotId || '');
+    if (relatedJobs.length) {
+      const retained = state.nodes.some(other => other.type === 'prompt'
+        && String(other.canonicalStoryboardId || '') === storyboardId
+        && String(other.canonicalStoryboardShotId || '') === shotId);
+      // 节点 id 本身就是退役凭据：刷新后的历史任务靠 request.node_id 指回这个节点，
+      // 没有这条记录它就会以“独立成片”的形式重新铺到画布上。
+      state.retiredStoryboardPrompts = {...(state.retiredStoryboardPrompts || {}),
+        [id]: storyboardId && shotId && !retained ? {storyboardId, shotId, replacedAt: Date.now()} : {}};
+    }
+    // 只删真正挂在这个节点上的任务，避免同镜号的其他节点被连带删除。
+    const ownedJobs = relatedJobs.filter(job => [job.canvasNodeId, job.request?.canvas_client_node_id, job.request?.node_id]
+      .some(value => String(value || '') === String(node.id)));
+    deleteCanvasJobsOnServer(ownedJobs.length ? ownedJobs : relatedJobs);
     if (state.selectedId === id) state.selectedId = '';
     state.selectedIds = state.selectedIds.filter((item) => item !== id);
     if (!state.selectedId) state.composerOpen = false;
@@ -5473,6 +5527,7 @@
         selectedNodeIds.has(String(job.canvasNodeId || job.request?.canvas_client_node_id || '')))]);
       const jobKeys = [...removedJobs].flatMap(canvasHideJobKeys);
       state.hiddenCanvasJobs = normalizeHiddenCanvasJobs([...state.hiddenCanvasJobs, ...jobKeys]);
+      deleteCanvasJobsOnServer([...removedJobs]);
       state.nodes = state.nodes.filter(node => !selectedNodeIds.has(node.id));
       removeCanvasGroupMembers([...selectedNodeIds, ...jobKeys]);
       state.selectedIds = [];
@@ -7238,6 +7293,10 @@
     const clientId = String(event.detail?.clientId || '');
     if (!clientId) return;
     removeCanvasGroupMembers(['job-client:' + clientId, 'job-local:' + (event.detail?.localJobId || '')]);
+    // 双保险：即使后端软删没生效，也要把这张卡片记进画布的隐藏清单，刷新后不再复活。
+    const hideKeys = canvasHideJobKeys({clientId,
+      localJobId: String(event.detail?.localJobId || ''), id: String(event.detail?.taskId || '')});
+    if (hideKeys.length) state.hiddenCanvasJobs = normalizeHiddenCanvasJobs([...state.hiddenCanvasJobs, ...hideKeys]);
     const quotaPromptId = String(event.detail?.quotaPromptId || '');
     const prompt = quotaPromptId && promptNodes().find(node => String(node.id) === quotaPromptId);
     if (prompt) {
@@ -8152,7 +8211,14 @@
       eta: Number(task.estimated_remaining_seconds ?? response.estimated_remaining_seconds ?? 0),
       estimatedCredits,
       chargedCredits: status === 'succeeded' ? (Number.isFinite(storedCharged) ? storedCharged : estimatedCredits) : undefined,
-      error: status === 'succeeded' && Boolean(item.status) && Boolean(url) ? '' : quotaFailure || String(item.error || response.upstream?.error?.message || task.error?.message || ''),
+      // 上游失败原因有时是 {message} 对象，直接 String() 会变成「[object Object]」，
+      // 画布卡片就只剩「生成失败」看不出原因（402 余额不足等）。这里统一取可读文本。
+      error: status === 'succeeded' && Boolean(item.status) && Boolean(url) ? ''
+        : quotaFailure || (() => {
+          const raw = item.error;
+          const text = raw && typeof raw === 'object' ? String(raw.message || raw.error || '') : String(raw || '');
+          return text || String(item.error_message || response.upstream?.error?.message || task.error?.message || '');
+        })(),
       persisted: true,
     };
     return Object.assign(persistedJob, dreaminaPlaybackPatch(persistedJob, item));
@@ -8258,6 +8324,7 @@
         scheduleJobCanvasMetadataSync(job);
         refreshOpenDreaminaVideoDialog(job);
       }
+      announceCanvasJobFailures(list);
       if(!window.DreammanCanvas)originalRenderJobs();else for(const job of list)if(!job.clientId)job.clientId=localJobKey();
       renderNodes();
       if (namesChanged) persist();
@@ -8335,11 +8402,14 @@
       const data = await getJSON(`/api/extracted-assets?projectId=${encodeURIComponent(projectKey)}`);
       const assets = Array.isArray(data) ? data : data.assets || data.data;
       if (!Array.isArray(assets)) throw new Error('项目素材列表不完整');
+      // /api/extracted-assets 下发的主键是 id（老数据个别带 asset_id），只认 asset_id
+      // 会让自动补站位图永远匹配 0 条，这里用 id 兜底。
       const stations = assets.filter(asset => asset.type === '人物站位' && (asset.station_signature || asset.source_shot_ids?.length)
-        && asset.asset_id && asset.image_url && !['queued','running','generating','failed'].includes(asset.status))
-        .map(asset => ({name:asset.name, kind:'image', assetId:asset.asset_id, url:asset.image_url,
+        && (asset.asset_id || asset.id) && asset.image_url && !['queued','running','generating','failed'].includes(asset.status))
+        .map(asset => ({name:asset.name, kind:'image', assetId:asset.asset_id || asset.id, url:asset.image_url,
           isPositioning:true, stationSignature:asset.station_signature,
-          sourceShotIds:asset.source_shot_ids || [], episodes:asset.episodes || []}));
+          sceneName:String(asset.ref_scene_name || asset.scene_name || asset.source_heading || '').trim(),
+          sourceShotIds:asset.source_shot_ids || asset.sourceShotIds || [], episodes:asset.episodes || []}));
       if (!stations.length) return;
       const boards = new Map();
       for (const id of new Set(candidates.map(node => node.canonicalStoryboardId))) {
@@ -8358,12 +8428,35 @@
         const baseline = node.importedPromptBaseline ?? handoff.composeTaskPrompt(task,node.mediaRefs || []);
         if (node.prompt !== baseline || (node.importedRefsBaseline
           && node.importedRefsBaseline !== referenceSyncFingerprint(node.mediaRefs))) continue;
+        // 镜头与站位对应关系：签名/镜头号精确命中优先；没有签名时按「集 + 场景头」匹配。
+        // 场景头比较只取标题部分（镜头里的场景常带一长串括号描述），并取最长的命中，
+        // 避免「山神庙」把「山神庙檐下」的站位吃掉；命中不唯一就不补，宁缺勿错。
+        const normScene = value => String(value || '').replace(/[（(].*$/u, '')
+          .replace(/[\s，,。；;：:、|｜/\\【】\[\]{}<>《》“”"'·—_-]+/gu, '').toLowerCase();
+        const epNum = value => { const m = String(value || '').match(/\d+/); return m ? Number(m[0]) : null; };
         const shotIds = new Set((task.details?.source_shot_ids || []).map(String));
-        const episode = String(task.details?.episode || task.metadata?.source_episode || '');
         const signature = String(task.details?.station_signature || '');
-        const matched = stations.filter(ref => ((ref.sourceShotIds || []).some(id => shotIds.has(String(id)))
-          || (signature && ref.stationSignature === signature))
-          && (ref.episodes || []).map(String).includes(episode));
+        const shotEp = epNum(task.details?.episode ?? task.metadata?.source_episode);
+        const sceneKey = normScene(task.details?.scene || shot.title || '');
+        const exact = stations.filter(ref => {
+          const refEps = (ref.episodes || []).map(epNum).filter(v => v != null);
+          if (shotEp != null && refEps.length && !refEps.includes(shotEp)) return false;
+          return (ref.sourceShotIds || []).some(id => shotIds.has(String(id)))
+            || (signature && ref.stationSignature === signature);
+        });
+        let matched = exact;
+        if (!matched.length && sceneKey) {
+          const sceneHits = stations.filter(ref => {
+            const refEps = (ref.episodes || []).map(epNum).filter(v => v != null);
+            if (shotEp != null && refEps.length && !refEps.includes(shotEp)) return false;
+            const key = normScene(ref.sceneName);
+            return !!key && (sceneKey === key || sceneKey.startsWith(key) || sceneKey.includes(key));
+          });
+          if (sceneHits.length) {
+            const maxLen = Math.max(...sceneHits.map(ref => normScene(ref.sceneName).length));
+            matched = sceneHits.filter(ref => normScene(ref.sceneName).length === maxLen);
+          }
+        }
         if (matched.length !== 1) continue;
         if ((node.mediaRefs || []).some(ref => ref.assetId === matched[0].assetId && ref.url === matched[0].url)) continue;
         const selected = handoff.selectCurrentShotImageRefs(task,matched,shot,1);

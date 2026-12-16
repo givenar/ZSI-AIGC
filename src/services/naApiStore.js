@@ -514,8 +514,11 @@ function createStore(db) {
         projectId, '', '{}', 0, now());
       r = get('SELECT * FROM na_scripts WHERE project_id=?', projectId);
     }
+    // 历史脏数据里同一集的分集头会叠好几行（剧本页每行一个「第1集」），读的时候先折叠，
+    // 保证页面加载出来是干净的一行；下次保存会自动把干净内容写回。
+    const content = collapseDuplicateEpisodeHeads(r.content);
     return {
-      content: r.content,
+      content,
       script_version: r.script_version,
       script_episodes: (() => {
         const eps = normalizeEpisodeKeys(parse(r.script_episodes, {}));
@@ -525,12 +528,22 @@ function createStore(db) {
         Object.keys(eps).forEach((k) => {
           if (/^\d+$/.test(k) && Number(k) >= 1) clean[k] = eps[k];
         });
-        return Object.keys(clean).length ? clean : splitEpisodes(r.content);
+        return Object.keys(clean).length ? (() => {
+          // 分集 key 与正文「第N集」标记不一致时以正文为准：历史上有整部剧本被塞进
+          // 第 1 集，分镜页就会报「未找到第 N 集剧本」。
+          const split = splitEpisodes(content);
+          const keys = Object.keys(clean).sort((a, b) => Number(a) - Number(b));
+          const splitKeys = Object.keys(split).sort((a, b) => Number(a) - Number(b));
+          if (keys.length !== splitKeys.length || keys.some((k, i) => k !== splitKeys[i])) return split;
+          return clean;
+        })() : splitEpisodes(content);
       })(),
     };
   }
   function saveScript(projectId, content, expectedVersion) {
     const cur = getScript(projectId);
+    // 折叠重复分集头：否则每次保存都会把「第1集」这类空标题行再存一遍。
+    content = collapseDuplicateEpisodeHeads(stripChatPreamble(content));
     if (expectedVersion != null && Number(expectedVersion) !== cur.script_version) {
       return { ok: false, error: '剧本版本冲突，请刷新后重试', script_version: cur.script_version };
     }
@@ -540,19 +553,90 @@ function createStore(db) {
       content, stringify(episodes), nextV, now(), projectId);
     return { ok: true, script_version: nextV };
   }
+  // 「第1集 / 第1集 / 第1集《标题》」这类叠在一起的分集头，会让剧本页每行蹦出一个「第1集」，
+  // 也会把分集边界算错。这里把连续的同集分集头折叠成一行（优先保留带《标题》的那行）。
+  function collapseDuplicateEpisodeHeads(content) {
+    const lines = String(content || '').split('\n');
+    const headRe = /^第\s*([0-9一二三四五六七八九十百零〇]+)\s*集\s*(《[^》]*》)?\s*$/;
+    const out = [];
+    let pending = null; // { n, titled, line }
+    const flush = () => { if (pending) { out.push(pending.line); pending = null; } };
+    for (const line of lines) {
+      const t = line.trim();
+      const m = t.match(headRe);
+      if (m) {
+        const n = episodeKey(m[1]);
+        const titled = !!m[2];
+        if (pending && pending.n === n) {
+          if (titled && !pending.titled) pending.titled = true;
+          if (titled) pending.line = line.replace(/^\s+/, '');
+          continue;
+        }
+        flush();
+        pending = { n, titled, line };
+        continue;
+      }
+      // 分集头之间夹的空行先吃掉，避免折叠后多出空行
+      if (!t && pending) continue;
+      flush();
+      out.push(line);
+    }
+    flush();
+    return out.join('\n');
+  }
+  // 单集正文统一成「一行第N集标题 + 正文」，已带同集标题的不再重复加，防止越存越多。
+  function ensureEpisodeHead(n, text) {
+    const ready = collapseDuplicateEpisodeHeads(text).trim();
+    const headRe = /^第\s*([0-9一二三四五六七八九十百零〇]+)\s*集\s*(《[^》]*》)?/;
+    const m = ready.match(headRe);
+    if (m && episodeKey(m[1]) === String(n)) return ready;
+    return `第${n}集\n${ready}`;
+  }
   function splitEpisodes(content) {
     const out = {};
     const re = /第\s*([0-9一二三四五六七八九十百零〇]+)\s*集/g;
     const marks = [];
     let m;
     while ((m = re.exec(content)) !== null) marks.push({ ep: m[1], index: m.index });
-    if (!marks.length) return { 1: content };
+    if (!marks.length) {
+      // 剧本用「4-1 日 内 餐厅」这种场次编号、但没有「第N集」标题时，
+      // 集号取场次编号的前一段，避免整部剧本被兜底成「第1集」（资产页会出现不存在的集）。
+      const seq = new Set();
+      for (const s of String(content || '').matchAll(/(?:^|\n)\s*#{0,6}\s*\**\s*(\d{1,3})\s*[-－—]\s*\d{1,3}/g)) {
+        const k = Number(s[1]);
+        if (k > 0) seq.add(String(k));
+      }
+      if (seq.size === 1) return { [[...seq][0]]: content };
+      // 多个场次号前缀（4-1 / 5-1 …）时按前缀分组，避免整部剧本被兜底成「第1集」，
+      // 分镜页按集取剧本就会报「未找到第 N 集剧本」。
+      if (seq.size > 1) {
+        const blockRe = /(?:^|\n)\s*#{0,6}\s*\**\s*(\d{1,3})\s*[-－—]\s*\d{1,3}/g;
+        const blocks = [];
+        let bm;
+        while ((bm = blockRe.exec(content)) !== null) blocks.push({ n: Number(bm[1]), index: bm.index + (bm[0].startsWith('\n') ? 1 : 0) });
+        if (blocks.length) {
+          const grouped = {};
+          blocks.forEach((bk, i) => {
+            const end = i + 1 < blocks.length ? blocks[i + 1].index : content.length;
+            const seg = content.slice(bk.index, end).trim();
+            if (!seg) return;
+            const key = String(bk.n);
+            grouped[key] = grouped[key] ? grouped[key] + '\n\n' + seg : seg;
+          });
+          if (Object.keys(grouped).length) return grouped;
+        }
+      }
+      return { 1: content };
+    }
     marks.forEach((mk, i) => {
       const end = i + 1 < marks.length ? marks[i + 1].index : content.length;
-      const key = episodeKey(mk[1]);
+      const key = episodeKey(mk.ep);
       // 空集号或无法解析的标记不能成为 key，否则前端加载会只显示这一个空 key 的片段。
       if (!key || !/^\d+$/.test(key)) return;
-      out[key] = content.slice(mk.index, end).trim();
+      const seg = content.slice(mk.index, end).trim();
+      // 同一集出现多个分集头（历史脏数据常见「第1集\n第1集《标题》…」）时，
+      // 保留正文更完整的那一段；否则后一个只有标题的重复头会把整集正文截掉。
+      if (!out[key] || seg.length > String(out[key]).length) out[key] = seg;
     });
     // 若所有标记都非法，退回单集，绝不产生空 key。
     return Object.keys(out).length ? out : { 1: content };
@@ -832,12 +916,31 @@ function createStore(db) {
     return { ok: true };
   }
 
+  // 小说转剧本的模型回复偶尔会把「好的，我…」「已更新为…文件已保存」这类对话话术
+  // 一起写进正文。检测到开头的对话话术 + 后面才有「第N集/场次号」时，只保留正文。
+  function stripChatPreamble(text) {
+    const s = String(text || '');
+    const head = s.slice(0, 800);
+    const marker = head.search(/(?:^|\n)\s*#{0,6}\s*\*{0,2}\s*(?:第\s*[0-9一二三四五六七八九十百零〇]+\s*集|\d{1,3}\s*[-－—]\s*\d{1,3})/);
+    if (marker <= 0) return s;
+    const pre = head.slice(0, marker);
+    if (!/(已更新|已保存|文件已保存|请查收|以下是|我已|好的，我|帮你|为你)/.test(pre)) return s;
+    return s.slice(marker).trimStart();
+  }
+
   // 仅更新某一集剧本，不覆盖其他集与用户手动编辑的正文
   function setScriptEpisode(projectId, episode, text) {
     const cur = getScript(projectId);
-    const episodes = { ...cur.script_episodes, [episodeKey(episode)]: String(text || '') };
-    const content = Object.keys(episodes).map(Number).sort((a, b) => a - b)
-      .map((n) => `第${n}集\n${episodes[n] || ''}`).join('\n\n');
+    const key = episodeKey(episode);
+    // 单集正文自身已经带「第N集《标题》」时不再补头，避免每次后台写入都多出一行「第N集」。
+    const ready = ensureEpisodeHead(key, stripChatPreamble(text));
+    // 一次生成如果返回的是整本剧本（正文里有多个「第N集」标题），按集拆开分别存，
+    // 否则整部戏会被塞进第1集，剧本页刷新后只看到一集、资产提取也只提取一集。
+    const multi = splitEpisodes(ready);
+    const incoming = Object.keys(multi).length > 1 ? multi : { [key]: ready };
+    const episodes = { ...cur.script_episodes, ...incoming };
+    const content = collapseDuplicateEpisodeHeads(Object.keys(episodes).map(Number).sort((a, b) => a - b)
+      .map((n) => episodes[n] || '').filter(Boolean).join('\n\n'));
     const nextV = cur.script_version + 1;
     run('UPDATE na_scripts SET content=?, script_episodes=?, script_version=?, updated_at=? WHERE project_id=?',
       content, stringify(episodes), nextV, now(), projectId);

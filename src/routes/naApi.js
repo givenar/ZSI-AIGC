@@ -254,6 +254,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return s;
   }
   const pid = (req) => req.query?.projectId || req.query?.project_id || req.body?.projectId || req.body?.project_id || '';
+  // 服务端渲染时的占位符（__AUTO__ / __PROJECT_ID__）不是真实项目。以前剧本/小说接口
+  // 会照单全收并建一条假记录：页面看起来空白、保存也"成功"，刷新回真实项目就发现
+  // 粘贴的原文和删改都没了。这里统一拦住，让前端先等到真实 projectId。
+  const isUnreadyProject = (value) => {
+    const id = String(value || '').trim();
+    return !id || id === '__AUTO__' || id === '__PROJECT_ID__';
+  };
 
   // ---- 多用户数据隔离：请求级鉴权 + 项目归属校验 ----
   const requestContext = require('../services/requestContext.js');
@@ -2082,9 +2089,19 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   });
 
   // ---------- 剧本 ----------
-  router.get('/script', (req, res) => res.json(S.getScript(pid(req))));
+  router.get('/script', (req, res) => {
+    const projectId = pid(req);
+    // 项目还没就绪：不建假记录，直接告诉前端"还没有内容"，等真实 id 到了再读。
+    if (isUnreadyProject(projectId)) return res.json({ content: '', script_version: 0, script_episodes: {}, project_ready: false });
+    res.json(S.getScript(projectId));
+  });
   router.post('/script', (req, res) => {
-    const r = S.saveScript(pid(req), String(req.body?.content || ''), req.body?.expected_script_version);
+    const projectId = pid(req);
+    // 绝不把用户编辑写进占位项目：否则前端显示"已保存"，刷新后内容全丢。
+    if (isUnreadyProject(projectId)) {
+      return res.status(409).json({ ok: false, error: '项目尚未就绪，剧本没有保存，请稍后重试', script_version: 0 });
+    }
+    const r = S.saveScript(projectId, String(req.body?.content || ''), req.body?.expected_script_version);
     res.json(r);
   });
 
@@ -2672,9 +2689,33 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const sceneName = String(b.scene_name || '').trim();
         const namesOf = (arr) => (Array.isArray(arr) ? arr : [])
           .map((x) => (typeof x === 'string' ? x : (x && x.name) || '')).map((x) => String(x || '').trim()).filter(Boolean);
-        const refChars = [...new Set(namesOf(b.characters).map((n) => (pick('人物', n) || {}).name || n))];
-        const refProps = [...new Set(namesOf(b.props).map((n) => (pick('道具', n) || {}).name || n))];
-        const sceneAsset = pick('场景', sceneName);
+        // 站位图只认分镜「首镜画面描述的第一句」（2026-12-16 用户口径）：
+        // 出场人物/场景/道具与画面正文都以这一句为准，后面几句才出现的角色和道具不再带进站位。
+        const first = shots[0] || {};
+        const openingText = firstSentenceOf(String(first.action || first.description || first.prompt || b.prompt || ''));
+        const openingKey = normName(openingText);
+        const inOpening = (name) => {
+          const k = normName(name);
+          return k.length >= 2 && openingKey.includes(k);
+        };
+        const declaredChars = [...new Set(namesOf(b.characters).map((n) => (pick('人物', n) || {}).name || n))];
+        const declaredProps = [...new Set(namesOf(b.props).map((n) => (pick('道具', n) || {}).name || n))];
+        const assetNamesOf = (type) => projectAssets
+          .filter((a) => a && a.type === type && a.name)
+          .map((a) => String(a.name).trim());
+        // 人物：以「首句点到名字的人」为准（分镜块名单 + 项目资产名都作为候选），
+        // 首句没点名的分镜块名单才整份兜底，避免站位一张人物参考图都没有。
+        const charPool = [...new Set([...declaredChars, ...assetNamesOf('人物')])];
+        let refChars = [...new Set(charPool.filter(inOpening).map((n) => (pick('人物', n) || {}).name || n))];
+        if (!refChars.length) refChars = declaredChars;
+        // 道具：同样只看首句，首句没出现的道具不进站位图。
+        const propPool = [...new Set([...declaredProps, ...assetNamesOf('道具')])];
+        const refProps = [...new Set(propPool.filter(inOpening).map((n) => (pick('道具', n) || {}).name || n))];
+        // 场景：首句点了具体空间就用它，否则用分镜块的场景。
+        const openingScene = projectAssets
+          .filter((a) => a && a.type === '场景' && a.name && inOpening(a.name))
+          .sort((x, y) => String(y.name).length - String(x.name).length)[0];
+        const sceneAsset = pick('场景', openingScene ? openingScene.name : '') || pick('场景', sceneName);
         const plan = b.station_plan && typeof b.station_plan === 'object' ? b.station_plan : {};
         // 分镜的 station_plan 常把「门外/画外」的角色也写进人物走位（A3林清浅在房门外），
         // 而这些角色不在本块 characters 里、也没有参考图。原样进生图提示词，模型会凭空
@@ -2693,7 +2734,6 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           }).filter(Boolean).join('；');
         };
         const blockingText = stripOffCast(String(plan.blocking || '').trim());
-        const first = shots[0] || {};
         // 旧分镜没有 station_plan 时，用首镜的机位/景别补一份，站位图至少不会丢机位信息。
         const camFallback = [first.camera_angle, first.camera_movement, first.shot_type].filter(Boolean).join('，');
         const planLines = [
@@ -2704,7 +2744,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             : (refChars.length ? `人物走位：出场人物 ${refChars.join('、')}，位置与朝向按分镜画面执行` : ''),
         ].filter(Boolean);
         const stationPlan = planLines.join('\n');
-        const picture = stationStillFrame(String(first.action || first.description || first.prompt || ''), refChars);
+        // 画面正文只取首句，不再「首句太短就并入第二句」（那是站位图画面跑偏的主因）。
+        const picture = openingText.slice(0, 200);
         const id = prefix + crypto.createHash('sha1')
           .update([projectId, 'block', ep, no, sceneName].join('|')).digest('hex').slice(0, 12);
         const signature = crypto.createHash('sha1')
@@ -3467,6 +3508,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const m = s.match(/画面\s*[：:]\s*([\s\S]+)$/);
     if (m && m[1].trim()) return m[1].trim();
     return s.replace(/^[\s\S]{0,120}?出场人物\s*[：:][^\n]*?[。\n]\s*/, '').trim();
+  }
+  // 取分镜画面描述的第一句：站位图的人物/场景/道具与画面正文都只认这一句。
+  // 去掉剧本标记（▲△）、「画面：」标签与行内换行，避免把整段连续动作当成首句。
+  function firstSentenceOf(text) {
+    let s = String(text || '').replace(/\r\n?/g, '\n').trim();
+    if (!s) return '';
+    s = s.replace(/^[▲△●•·\s]+/, '').replace(/^(?:画面(?:描述)?|镜头画面)\s*[：:]\s*/, '');
+    const parts = s.split(/(?<=[。！？；;!?…])/).map((x) => x.trim()).filter(Boolean);
+    return String(parts[0] || '').replace(/[。；;\s]+$/, '').trim();
   }
   // 站位图只要「一个静态画面」：按句切分取首句；首句过短（多为纯环境）或没点到出场人物时并入第二句，
   // 不再把整段连续动作流水账塞进提示词。已有资产回填也复用这个函数（names 传该站位出场人物）。
@@ -7306,13 +7356,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         constraints.max_reference_videos = 3;
         constraints.max_reference_audios = 3;
       }
-      const zeroCost = explicit === 'openai_video'
-        ? (() => {
-            const rates = {};
-            for (const r of constraints.available_resolutions || []) rates[r] = 0;
-            return { currency: 'CREDITS', unit: 'second', rates };
-          })()
-        : undefined;
+      // 站内统一按「积分/秒」报价：H3 有独立阶梯表（前端按模型名识别），其余模型下发
+      // 与画布 Seedance 表一致的单价，避免下拉条和成片卡一直显示「待核价」。
+      const catalogCost = isH3 ? undefined : { currency: 'CREDITS', unit: 'second', rates: videoCreditRatesForModel(name) };
       models.push({
         id: provider + ':' + name,
         name,
@@ -7327,7 +7373,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         ...(rowSettings && rowSettings.region ? { region: rowSettings.region } : {}),
         capabilities,
         constraints,
-        ...(zeroCost ? { cost: zeroCost } : {}),
+        ...(catalogCost ? { cost: catalogCost } : {}),
       });
     }
     if (!models.length) {
@@ -7357,7 +7403,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const projectId = pid(req);
     const modelName = String(b.model_id || b.model || '').replace(/^[A-Za-z0-9_-]+:/, '');
     const billedDuration = Number(b.duration) || Number(remoteConfig.getLogic('video.clip_seconds', 5)) || 5;
-    const costCredits = videoCostCredits(modelName, billedDuration);
+    const costCredits = videoCostCredits(modelName, billedDuration, b.resolution);
     const balanceBefore = S.creditBalance();
     if (costCredits > 0 && balanceBefore < costCredits) {
       return fail(res, `积分不足：本次需要 ${costCredits} 积分，当前剩余 ${balanceBefore} 积分`, 402);
@@ -7604,6 +7650,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 否则刷新画布后已生成的视频会全部消失。
     if (kind === 'video' && result && Array.isArray(result.jobs)) {
       result.jobs = result.jobs.map((job) => {
+        // 画布上删掉的节点/卡片只会软删任务快照；这条记录不能再被下面按视频表
+        // 回填成“已完成”，否则刷新画布时删除过的视频又会被恢复出来。
+        if (String(job.status || '') === 'deleted') return job;
         const localId = job?.response?.local_job_id;
         if (localId == null) return job;
         let live = null;
@@ -7670,7 +7719,24 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (!job) return ok(res, { job: {} });
     ok(res, { job });
   });
-  router.delete('/jobs/:id', (req, res) => ok(res));
+  // 画布删除任务必须真正落库：只删前端内存里的任务，刷新后 /api/jobs 会把它重新拉回画布。
+  router.delete('/jobs/:id', (req, res) => {
+    const job = resolveCanvasJob(req.params.id);
+    let localId = job?.response?.local_job_id ?? null;
+    if (localId == null && /^\d+$/.test(String(req.params.id || ''))) localId = Number(req.params.id);
+    // 从画布上删除节点/卡片时只需要让历史任务不再回到画布，视频本体与素材库保留，
+    // keep_video=1 走“只软删任务快照”，避免误删已经生成好的成片。
+    const keepVideo = ['1', 'true', 'yes'].includes(String(req.query.keep_video || '').toLowerCase());
+    let videoDeleted = false;
+    if (localId != null && !keepVideo) {
+      try { videoDeleted = videoService.deleteById(db, log, localId); } catch (_) {}
+    }
+    // na_jobs 快照行软删：status=deleted 不在画布恢复白名单里，任务历史仍可追溯。
+    if (job?.id) try {
+      db.prepare("UPDATE na_jobs SET status='deleted', updated_at=? WHERE id=?").run(new Date().toISOString(), job.id);
+    } catch (_) {}
+    ok(res, { deleted: Boolean(job), video_deleted: videoDeleted });
+  });
 
   // ---------- 本集资产关联（分镜页固定人物/场景/道具） ----------
   const episodeBindingsKey = (projectId) => `episode_asset_bindings_${projectId}`;
@@ -8646,9 +8712,18 @@ ${String(text).slice(0, 30000)}`;
   router.get('/storyboard/episode-scene-occurrences/:ep', (req, res) => res.json({ occurrences: [] }));
 
   // ---------- 小说原文持久化 ----------
-  router.get('/novel', (req, res) => res.json(S.getNovel(pid(req))));
+  router.get('/novel', (req, res) => {
+    const projectId = pid(req);
+    if (isUnreadyProject(projectId)) return res.json({ ok: true, title: '', text: '', project_ready: false });
+    res.json(S.getNovel(projectId));
+  });
   router.post('/novel', (req, res) => {
-    res.json(S.saveNovel(pid(req), req.body?.title, req.body?.text));
+    const projectId = pid(req);
+    // 同剧本接口：占位项目不收写入，避免"提示保存成功、刷新却恢复原样"。
+    if (isUnreadyProject(projectId)) {
+      return res.status(409).json({ ok: false, error: '项目尚未就绪，原文没有保存，请稍后重试' });
+    }
+    res.json(S.saveNovel(projectId, req.body?.title, req.body?.text));
   });
 
   // ---------- 小说分段预览（与前端 splitNovelChapters 使用同一套章节识别规则）----------
@@ -8921,13 +8996,27 @@ function saveUpload(file, uploadDir) {
 
 // MiniMax-H3（768P）积分价目表，与前端 videoCreditEstimate 保持同一套规则。
 const H3_CREDIT_PRICES = { 4: 46.5, 5: 56.7, 6: 66.9, 7: 77.1, 8: 87.3, 9: 97.5, 10: 107.7, 11: 117.9, 30: 617.7 };
-function videoCostCredits(modelName, duration) {
+// 站内视频积分单价（每秒）：与画布 Seedance 价目一致；MiniMax-H3 仍走上面的按秒阶梯表。
+const VIDEO_CREDIT_RATES_STD = { '480P': 6.2, '576P': 10, '608P': 10, '720P': 10, '768P': 10, '1080P': 20, '1088P': 20, '2K': 20 };
+const VIDEO_CREDIT_RATES_MINI = { '480P': 3.2, '576P': 6.4, '608P': 6.4, '720P': 6.4, '768P': 6.4, '1080P': 6.4 };
+
+function videoCreditRatesForModel(modelName) {
   const name = String(modelName || '');
-  if (!/minimax[-_ ]?h3/i.test(name)) return 0;
+  return /seedance/i.test(name) && /mini/i.test(name) ? VIDEO_CREDIT_RATES_MINI : VIDEO_CREDIT_RATES_STD;
+}
+
+function videoCostCredits(modelName, duration, resolution) {
+  const name = String(modelName || '');
   const sec = Math.max(4, Math.round(Number(duration) || 5));
-  const fixed = H3_CREDIT_PRICES[sec];
-  const value = fixed != null ? fixed : 46.5 + (sec - 4) * 10.2;
-  return Math.round(value * 10) / 10;
+  if (/minimax[-_ ]?h3/i.test(name)) {
+    const fixed = H3_CREDIT_PRICES[sec];
+    const value = fixed != null ? fixed : 46.5 + (sec - 4) * 10.2;
+    return Math.round(value * 10) / 10;
+  }
+  const rates = videoCreditRatesForModel(name);
+  const tier = String(resolution || '').toUpperCase().trim();
+  const rate = Number(rates[tier] ?? rates['720P']) || 0;
+  return Math.ceil(rate * sec - 1e-9);
 }
 
 module.exports = { createNaApiRouter };

@@ -1247,7 +1247,8 @@ dialog [hidden]{display:none!important}
     };
     const metaFromRow = (row) => ({
       id: row.id, scene_name: row.scene_name, characters: row.characters, props: row.props,
-      station_num: row.station_num, prompt: row.prompt, source_heading: row.source_heading, source_prompt: row.source_prompt,
+      station_num: row.station_num, station_plan: row.station_plan || null,
+      prompt: row.prompt, source_heading: row.source_heading, source_prompt: row.source_prompt,
     });
     const blockFromShots = (shots, meta, index) => ({
       id: String(meta?.id || `sb_${stamp}_${index}`),
@@ -1255,6 +1256,7 @@ dialog [hidden]{display:none!important}
       characters: Array.isArray(meta?.characters) ? meta.characters : [],
       props: Array.isArray(meta?.props) ? meta.props : [],
       station_num: meta?.station_num ?? null,
+      station_plan: meta?.station_plan || null,
       duration: round1Page(shots.reduce((sum, s) => sum + (Number(s.duration) || 0), 0)) || 4,
       prompt: String(meta?.prompt || ''),
       shots,
@@ -1307,6 +1309,8 @@ dialog [hidden]{display:none!important}
           output.push({
             ...row,
             id: String(groups.length > 1 ? `${row.id || `sb_${stamp}_${i}`}_${gi}` : (row.id || `sb_${stamp}_${i}`)),
+            station_num: row.station_num ?? null,
+            station_plan: row.station_plan || null,
             duration: round1Page(group.seconds) || 4,
             shots: group.shots,
           });

@@ -682,6 +682,8 @@
       if(job?.quotaFailure)return job.quotaFailure;
       const text=String(message??'').trim();
       const modelId=job?.modelId||job?.settings?.model_id||job?.request?.model_id;
+      // 平台返回的错误码/请求编号/原文是给用户和服务定位用的关键信息，原样透出，不折叠成通用文案。
+      if(/平台错误码|请求编号|原文[:：]/.test(text))return text.replace(/上游|供应商|适配器/gi,'平台');
       if(isSeedanceFlatVideoModel(modelId)&&/(?:分辨率|(?:480P|960P).*通道)/i.test(text))return '当前视频生成服务暂不可用，请稍后再试。';
       // Only change displayed text; keep the original error and retry state for recovery.
       if(job?.submissionUncertain||job?.pollingUncertain||/submission[_\s-]?unknown|(?:提交|任务|超分)(?:结果|状态)?(?:仍)?(?:未|待)确认/i.test(text))return '任务状态待确认，请勿重复生成。';
@@ -2311,7 +2313,7 @@
 
       const request=item.request&&typeof item.request==='object'?item.request:{},response=item.response&&typeof item.response==='object'?item.response:{},status=storedSubmissionStatus(item.status);
 
-      job.localJobId=String(item.id||'');job.id=String(item.upstream_id||item.id||'');job.provider=String(item.provider||job.provider||'');job.model=String(item.model||job.model||'');job.status=status;job.request={...(job.request||{}),...request};job.persisted=true;job.pollAcceptedAt=Date.now();job.queueMessage='';job.error=String(item.error||'');job.url=storedSubmissionUrl(item);job.canvasNodeId=String(request.canvas_client_node_id||job.canvasNodeId||'');rememberVideoProgress(job,item.progress??response.task?.progress??response.progress);delete job.submissionUncertain;
+      job.localJobId=String(item.id||'');job.id=String(item.upstream_id||item.id||'');job.provider=String(item.provider||job.provider||'');job.model=String(item.model||job.model||'');job.status=status;job.request={...(job.request||{}),...request};job.persisted=true;job.pollAcceptedAt=Date.now();job.queueMessage='';job.error=String((item.error&&typeof item.error==='object'?(item.error.message||item.error.error||''):item.error)||item.error_message||'');job.url=storedSubmissionUrl(item);job.canvasNodeId=String(request.canvas_client_node_id||job.canvasNodeId||'');rememberVideoProgress(job,item.progress??response.task?.progress??response.progress);delete job.submissionUncertain;
 
       applyUpscaleTask(job,{...response,...item});
       applyVideoDailyQuotaFailure(job,item,response);
@@ -3156,7 +3158,7 @@
 
   <script src="/creation-storyboard-handoff.js?v=20261209-canvasfix"></script>
 
-  <script src="/video-canvas.js?v=20261205-model-alias1" onerror="window.__DREAMMAN_CANVAS_INITIALIZATION_ERROR__='画布组件加载失败，请刷新页面重试';document.dispatchEvent(new CustomEvent('dreammancanvasfailed',{detail:{message:window.__DREAMMAN_CANVAS_INITIALIZATION_ERROR__}}))"></script>
+  <script src="/video-canvas.js?v=20261216-delfix3" onerror="window.__DREAMMAN_CANVAS_INITIALIZATION_ERROR__='画布组件加载失败，请刷新页面重试';document.dispatchEvent(new CustomEvent('dreammancanvasfailed',{detail:{message:window.__DREAMMAN_CANVAS_INITIALIZATION_ERROR__}}))"></script>
 
   <script>
 
