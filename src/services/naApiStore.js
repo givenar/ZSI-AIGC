@@ -644,15 +644,14 @@ function createStore(db) {
   }
   function getScript(projectId) {
     // 读路径不再"没有项目就建一个"：项目不存在/占位符 → 返回空剧本 + project_ready:false
-    if (!findProjectRow(projectId)) {
+    const projectRow = findProjectRow(projectId);
+    if (!projectRow) {
       return { content: '', script_version: 0, script_episodes: {}, project_ready: false };
     }
     let r = get('SELECT * FROM na_scripts WHERE project_id=?', projectId);
-    if (!r) {
-      run('INSERT INTO na_scripts(project_id,content,script_episodes,script_version,updated_at) VALUES(?,?,?,?,?)',
-        projectId, '', '{}', 0, now());
-      r = get('SELECT * FROM na_scripts WHERE project_id=?', projectId);
-    }
+    // 读路径绝不建空记录：旧逻辑会在用户只是打开项目时插入一条空剧本，
+    // 之后若前端读取失败又自动保存，就会把空内容当成"用户的剧本"。
+    if (!r) r = { content: '', script_episodes: '{}', script_version: 0, updated_at: '' };
     // 历史脏数据里同一集的分集头会叠好几行（剧本页每行一个「第1集」），读的时候先折叠，
     // 保证页面加载出来是干净的一行；下次保存会自动把干净内容写回。
     const content = collapseDuplicateEpisodeHeads(r.content);
@@ -679,18 +678,30 @@ function createStore(db) {
       })(),
     };
   }
-  function saveScript(projectId, content, expectedVersion) {
-    if (!findProjectRow(projectId)) return { ok: false, project_ready: false, error: '项目不存在，未保存' };
+  function saveScript(projectId, content, expectedVersion, options = {}) {
+    const projectRow = findProjectRow(projectId);
+    if (!projectRow) return { ok: false, project_ready: false, error: '项目不存在，未保存' };
     const cur = getScript(projectId);
     // 折叠重复分集头：否则每次保存都会把「第1集」这类空标题行再存一遍。
     content = collapseDuplicateEpisodeHeads(stripChatPreamble(content));
+    // 防"看起来像内容被清空"：页面读取失败时会把空编辑器自动保存回服务端，
+    // 一旦覆盖，用户原剧本就真的没了。空内容覆盖非空内容一律拒绝，需用户显式确认清空。
+    if (!String(content || '').trim() && String(cur.content || '').trim() && options.allowEmpty !== true) {
+      return {
+        ok: false, blocked_empty_overwrite: true, script_version: cur.script_version,
+        error: '当前编辑内容为空，已阻止覆盖服务器上的剧本；如确需清空请使用「清空剧本」并二次确认。',
+      };
+    }
     if (expectedVersion != null && Number(expectedVersion) !== cur.script_version) {
       return { ok: false, error: '剧本版本冲突，请刷新后重试', script_version: cur.script_version };
     }
     const episodes = splitEpisodes(content);
     const nextV = cur.script_version + 1;
-    run('UPDATE na_scripts SET content=?, script_episodes=?, script_version=?, updated_at=? WHERE project_id=?',
-      content, stringify(episodes), nextV, now(), projectId);
+    // 归属以项目所有者为准：历史上大量剧本行的 account_id 被写成了本地测试账号，
+    // 会导致按账号排查/隔离审计时对不上。保存时顺手纠正。
+    const ownerId = String(projectRow.account_id || '') || currentAccountId();
+    run('UPDATE na_scripts SET content=?, script_episodes=?, script_version=?, updated_at=?, account_id=? WHERE project_id=?',
+      content, stringify(episodes), nextV, now(), ownerId, projectId);
     return { ok: true, script_version: nextV };
   }
   // 「第1集 / 第1集 / 第1集《标题》」这类叠在一起的分集头，会让剧本页每行蹦出一个「第1集」，

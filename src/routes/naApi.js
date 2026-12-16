@@ -2139,6 +2139,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const projectId = pid(req);
     // 项目还没就绪：不建假记录，直接告诉前端"还没有内容"，等真实 id 到了再读。
     if (isUnreadyProject(projectId)) return res.json({ content: '', script_version: 0, script_episodes: {}, project_ready: false });
+    // 显式区分「项目不存在」「不是我的项目」「我的项目但还没有剧本」：
+    // 旧逻辑把后两种都返回空内容，页面看起来就像"剧本被清空了"。
+    const row = db.prepare('SELECT account_id FROM na_projects WHERE id=?').get(projectId);
+    if (!row) return res.status(404).json({ ok: false, error: '项目不存在或已被删除', project_ready: false });
+    if (String(row.account_id || '') !== String(requestContext.currentAccountId() || '')) {
+      return res.status(403).json({ ok: false, error: '当前账号无权访问该项目', project_ready: false });
+    }
     res.json(S.getScript(projectId));
   });
   router.post('/script', (req, res) => {
@@ -2149,7 +2156,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       try { log.warnw && log.warnw('自动保存跳过：缺少 projectId', { route: 'POST /api/script' }); } catch (_) {}
       return res.json({ ok: true, skipped: true, project_ready: false, script_version: 0 });
     }
-    const r = S.saveScript(projectId, String(req.body?.content || ''), req.body?.expected_script_version);
+    const row = db.prepare('SELECT account_id FROM na_projects WHERE id=?').get(projectId);
+    if (!row) return res.status(404).json({ ok: false, error: '项目不存在或已被删除' });
+    if (String(row.account_id || '') !== String(requestContext.currentAccountId() || '')) {
+      return res.status(403).json({ ok: false, error: '当前账号无权写入该项目' });
+    }
+    const r = S.saveScript(projectId, String(req.body?.content || ''), req.body?.expected_script_version, { allowEmpty: req.body?.allow_empty === true });
+    // 空内容覆盖非空剧本：返回 409，让前端明确提示而不是显示"已自动保存"。
+    if (r && r.blocked_empty_overwrite) return res.status(409).json(r);
     res.json(r);
   });
 

@@ -1150,6 +1150,13 @@
 
   // ── 初始化：从自有 API 读取当前项目的剧本 ───────────────────────
   let scriptInitSeq = 0;
+  // 账号会话异常时，把原因写进页面状态栏，而不是只弹一个提示、
+  // 让编辑器停在空白（用户会以为剧本被清空）。
+  window.__DREAMMAN_BOOT_FAILURE__ = (message) => {
+    const msg = String(message || '账号会话异常');
+    setSaveState('账号会话异常：' + msg, 'error');
+    try { statusEl.textContent = msg + '（内容仍在服务器上，确认账号后刷新即可恢复）'; } catch (_) {}
+  };
   // 首屏读取：等真实项目 id + 3 次重试。一次失败就留空会让用户以为剧本丢了，
   // 最终失败也明确提示（而不是静默空白）。
   async function loadScriptFromServer() {
@@ -1163,7 +1170,11 @@
     for (let attempt = 0; attempt < 3 && !data; attempt += 1) {
       try {
         const r = await fetch('/api/script?projectId=' + encodeURIComponent(requireProjectId()), { cache: 'no-store' });
-        if (!r.ok) throw new Error('读取剧本失败（HTTP ' + r.status + '）');
+        if (!r.ok) {
+          let detail = null;
+          try { detail = await r.json(); } catch (_) {}
+          throw new Error(detail?.error || ('读取剧本失败（HTTP ' + r.status + '）'));
+        }
         data = await r.json();
       } catch (error) {
         lastError = error;
@@ -1175,6 +1186,22 @@
       setSaveState('读取剧本失败，请刷新重试', 'error');
       statusEl.textContent = lastError?.message || '读取剧本失败，请刷新重试';
       showToast(lastError?.message || '读取剧本失败，请刷新重试', 5000);
+      return;
+    }
+    // 服务端明确告知项目不存在 / 无权限时，不能显示成"空剧本"，
+    // 否则用户会以为剧本被清空了（实际是账号或项目不对）。
+    if (data.ok === false) {
+      const msg = data.error || '项目不存在或当前账号无权访问';
+      setSaveState('无法读取剧本：' + msg, 'error');
+      statusEl.textContent = msg;
+      showToast(msg + '（内容仍在服务器上，请确认左上角账号与项目是否选对）', 7000);
+      return;
+    }
+    if (data.project_ready === false) {
+      const msg = '项目未就绪或不属于当前账号，未读取到剧本（不是剧本被清空）';
+      setSaveState('项目未就绪', 'error');
+      statusEl.textContent = msg;
+      showToast(msg, 6000);
       return;
     }
     // 项目 id 晚到的那次读取可能比用户的输入更晚返回：这时不能拿服务端内容
@@ -1437,7 +1464,7 @@
     }
   }
 
-  async function persistScriptSnapshot(content, _retried) {
+  async function persistScriptSnapshot(content, _retried, allowEmpty) {
     if (content === lastEditorSnapshot) return { ok: true };
     // 没有真实项目 id 时绝不写：服务端会按 __AUTO__/空串建一份假记录，
     // 看起来"保存成功"，刷新回真项目就全没了。
@@ -1451,10 +1478,18 @@
       const response = await fetch('/api/script', {
         method:  'POST',
         headers: {'Content-Type': 'application/json'},
-        body:    JSON.stringify({ projectId: pid, content, expected_script_version: scriptVersion }),
+        body:    JSON.stringify({ projectId: pid, content, expected_script_version: scriptVersion, allow_empty: !!allowEmpty }),
       });
       let data = null;
       try { data = await response.json(); } catch (_) {}
+      if (response.status === 409 && data?.blocked_empty_overwrite) {
+        // 服务器上已有剧本，而当前编辑器是空的（通常是读取失败后误保存）。
+        // 必须由用户明确确认才能清空，避免"一刷新内容就没了"。
+        const ok = window.confirm('服务器上已有剧本，但当前页面内容为空。\n\n这通常是读取失败导致的，继续保存会清空服务器上的剧本。\n\n确定要清空吗？取消则保留服务器内容。');
+        if (ok) return persistScriptSnapshot(content, _retried, true);
+        setSaveState('已阻止清空服务器上的剧本', 'error');
+        return { ok: false, error: '已阻止用空内容覆盖服务器剧本（如需清空请再确认一次）' };
+      }
       if (!response.ok || data?.ok === false) {
         // 版本冲突 = 后台（小说转剧本队列或另一个标签页）已写入新版本。
         // 不丢弃用户编辑：合并最新内容后重试一次。
@@ -1462,6 +1497,7 @@
         if (conflict && !_retried && await rebaseFromServer()) {
           return persistScriptSnapshot(rebuildFull(), true);
         }
+        setSaveState('保存失败：' + (data?.error || response.statusText || '未知原因'), 'error');
         return { ok: false, error: data?.error || response.statusText || '保存失败' };
       }
       scriptVersion = data.script_version;

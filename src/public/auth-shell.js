@@ -445,6 +445,24 @@
     destination = 'login', preserveNext = true, expectedAccountId = activeAccountId,
   } = {}) {
     if (sessionInvalidating) return;
+    // 15 秒内已经因为会话问题跳转过一次：不再跳，避免"刷新→跳首页→再刷新"的死循环
+    // （页面数据不加载，用户会误以为剧本/资产被清空了）。改为在页面内提示，手动处理。
+    let redirectGuardHit = false;
+    try {
+      const key = 'dreamman-session-redirect-guard';
+      const last = Number(sessionStorage.getItem(key) || 0);
+      if (Date.now() - last < 15000) redirectGuardHit = true;
+      else sessionStorage.setItem(key, String(Date.now()));
+    } catch {}
+    if (redirectGuardHit) {
+      activeAccountId = '';
+      activeAccount = null;
+      window.__DREAMMAN_ACCOUNT__ = null;
+      document.documentElement.dataset.sessionInvalidated = 'true';
+      if (!accountReadySettled) failAccountReady(new Error(message));
+      showAccountFailure(new Error(message + '（已停止自动跳转，请手动切换/重新登录账号后重试，页面数据不会丢失）'));
+      return;
+    }
     sessionInvalidating = true;
     if (destination === 'login') {
       try { sessionStorage.setItem('dreamman-login-notice', '登录已失效或账号已在其他设备登录，请重新登录。同一账号只允许一处登录。'); } catch {}
@@ -655,8 +673,10 @@
       return false;
     }
     if (activeAccountId && activeAccountId !== nextAccountId) {
-      invalidateSession('检测到账号已切换，正在打开新账号的安全工作区。', {destination:'home'});
-      return false;
+      // 以服务器当前会话为准：更新本地记录后继续渲染，不再整页跳转。
+      // 旧逻辑在这里跳首页，配合多标签页广播会形成反复刷新的死循环，页面永远读不到数据。
+      try { localStorage.setItem('na_active_account_id', nextAccountId); } catch {}
+      activeAccountId = nextAccountId;
     }
     activeAccountId = nextAccountId;
     activeAccount = account;
