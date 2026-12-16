@@ -264,6 +264,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
 
   // ---- 多用户数据隔离：请求级鉴权 + 项目归属校验 ----
   const requestContext = require('../services/requestContext.js');
+  const videoCapabilityService = require('../services/videoCapabilityService.js');
+  const videoPromptService = require('../services/videoPromptService.js');
   // 无需登录/无需归属校验的公开接口（配置、模型列表、支付配置等公共数据）。
   const PUBLIC_PATHS = new Set([
     '/config/public', '/license/status', '/license/profile',
@@ -271,6 +273,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     '/recharge/config', '/recharge/packages', '/recharge/orders', '/recharge/redeem',
     '/skills/community', '/public-library/assets', '/reference-packs',
     '/credit/estimate',
+    // 能力表管理接口自身用管理端 token 鉴权（requireAdminToken），不走普通用户会话。
+    '/admin/video-capabilities',
   ]);
   router.use((req, res, next) => {
     const p = String(req.path || '');
@@ -1859,8 +1863,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const p = projectId ? S.getProject(projectId) : null;
     const proj = p ? { ...p, ...(p.creative || {}) } : {};
     const resolved = styleService.resolveStyle(proj);
+    // purpose=video：分镜 → 视频画布的「前置风格」必须用视频口径，
+    // 不能把资产图的「定妆照 / 三视图 / 纯白无景背景」带进视频提示词。
+    if (String(req.query.purpose || '').toLowerCase() === 'video') {
+      return res.json({
+        ok: true,
+        purpose: 'video',
+        style_key: (resolved.style.key || ''),
+        style_name: (resolved.style.name || ''),
+        style_text: videoPromptService.videoStylePrompt(proj),
+      });
+    }
     res.json({
       ok: true,
+      purpose: 'asset',
       style_key: (resolved.style.key || ''),
       style_name: (resolved.style.name || ''),
       asset_style_zh: styleService.assetStyleText(proj),
@@ -8044,6 +8060,28 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return 4;
   }
 
+  // 管理端口令：优先读环境变量 NA_ADMIN_TOKEN，其次读 na_config 的 admin.token。
+  // north-admin 的管理员会话 token 也可以直接放行（同一张 admin_sessions 表）。
+  function requireAdminToken(req, res) {
+    const provided = String(req.headers['x-admin-token'] || req.query.admin_token || '').trim();
+    let expected = String(process.env.NA_ADMIN_TOKEN || '').trim();
+    if (!expected) {
+      try {
+        const row = db.prepare("SELECT value FROM na_config WHERE key = 'admin.token'").get();
+        expected = String(row?.value || '').trim();
+      } catch (_) {}
+    }
+    if (expected && provided && provided === expected) return true;
+    if (provided) {
+      try {
+        const session = db.prepare('SELECT * FROM admin_sessions WHERE token = ?').get(provided);
+        if (session && new Date(session.expires_at).getTime() > Date.now()) return true;
+      } catch (_) {}
+    }
+    fail(res, '需要管理员权限', 403);
+    return false;
+  }
+
   // ---------- 模型能力 ----------
   router.get('/asset-image-models', asyncRoute(async (req, res) => {
     let models = [];
@@ -8066,106 +8104,76 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       station_models: models, models,
     });
   }));
+  // ===== 统一模型能力表（唯一数据源，版本化，管理后台可编辑）=====
+  // 背景：新接入通道只填了 base_url/model，ai_service_configs.settings 是空的，
+  // 能力接口退回空数组/0，前端表现为「比例空白 / 时长分辨率不支持 / 最多 0 个参考图」。
+  // 这里改读 services/videoCapabilityService.js 的登记表，未登记就明确标记，绝不退化成 0。
   router.get('/models/capabilities', (req, res) => {
-    const parseModelList = (value) => {
-      if (Array.isArray(value)) return value.map(String).filter(Boolean);
-      const text = String(value || '').trim();
-      if (!text) return [];
-      if (text.startsWith('[')) {
-        try {
-          const parsed = JSON.parse(text);
-          if (Array.isArray(parsed)) return parsed.map(String).filter(Boolean);
-        } catch (_) {}
-      }
-      return [text];
-    };
-    let rows = [];
     try {
-      rows = db.prepare("SELECT * FROM ai_service_configs WHERE service_type = 'video' AND is_active = 1 AND deleted_at IS NULL ORDER BY priority DESC, id").all();
-    } catch (_) {}
-    const models = [];
-    for (const row of rows) {
-      const names = parseModelList(row.model);
-      const name = String(row.default_model || '').trim() || names[0] || '';
-      if (!name) continue;
-      const provider = String(row.provider || '').trim() || 'metaso';
-      const explicit = String(row.api_protocol || '').trim().toLowerCase();
-      const isH3 = explicit === 'minimax_h3' || /minimax[-_ ]?h3/i.test(name);
-      // 渠道型配置（飞拓 fanke / OpenAI Video 中转站 / pipi 网关）：每条记录一个型号，规格存在 settings 里
-      let rowSettings = null;
-      try {
-        rowSettings = typeof row.settings === 'string' ? JSON.parse(row.settings || '{}') : (row.settings || {});
-      } catch (_) { rowSettings = null; }
-      let fankeSpec = null;
-      if (explicit === 'fanke' || explicit === 'openai_video' || explicit === 'pipi') {
-        fankeSpec = rowSettings && (rowSettings.resolutions || rowSettings.durations) ? rowSettings : null;
-      }
-      const capabilities = isH3
-        ? ['text_to_video', 'image_to_video', 'first_frame', 'last_frame', 'multi_reference', 'reference_video', 'reference_audio']
-        : ['text_to_video', 'image_to_video', 'first_frame', 'multi_reference'];
-      const constraints = {
-        input_types: isH3
-          ? ['text', 'image', 'first_frame', 'last_frame', 'ref_videos', 'audio_urls']
-          : ['text', 'image', 'first_frame'],
-        max_prompt_chars: 2000,
-      };
-      if (fankeSpec) {
-        const up = (v) => Array.isArray(v) ? v.map(x => String(x).toUpperCase()) : [];
-        constraints.durations = Array.isArray(fankeSpec.durations) ? fankeSpec.durations : [];
-        constraints.duration_min = constraints.durations[0] || 1;
-        constraints.duration_max = constraints.durations[constraints.durations.length - 1] || 30;
-        constraints.available_resolutions = up(fankeSpec.resolutions);
-        constraints.resolutions = up(fankeSpec.resolutions);
-        constraints.ratios = Array.isArray(fankeSpec.ratios) ? fankeSpec.ratios : [];
-        constraints.max_reference_images = Number(fankeSpec.max_image_refs) || 0;
-        constraints.max_reference_videos = Number(fankeSpec.max_video_refs) || 0;
-        constraints.max_reference_audios = Number(fankeSpec.max_audio_refs) || 0;
-        constraints.max_prompt_chars = Number(fankeSpec.prompt_max_chars) || 2000;
-        capabilities.push('reference_video', 'reference_audio', 'multi_reference');
-        constraints.input_types = ['text','image','first_frame','ref_videos','audio_urls'];
-        if (explicit === 'openai_video' && fankeSpec.frames !== false) {
-          for (const cap of ['first_frame', 'last_frame']) if (!capabilities.includes(cap)) capabilities.push(cap);
-          constraints.input_types = ['text','image','first_frame','last_frame','ref_videos','audio_urls'];
-        }
-      } else if (isH3) {
-        constraints.durations = Array.from({ length: 12 }, (_, i) => i + 4);
-        constraints.duration_min = 4;
-        constraints.duration_max = 15;
-        constraints.available_resolutions = ['768P', '2K'];
-        constraints.resolutions = ['768P', '2K'];
-        constraints.ratios = ['16:9', '9:16', '4:3', '3:4', '1:1'];
-        constraints.max_reference_images = 9;
-        constraints.max_reference_videos = 3;
-        constraints.max_reference_audios = 3;
-      }
-      // 站内统一按「积分/秒」报价：H3 有独立阶梯表（前端按模型名识别），其余模型下发
-      // 与画布 Seedance 表一致的单价，避免下拉条和成片卡一直显示「待核价」。
-      const catalogCost = isH3 ? undefined : { currency: 'CREDITS', unit: 'second', rates: videoCreditRatesForModel(name) };
-      models.push({
-        id: provider + ':' + name,
-        name,
-        // label 用渠道配置里的显示名（如「Pipi · Seedance 2.0（海外）」），不要退回模型 ID，
-      // 否则视频模型下拉里分不出国内/海外线路。
-      label: (rowSettings && rowSettings.display_name) || (fankeSpec && fankeSpec.display_name) || name,
-        model: name,
-        provider,
-        kind: 'video',
-        channel_id: row.id,
-        availability: 'ready',
-        ...(rowSettings && rowSettings.region ? { region: rowSettings.region } : {}),
-        capabilities,
-        constraints,
-        ...(catalogCost ? { cost: catalogCost } : {}),
+      const catalog = videoCapabilityService.list(db, { includeCost: true });
+      const models = catalog.models.map((entry) => {
+        const isH3 = /minimax[-_ ]?h3/i.test(String(entry.model || ''));
+        return {
+          ...entry,
+          ...(isH3 ? {} : { cost: entry.cost || { currency: 'CREDITS', unit: 'second', rates: videoCreditRatesForModel(entry.model) } }),
+        };
       });
+      res.json({ models, capability_version: catalog.version, capability_warnings: catalog.warnings });
+    } catch (e) {
+      try { log.errorw && log.errorw('模型能力表读取失败', { error: e.message }); } catch (_) {}
+      res.json({ models: [], capability_version: '', capability_warnings: [{ model: '*', status: 'error', notes: e.message }] });
     }
-    if (!models.length) {
-      models.push({ id: 'video-auto', name: '自动（自有模型）', model: 'auto', provider: 'qingman', kind: 'video', availability: 'ready',
-        capabilities: ['text_to_video', 'image_to_video', 'first_frame', 'multi_reference'],
-        constraints: { input_types: ['text', 'image', 'first_frame'], available_resolutions: ['768P', '1080P'], duration_max: 30 } });
-    }
-    res.json({ models });
   });
-
+  // 管理后台：能力表读写（需管理端 token；只读列表走上面的公开接口）
+  router.get('/admin/video-capabilities', (req, res) => {
+    if (!requireAdminToken(req, res)) return;
+    const catalog = videoCapabilityService.list(db);
+    ok(res, { models: catalog.models, version: catalog.version, warnings: catalog.warnings });
+  });
+  router.put('/admin/video-capabilities', (req, res) => {
+    if (!requireAdminToken(req, res)) return;
+    const body = req.body || {};
+    const rows = Array.isArray(body.models) ? body.models : [];
+    if (!rows.length) return fail(res, '缺少 models');
+    const now = new Date().toISOString();
+    const stmt = db.prepare(`UPDATE na_video_model_capabilities SET
+      display_name=COALESCE(?, display_name), modes=COALESCE(?, modes), ratios=COALESCE(?, ratios),
+      durations=COALESCE(?, durations), resolutions=COALESCE(?, resolutions),
+      default_ratio=COALESCE(?, default_ratio), default_duration=COALESCE(?, default_duration),
+      default_resolution=COALESCE(?, default_resolution), limits=COALESCE(?, limits),
+      max_prompt_chars=COALESCE(?, max_prompt_chars), supports_audio=COALESCE(?, supports_audio),
+      status=COALESCE(?, status), source='manual', notes=COALESCE(?, notes), updated_at=?
+      WHERE capability_key=?`);
+    let changed = 0;
+    for (const row of rows) {
+      const key = String(row.capability_key || row.key || '').trim();
+      const model = String(row.model || '').trim();
+      if (!key && !model) continue;
+      const target = db.prepare('SELECT capability_key FROM na_video_model_capabilities WHERE capability_key = ? OR model = ? LIMIT 1').get(key || model, model || key);
+      if (!target) continue;
+      const limits = row.limits && typeof row.limits === 'object' ? JSON.stringify(row.limits) : null;
+      const toJson = (v) => (v == null ? null : JSON.stringify(Array.isArray(v) ? v : [v]));
+      const result = stmt.run(
+        row.display_name == null ? null : String(row.display_name),
+        toJson(row.modes), toJson(row.ratios), toJson(row.durations),
+        Array.isArray(row.resolutions) ? JSON.stringify(row.resolutions.map((x) => String(x).toUpperCase())) : (row.resolutions == null ? null : JSON.stringify([String(row.resolutions).toUpperCase()])),
+        row.default_ratio == null ? null : String(row.default_ratio),
+        row.default_duration == null ? null : Number(row.default_duration),
+        row.default_resolution == null ? null : String(row.default_resolution).toUpperCase(),
+        limits,
+        row.max_prompt_chars == null ? null : Number(row.max_prompt_chars),
+        row.supports_audio == null ? null : (row.supports_audio ? 1 : 0),
+        row.status == null ? null : String(row.status),
+        row.notes == null ? null : String(row.notes),
+        now,
+        target.capability_key,
+      );
+      if (result.changes) changed += result.changes;
+    }
+    const version = videoCapabilityService.bumpVersion(db);
+    const catalog = videoCapabilityService.list(db);
+    ok(res, { changed, version, warnings: catalog.warnings, models: catalog.models });
+  });
   // 画布参考素材上传：保存到本机并通过 /static 暴露为公网地址，供 MiniMax 等云端模型拉取
   router.post('/video/upload', upload.single('file'), (req, res) => {
     if (!req.file) return fail(res, '缺少文件');
@@ -8227,6 +8235,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       }
       // 创作设定注入：风格前缀/后缀 + 项目画幅（用户手写提示词只追加，不覆盖）
       const videoStyle = styled('video', projectId, b.prompt || '');
+      // 视频提示词独立清洗（不复用资产图拼装）：去掉「定妆照/三视图/纯白无景背景」前缀
+      // 与「第N集 / 当前场景： / 出现人物： / 道具： / 站位图：」内部标签，并保持幂等。
+      const promptInspection = videoPromptService.inspectVideoPrompt(videoStyle.prompt || '');
+      const cleanPrompt = promptInspection.cleaned;
       const projectRatio = (S.getProjectSettings(projectId) || {}).aspect_ratio || '';
       // 分辨率必须落在该模型实际支持的档位，否则上游直接 400：
       // 飞拓「满血 480-720p」只收 480p/720p，pipi happywan 只收 1080p。
@@ -8247,12 +8259,50 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           return allowed.slice().sort((a, b2) => Math.abs(order.indexOf(a) - wi) - Math.abs(order.indexOf(b2) - wi))[0] || allowed[0];
         } catch (_) { return want; }
       };
+      // 提交前本地预检：能力未登记 / 参考素材超限 / 参数不在档位 / 提示词超长一律不提交，
+      // 避免白占额度和排队（失败不扣费的既有规则不变）。
+      const requestedRefs = [
+        ...referenceImages.map(() => ({ kind: 'image' })),
+        ...referenceVideos.map(() => ({ kind: 'video' })),
+        ...referenceAudios.map(() => ({ kind: 'audio' })),
+      ];
+      // 只对有登记记录的模型做门禁：未登记的历史模型（如 metaso 内置型号）保持原有提交路径，
+      // 避免把存量生成能力误伤成「能力未登记不可提交」。
+      const capabilityEntry = videoCapabilityService.resolve(db, modelName);
+      const gate = capabilityEntry
+        ? videoCapabilityService.preflight(db, {
+          model: modelName,
+          prompt: cleanPrompt,
+          ratio: b.ratio || projectRatio,
+          duration: billedDuration,
+          resolution: b.resolution,
+          refs: requestedRefs,
+          mode: String(b.mode || b.generate_type || 'multi_reference'),
+        })
+        : { ok: true, errors: [], notices: [], corrected: { ratio: b.ratio || projectRatio, duration: billedDuration, resolution: b.resolution } };
+      // dry_run：只做能力预检与提示词清洗，不提交、不扣费（供前端「提交前预检」与自动化校验使用）。
+      if (b.dry_run === true || b.dry_run === 1 || b.dry_run === '1') {
+        try { S.updateJob(job.id, { status: 'done', response: { dry_run: true, applied: gate.corrected, notices: gate.notices, prompt_notices: promptInspection.issues } }); } catch (_) {}
+        return ok(res, {
+          dry_run: true, ok: gate.ok,
+          errors: gate.errors, notices: gate.notices,
+          applied: gate.corrected,
+          prompt_notices: promptInspection.issues,
+          prompt_preview: cleanPrompt.slice(0, 1200),
+          capability: { model: gate.capability?.model, status: gate.capability?.capability_status },
+        });
+      }
+      if (!gate.ok) {
+        const message = gate.errors.map((item) => item.message).join('；');
+        try { S.updateJob(job.id, { status: 'failed', error: message }); } catch (_) {}
+        return fail(res, message, 400, { code: gate.errors[0] && gate.errors[0].code, errors: gate.errors });
+      }
       const g = videoService.createGeneration(db, log, {
-        prompt: videoStyle.prompt,
+        prompt: cleanPrompt,
         model: modelName || undefined,
-        duration: b.duration || remoteConfig.getLogic('video.clip_seconds', 5),
-        aspect_ratio: b.ratio || projectRatio || remoteConfig.getLogic('image.aspect_ratio', '16:9'),
-        resolution: pickResolutionForModel(modelName, b.resolution),
+        duration: gate.corrected.duration || billedDuration,
+        aspect_ratio: gate.corrected.ratio || projectRatio || remoteConfig.getLogic('image.aspect_ratio', '16:9'),
+        resolution: pickResolutionForModel(modelName, gate.corrected.resolution),
         image_url: startFrame || undefined,
         first_frame_url: startFrame || undefined,
         last_frame_url: endFrame || undefined,
@@ -8273,7 +8323,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       }
       ok(res, { prompt_id: job.id, task_id: job.id, local_job_id: g?.id || job.id,
         status: 'submitted', reserved_credits: costCredits, charged_credits: costCredits,
-        remaining_credits: remainingCredits, progress: 0 });
+        remaining_credits: remainingCredits, progress: 0,
+        applied: gate.corrected, notices: gate.notices, prompt_notices: promptInspection.issues });
     } catch (e) {
       // 提交阶段失败必须把任务落成 failed，否则前端批量状态只能读到 pending，卡片会一直停在 30%
       try { S.updateJob(job.id, { status: 'failed', error: e.message || '视频提交失败' }); } catch (_) {}
@@ -8294,6 +8345,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const status = String(live.status || 'processing');
         if (status === 'failed') { try { S.settleVideoBilling(localId, { refund: true }); } catch (_) {} }
         const url = live.video_url || (live.local_path ? '/static/' + String(live.local_path).replace(/^[/\\]+/, '') : '');
+        const failure = live.error_msg ? videoCapabilityService.classifyFailure(live.error_msg) : null;
         tasks[id] = {
           status,
           local_job_id: localId,
@@ -8302,6 +8354,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           progress: status === 'completed' || status === 'failed' ? 100 : 60,
           error_message: live.error_msg || undefined,
           error: live.error_msg ? { message: live.error_msg } : undefined,
+          error_code: failure ? failure.error_code : undefined,
+          request_id: failure ? failure.request_id : undefined,
+          failure_kind: failure ? failure.kind : undefined,
+          retryable: failure ? failure.retryable : undefined,
+          user_message: failure ? failure.user_message : undefined,
+          suggestions: failure ? failure.suggestions : undefined,
         };
         return;
       }
@@ -8372,6 +8430,17 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         remaining_credits: S.creditBalance(),
       };
     }
+    // 失败分类：审核未通过 / 积分不足 / 其它。只做识别与解释，不做任何绕过审核的改写。
+    const failure = live.error_msg ? videoCapabilityService.classifyFailure(live.error_msg) : null;
+    const promptText = String(live.prompt || '');
+    const promptDigest = promptText
+      ? require('crypto').createHash('sha256').update(promptText).digest('hex').slice(0, 12) : '';
+    const refIds = (() => {
+      try {
+        const list = JSON.parse(live.reference_image_urls || '[]');
+        return Array.isArray(list) ? list.map((u) => String(u).split('/').pop()).filter(Boolean) : [];
+      } catch (_) { return []; }
+    })();
     res.json({
       local_job_id: localId,
       task: {
@@ -8381,6 +8450,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         progress,
         error_message: live.error_msg || undefined,
         error: live.error_msg ? { message: live.error_msg } : undefined,
+        error_code: failure ? failure.error_code : undefined,
+        request_id: failure ? failure.request_id : undefined,
+        failure_kind: failure ? failure.kind : undefined,
+        retryable: failure ? failure.retryable : undefined,
+        user_message: failure ? failure.user_message : undefined,
+        suggestions: failure ? failure.suggestions : undefined,
+        prompt_digest: promptDigest || undefined,
+        reference_ids: refIds,
+        model: live.model || undefined,
+        provider: live.provider || undefined,
       },
       billing,
     });
@@ -9077,12 +9156,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   router.get('/storyboard', (req, res) => {
     const projectId = pid(req);
     const doc = S.getStoryboard(projectId);
+    // 历史数据里 inherited_prompt 存的是资产图风格段（定妆照/纯白无景背景），
+    // 读出来先清洗，保证分镜 → 视频画布的前置提示词不再带资产图话术。
+    doc.inherited_prompt = videoPromptService.sanitizeVideoPrompt(doc.inherited_prompt || '');
     res.json({ ok: true, ...doc, episodes: normalizeStoryboardEpisodes(doc.episodes, assetsByCategory(projectId)) });
   });
   // 轻量更新前置提示词（不改分镜正文、不递增版本）
   router.post('/storyboard/inherited-prompt', (req, res) => {
     const doc = S.getStoryboard(pid(req));
-    doc.inherited_prompt = String(req.body?.inherited_prompt || '');
+    doc.inherited_prompt = videoPromptService.sanitizeVideoPrompt(String(req.body?.inherited_prompt || ''));
     S.saveStoryboard(pid(req), doc);
     ok(res, { inherited_prompt: doc.inherited_prompt });
   });
@@ -9099,7 +9181,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const scenes = enrichScenesWithAssets(normalizeStoryboardScenes(req.body?.scenes), assetsByCategory(projectId));
     doc.episodes[ep] = scenes;
     doc.episode_rev[ep] = currentRev + 1;
-    if (req.body?.inherited_prompt != null) doc.inherited_prompt = String(req.body.inherited_prompt);
+    if (req.body?.inherited_prompt != null) doc.inherited_prompt = videoPromptService.sanitizeVideoPrompt(String(req.body.inherited_prompt));
     S.saveStoryboard(projectId, doc);
     // 转分镜保存后立刻按分镜块规划站位并自动出图（只补缺图，参考人物/场景资产图）。
     scheduleStationAutoImages(projectId, requestContext.currentAccountId() || '');
