@@ -860,6 +860,29 @@
     novelDirty = false;
     boundProjectId = requireProjectId();
     novelSaveState('内容已加载', 'saved');
+    // 小说原文为空但项目里已有剧本时，明确说明"不是内容被清空"，并给出剧本页入口。
+    if (!String(fullContent || '').trim()) void noticeScriptInstead();
+  }
+
+  async function noticeScriptInstead() {
+    if (document.getElementById('novel-script-notice')) return;
+    try {
+      const r = await fetch('/api/script?projectId=' + encodeURIComponent(requireProjectId()), { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      const content = String(d.content || '').trim();
+      if (!content) return;
+      const eps = Object.keys(d.script_episodes || {}).length;
+      const box = document.createElement('div');
+      box.id = 'novel-script-notice';
+      box.style.cssText = 'margin:8px 12px;padding:10px 12px;border:1px solid #8a6d3b;border-radius:8px;background:#2e2718;color:#ffe1a8;font-size:13px;line-height:1.6';
+      const pid = requireProjectId();
+      box.innerHTML = '本项目没有小说原文，但已有剧本' + (eps ? '（' + eps + ' 集）' : '') + '，共 ' + content.length
+        + ' 字。<b>小说页为空不代表内容丢失</b>。'
+        + '<a href="/script?projectId=' + encodeURIComponent(pid) + '" style="color:#ffd479;text-decoration:underline;margin-left:6px">前往剧本页查看</a>';
+      const host = textEl.closest('section') || textEl.parentElement;
+      if (host) host.insertBefore(box, host.firstChild);
+    } catch (_) {}
   }
   void loadNovel();
   // 项目 id 晚到（新建项目后异步就绪）：用户还没动过内容时补一次加载；
