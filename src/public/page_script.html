@@ -801,17 +801,28 @@
     return projectIdForApi;
   }
   function waitProjectId(timeoutMs) {
+    // 轮询等待：URL 上的 projectId 有时是页面加载后才被补上的（SPA 跳转/改写地址栏），
+    // 只等一个事件会永远等不到，页面就停在空白。这里每 250ms 重新解析一次。
     return new Promise((resolve) => {
-      if (requireProjectId()) return resolve(projectIdForApi);
+      const limit = timeoutMs || 8000;
+      const started = Date.now();
       let done = false;
-      const finish = () => {
+      const finish = (pid) => {
         if (done) return;
         done = true;
-        window.removeEventListener('na:project-id-ready', finish);
-        resolve(requireProjectId());
+        window.removeEventListener('na:project-id-ready', onReady);
+        resolve(pid);
       };
-      window.addEventListener('na:project-id-ready', finish);
-      setTimeout(finish, timeoutMs || 8000);    });
+      const onReady = () => { const pid = requireProjectId(); if (pid) finish(pid); };
+      window.addEventListener('na:project-id-ready', onReady);
+      const tick = () => {
+        const pid = requireProjectId();
+        if (pid) return finish(pid);
+        if (Date.now() - started >= limit) return finish('');
+        setTimeout(tick, 250);
+      };
+      tick();
+    });
   }
   // 本页有 6 处跳转（资产生成 / 分镜页）都走 workflowWithProject。bridge 在项目 id
   // 还没就绪时不会补 projectId，目标页就会被服务端当成一个新项目——看起来就是空白页。
@@ -1183,7 +1194,9 @@
         setSaveState('项目未就绪，请刷新重试', 'error');
         try {
           statusEl.textContent = '未识别到项目 ID（地址栏 projectId='
-            + (new URLSearchParams(location.search).get('projectId') || '空') + '），请从项目中心重新进入';
+            + (new URLSearchParams(location.search).get('projectId') || '空') + '，解析结果='
+            + (pidFromLocation() || '空') + '，href=' + location.href
+            + '），请从项目中心重新进入';
         } catch (_) {}
       }
       return;
@@ -1286,6 +1299,14 @@
       void loadScriptFromServer();
     } catch (_) {}
   }, 3000);
+  // 项目 id 晚到时的二次尝试：地址栏里出现 projectId 后再补读一次。
+  setTimeout(() => {
+    try {
+      if (window.__scriptLoadOk) return;
+      if (!requireProjectId()) return;
+      void loadScriptFromServer();
+    } catch (_) {}
+  }, 9000);
   // 项目 id 晚到（新建项目后异步就绪）：用户还没动过剧本就补一次加载；
   // 已经输入过内容则不再覆盖，直接把这些内容存进真实项目。
   window.addEventListener('na:project-id-ready', () => {
