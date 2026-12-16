@@ -1251,37 +1251,58 @@
     let parsed = {};
     let content = String(data.content || '');
     scriptVersion = Number(data.script_version) || 0;
-    const apiEps = data.script_episodes || {};
-    const apiKeys = Object.keys(apiEps).filter(k => /^\d+$/.test(k) && Number(k) >= 1);
-    parsed = apiKeys.length ? apiEps : parseEpisodes(content);
-    scriptPreamble = splitScriptEpisodes(content).preamble;
-
-    const allNums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
-    for (const key of Object.keys(episodeContents)) delete episodeContents[key];
-    allNums.forEach(n => { episodeContents[n] = parsed[n] ?? ''; });
-    if (!allNums.length) episodeContents[1] = content || '';
-    // 服务端有时把「前言」也一起存进了第一集：此时 rebuildFull() = 前言 + 第一集，
-    // 用户删掉开头的文字保存后，前言又会被拼回去，刷新看就是「删了又出来」。
-    // 检测到第一集已经包含前言就丢弃前言，保证删掉的内容能真正落库。
-    {
-      const firstNum = allNums[0] ?? currentEpisode;
-      const firstText = String(episodeContents[firstNum] || '');
-      if (scriptPreamble && firstText.trim().startsWith(String(scriptPreamble).trim())) scriptPreamble = '';
-    }
-    if (!allNums.includes(currentEpisode)) currentEpisode = allNums[0] ?? 1;
-    buildTabs(allNums.length ? allNums : [1]);
-    showEpisode(currentEpisode);
-    lastEditorSnapshot = rebuildFull();
-    boundProjectId = requireProjectId();
-    setSaveState(content ? '已加载服务端剧本' : '还没有剧本，可粘贴或导入', 'saved');
-    window.__scriptLoadOk = true;
-    // 把读取结果显示在页面状态栏（含项目 id 与字数），
-    // 用户遇到空白时能一眼看出是"项目里就没有剧本"还是"读取失败"。
+    // 渲染链路（分集解析 / 建标签 / 切集）任何一步异常，都不能让页面保持空白——
+    // 直接把服务端原文写进编辑器，用户至少能看到并继续编辑。
     try {
-      statusEl.textContent = content
-        ? `已读取剧本：项目 ${requireProjectId()} · ${content.length} 字 · ${allNums.length || 1} 集`
-        : `项目 ${requireProjectId()} 还没有剧本（可粘贴或导入）`;
-    } catch (_) {}
+      const apiEps = data.script_episodes || {};
+      const apiKeys = Object.keys(apiEps).filter(k => /^\d+$/.test(k) && Number(k) >= 1);
+      parsed = apiKeys.length ? apiEps : parseEpisodes(content);
+      scriptPreamble = splitScriptEpisodes(content).preamble;
+
+      const allNums = Object.keys(parsed).map(Number).sort((a, b) => a - b);
+      for (const key of Object.keys(episodeContents)) delete episodeContents[key];
+      allNums.forEach(n => { episodeContents[n] = parsed[n] ?? ''; });
+      if (!allNums.length) episodeContents[1] = content || '';
+      // 服务端有时把「前言」也一起存进了第一集：此时 rebuildFull() = 前言 + 第一集，
+      // 用户删掉开头的文字保存后，前言又会被拼回去，刷新看就是「删了又出来」。
+      // 检测到第一集已经包含前言就丢弃前言，保证删掉的内容能真正落库。
+      {
+        const firstNum = allNums[0] ?? currentEpisode;
+        const firstText = String(episodeContents[firstNum] || '');
+        if (scriptPreamble && firstText.trim().startsWith(String(scriptPreamble).trim())) scriptPreamble = '';
+      }
+      if (!allNums.includes(currentEpisode)) currentEpisode = allNums[0] ?? 1;
+      buildTabs(allNums.length ? allNums : [1]);
+      showEpisode(currentEpisode);
+      lastEditorSnapshot = rebuildFull();
+      boundProjectId = requireProjectId();
+      setSaveState(content ? '已加载服务端剧本' : '还没有剧本，可粘贴或导入', 'saved');
+      window.__scriptLoadOk = true;
+      // 把读取结果显示在页面状态栏（含项目 id 与字数），
+      // 用户遇到空白时能一眼看出是"项目里就没有剧本"还是"读取失败"。
+      try {
+        statusEl.textContent = content
+          ? `已读取剧本：项目 ${requireProjectId()} · ${content.length} 字 · ${allNums.length || 1} 集`
+          : `项目 ${requireProjectId()} 还没有剧本（可粘贴或导入）`;
+      } catch (_) {}
+    } catch (renderError) {
+      try {
+        // 同步一份到分集状态，保证自动保存时能拼出完整正文（避免空内容覆盖）
+        try {
+          for (const key of Object.keys(episodeContents)) delete episodeContents[key];
+          episodeContents[1] = content;
+          currentEpisode = 1;
+        } catch (_) {}
+        scriptEl.value = content;
+        boundProjectId = requireProjectId();
+        lastEditorSnapshot = content;
+        window.__scriptLoadOk = true;
+        setSaveState('已读取剧本（降级显示）', 'saved');
+        statusEl.textContent = '已读取剧本：' + content.length + ' 字（分集组件异常，已直接显示原文，可编辑后保存）';
+        scriptEl.readOnly = false;
+      } catch (_) {}
+      try { console.warn('剧本渲染降级', renderError); } catch (_) {}
+    }
 
     // 动态检测资产表是否已确认（有带提示词的资产），决定转分镜校验是否放行
     void refreshAssetPromptsReady();
@@ -2415,13 +2436,25 @@
       if (host) host.insertBefore(box, host.firstChild);
     }
     function showRecovered(content, eps) {
+      // 优先把原文直接填进正常编辑器（和正常读取的外观一致），不再用只读面板。
+      try {
+        if (ta && !ta.value.trim()) {
+          ta.value = content;
+          ta.readOnly = false;
+          window.__scriptLoadOk = true;
+          var st = document.querySelector('.workspace-save-state');
+          if (st) st.textContent = '已读取剧本：' + content.length + ' 字（' + (eps || 1) + ' 集）';
+          setRecovery('已从服务器读取剧本并填入编辑器（' + content.length + ' 字，' + (eps || 1) + ' 集）。可直接编辑，保存即写回服务器。');
+          return;
+        }
+      } catch (e) {}
       var host = ta.closest('section') || ta.parentElement;
       if (!host || document.getElementById('script-recovery-panel')) return;
       var wrap = document.createElement('div');
       wrap.id = 'script-recovery-panel';
       wrap.style.cssText = 'margin:10px 12px;padding:10px 12px;border:1px solid #8a6d3b;border-radius:8px;background:#2e2718;color:#ffe1a8;font:13px/1.6 system-ui,sans-serif';
       var btn = '<button id="script-recovery-copy" style="margin-top:8px;padding:4px 10px;border-radius:6px;border:1px solid #ffd479;background:transparent;color:#ffd479;cursor:pointer">复制全文</button>';
-      wrap.innerHTML = '<div style="font-weight:700;margin-bottom:6px">页面读取组件异常，以下是从服务器读取到的剧本原文（只读，' + (eps || 1) + ' 集 / ' + content.length + ' 字）</div>'
+      wrap.innerHTML = '<div style="font-weight:700;margin-bottom:6px">已从服务器读取剧本原文（' + (eps || 1) + ' 集 / ' + content.length + ' 字）</div>'
         + '<pre style="max-height:320px;overflow:auto;white-space:pre-wrap;margin:0;font:12px/1.7 ui-monospace,Consolas,monospace;color:#f3e2bf">'
         + content.replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</pre>' + btn;
       host.insertBefore(wrap, host.firstChild);
