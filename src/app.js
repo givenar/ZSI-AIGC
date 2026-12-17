@@ -280,6 +280,21 @@ function createApp() {
   app.use('/api/v1', setupRouter(config, db, log));
 
   // 自建模式：原站前端依赖的 /api/* 全部由自有 SQLite + 用户 API 提供，不碰原站
+  // 画布 DAG 工作流 / 模板库 / MCP 工具集 / 3D 白盒预演（借鉴 OpenTV 设计自研，默认关闭，见 docs/OPEN_TV_*）
+  // 必须挂在 naApi 之前：naApi 末尾有 router.all('/*') 兜底，会吞掉所有未知 /api 路径。
+  try {
+    const { createCanvasGraphRouter } = require('./routes/canvasGraph.js');
+    app.use('/api', createCanvasGraphRouter({ config, db, log }));
+    app.use('/vendor/three', express.static(path.join(__dirname, 'public', 'vendor', 'three')));
+    app.get('/previz', (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.sendFile(path.join(__dirname, 'public', 'previz.html'));
+    });
+    console.log('[canvas-graph] 已挂载：/api/canvas-graphs、/api/mcp、/previz');
+  } catch (e) {
+    console.warn('Canvas graph router mount skipped:', e.message);
+  }
+
   if (NA_SELF_HOSTED) {
     const { createNaApiRouter } = require('./routes/naApi.js');
     const uploadDir = path.join(process.cwd(), 'data', 'uploads');

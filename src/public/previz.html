@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>3D 白盒预演 · 宙斯AIGC</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel-2:#1c2230; --line:#2b3442;
+    --text:#e6edf3; --muted:#9aa7b8; --accent:#e0a63a; --accent-2:#4aa3ff;
+    --ok:#3fb950; --err:#f85149;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{display:grid;grid-template-columns:300px 1fr;height:100%}
+  @media (max-width:860px){ .wrap{grid-template-columns:1fr;grid-template-rows:auto 1fr} }
+  aside{background:var(--panel);border-right:1px solid var(--line);padding:14px;overflow:auto}
+  h1{font-size:15px;margin:0 0 4px;letter-spacing:.02em}
+  .sub{color:var(--muted);font-size:12px;margin-bottom:14px}
+  .group{margin-bottom:14px}
+  .group > label{display:block;color:var(--muted);font-size:12px;margin-bottom:6px}
+  select,input[type=text],button{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--line);
+    background:var(--panel-2);color:var(--text);font-size:13px}
+  button{cursor:pointer;transition:border-color .15s,background .15s}
+  button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#1a1205;font-weight:600}
+  button.ghost{background:transparent}
+  .row{display:flex;gap:8px}
+  .row > *{flex:1}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;background:var(--panel-2);
+    border:1px solid var(--line);color:var(--muted);font-size:11px;margin-right:6px}
+  .stage{position:relative;background:#070a0e}
+  canvas{display:block;width:100%;height:100%}
+  .hud{position:absolute;left:12px;top:12px;background:rgba(13,17,23,.82);border:1px solid var(--line);
+    border-radius:10px;padding:8px 12px;font-size:12px;color:var(--muted);backdrop-filter:blur(4px);max-width:60%}
+  .hud b{color:var(--text);font-weight:600}
+  .toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:rgba(13,17,23,.94);
+    border:1px solid var(--line);border-radius:10px;padding:9px 14px;font-size:13px;max-width:80%;display:none}
+  .toast.err{border-color:var(--err);color:#ffd7d3}
+  .toast.ok{border-color:var(--ok);color:#d6f5dc}
+  .hint{color:var(--muted);font-size:11.5px;margin-top:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <aside>
+    <h1>3D 白盒预演</h1>
+    <div class="sub">浏览器端渲染，不占服务器 CPU；快照按账号隔离保存。</div>
+
+    <div class="group">
+      <label>场景</label>
+      <select id="setSelect"></select>
+      <div class="hint" id="setHint"></div>
+    </div>
+
+    <div class="group">
+      <label>机位预设</label>
+      <div class="row">
+        <button data-cam="front">正面</button>
+        <button data-cam="reverse">反打</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button data-cam="top">俯拍</button>
+        <button data-cam="side">侧面</button>
+      </div>
+    </div>
+
+    <div class="group">
+      <label>画幅</label>
+      <div class="row">
+        <button data-aspect="16:9" class="primary">16:9</button>
+        <button data-aspect="9:16">9:16</button>
+      </div>
+    </div>
+
+    <div class="group">
+      <label>人物站位（X / Z）</label>
+      <div class="row">
+        <select id="figureSelect"></select>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input type="text" id="figX" placeholder="X" />
+        <input type="text" id="figZ" placeholder="Z" />
+        <button id="applyFigure" class="ghost">移动</button>
+      </div>
+      <div class="hint">改完会实时更新画面，用于验证轴线与遮挡关系。</div>
+    </div>
+
+    <div class="group">
+      <label>保存与交付</label>
+      <input type="text" id="setName" placeholder="自定义场景名（可选）" />
+      <div class="row" style="margin-top:8px">
+        <button id="saveSet" class="ghost">保存场景</button>
+        <button id="snapshot" class="primary">拍快照</button>
+      </div>
+      <input type="text" id="graphId" placeholder="画布图 ID（可选，填了会记进该图）" style="margin-top:8px" />
+      <div id="credit" class="hint"></div>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <canvas id="view"></canvas>
+    <div class="hud" id="hud"><b>—</b></div>
+    <div class="toast" id="toast"></div>
+  </main>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "/vendor/three/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const canvas = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#070a0e');
+scene.fog = new THREE.Fog('#070a0e', 18, 46);
+
+const camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 200);
+scene.add(new THREE.HemisphereLight('#8899bb', '#101418', 1.1));
+const key = new THREE.DirectionalLight('#ffffff', 1.6);
+key.position.set(6, 12, 8);
+scene.add(key);
+const rim = new THREE.DirectionalLight('#6ea8ff', 0.7);
+rim.position.set(-8, 6, -10);
+scene.add(rim);
+
+const stage = new THREE.Group();
+scene.add(stage);
+let currentSet = null;
+let figures = [];
+let selection = null;
+
+function toast(message, kind) {
+  const el = document.getElementById('toast');
+  el.textContent = message;
+  el.className = 'toast' + (kind ? ' ' + kind : '');
+  el.style.display = 'block';
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.style.display = 'none'; }, 3400);
+}
+
+async function api(url, options) {
+  const res = await fetch(url, Object.assign({ credentials: 'same-origin' }, options || {}));
+  let body = null;
+  try { body = await res.json(); } catch (_) {}
+  if (!res.ok) {
+    const msg = (body && body.error && (body.error.message || body.error)) || ('请求失败 ' + res.status);
+    const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    err.status = res.status;
+    throw err;
+  }
+  return body && body.data != null ? body.data : body;
+}
+
+function clearStage() {
+  while (stage.children.length) {
+    const child = stage.children.pop();
+    stage.remove(child);
+  }
+  figures = [];
+  selection = null;
+}
+
+function buildSet(spec) {
+  clearStage();
+  const floor = spec.floor || { width: 12, depth: 12, color: '#2a3340' };
+  const floorMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(floor.width, 0.1, floor.depth),
+    new THREE.MeshStandardMaterial({ color: floor.color, roughness: 0.95 })
+  );
+  floorMesh.position.y = -0.05;
+  floorMesh.userData = { label: '地面' };
+  stage.add(floorMesh);
+
+  const grid = new THREE.GridHelper(Math.max(floor.width, floor.depth), Math.max(floor.width, floor.depth) / 2, 0x33404f, 0x1d2530);
+  grid.position.y = 0.005;
+  stage.add(grid);
+
+  for (const box of spec.boxes || []) {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(box.size[0], box.size[1], box.size[2]),
+      new THREE.MeshStandardMaterial({ color: box.color || '#55627a', roughness: 0.85 })
+    );
+    mesh.position.set(box.position[0], box.position[1], box.position[2]);
+    mesh.castShadow = false;
+    mesh.userData = { label: box.id || 'box', box };
+    stage.add(mesh);
+  }
+
+  for (const figure of spec.figures || []) {
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.32, 1.1, 6, 12),
+      new THREE.MeshStandardMaterial({ color: '#e0a63a', roughness: 0.6 })
+    );
+    body.position.y = 0.95;
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.2, 16, 12),
+      new THREE.MeshStandardMaterial({ color: '#f2d3a0', roughness: 0.6 })
+    );
+    head.position.y = 1.72;
+    const nose = new THREE.Mesh(
+      new THREE.ConeGeometry(0.07, 0.16, 8),
+      new THREE.MeshStandardMaterial({ color: '#f85149' })
+    );
+    nose.rotation.x = Math.PI / 2;
+    nose.position.set(0, 1.7, 0.2);
+    group.add(body, head, nose);
+    group.position.set(figure.position[0], 0, figure.position[2]);
+    group.userData = { label: '演员 ' + figure.id, figure };
+    stage.add(group);
+    figures.push({ id: figure.id, group, figure });
+  }
+  updateHud();
+}
+
+function updateHud() {
+  const spec = currentSet && currentSet.spec ? currentSet.spec : { boxes: [], figures: [] };
+  const name = currentSet ? currentSet.name : '—';
+  document.getElementById('hud').innerHTML =
+    '<b>' + name + '</b><br>' +
+    '机位：' + cameraLabel + ' · 画幅：' + aspect +
+    '<br>道具 ' + (spec.boxes || []).length + ' 个 · 演员 ' + (spec.figures || []).length + ' 人';
+}
+
+let cameraLabel = '正面';
+let aspect = '16:9';
+
+function placeCamera(preset) {
+  cameraLabel = { front: '正面', reverse: '反打', top: '俯拍', side: '侧面' }[preset] || '正面';
+  if (preset === 'front') { camera.position.set(0, 2.4, 11); camera.lookAt(0, 1.4, 0); }
+  if (preset === 'reverse') { camera.position.set(0, 2.4, -11); camera.lookAt(0, 1.4, 0); }
+  if (preset === 'top') { camera.position.set(0, 14, 5.5); camera.lookAt(0, 0.6, 0); }
+  if (preset === 'side') { camera.position.set(11, 2.4, 0); camera.lookAt(0, 1.4, 0); }
+  updateHud();
+}
+
+function applyAspect(next) {
+  aspect = next;
+  document.querySelectorAll('[data-aspect]').forEach((btn) => {
+    btn.classList.toggle('primary', btn.dataset.aspect === next);
+  });
+  resize();
+  updateHud();
+}
+
+function resize() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const ratio = aspect === '9:16' ? 9 / 16 : 16 / 9;
+  let width = rect.width;
+  let height = width / ratio;
+  if (height > rect.height) { height = rect.height; width = height * ratio; }
+  canvas.style.width = width + 'px';
+  canvas.style.height = height + 'px';
+  canvas.style.margin = 'auto';
+  canvas.style.position = 'absolute';
+  canvas.style.left = '50%';
+  canvas.style.top = '50%';
+  canvas.style.transform = 'translate(-50%,-50%)';
+  renderer.setSize(width, height, false);
+  camera.aspect = ratio;
+  camera.updateProjectionMatrix();
+}
+
+function render() {
+  renderer.render(scene, camera);
+  requestAnimationFrame(render);
+}
+
+// 简单拖拽：绕场景中心旋转，便于检查轴线
+let dragging = false;
+let last = { x: 0, y: 0 };
+canvas.addEventListener('pointerdown', (e) => { dragging = true; last = { x: e.clientX, y: e.clientY }; });
+window.addEventListener('pointerup', () => { dragging = false; });
+window.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  const dx = (e.clientX - last.x) * 0.006;
+  const dy = (e.clientY - last.y) * 0.004;
+  last = { x: e.clientX, y: e.clientY };
+  const target = new THREE.Vector3(0, 1.2, 0);
+  const offset = camera.position.clone().sub(target);
+  const radius = offset.length();
+  let theta = Math.atan2(offset.x, offset.z) + dx;
+  let phi = Math.acos(Math.min(1, Math.max(-1, offset.y / radius))) - dy;
+  phi = Math.max(0.18, Math.min(1.45, phi));
+  camera.position.set(
+    target.x + radius * Math.sin(phi) * Math.sin(theta),
+    target.y + radius * Math.cos(phi),
+    target.z + radius * Math.sin(phi) * Math.cos(theta)
+  );
+  camera.lookAt(target);
+  cameraLabel = '自由';
+  updateHud();
+});
+
+async function loadSets() {
+  const data = await api('/api/previz/sets');
+  const select = document.getElementById('setSelect');
+  select.innerHTML = '';
+  for (const set of data.sets) {
+    const option = document.createElement('option');
+    option.value = set.id;
+    option.textContent = set.name + (set.custom ? ' · 自定义' : '');
+    select.appendChild(option);
+  }
+  select.dataset.sets = JSON.stringify(data.sets);
+  if (data.sets.length) selectSet(data.sets[0].id);
+}
+
+function selectSet(id) {
+  const sets = JSON.parse(document.getElementById('setSelect').dataset.sets || '[]');
+  const hit = sets.find((item) => item.id === id);
+  if (!hit) return;
+  currentSet = hit;
+  buildSet(hit.spec || {});
+  const figureSelect = document.getElementById('figureSelect');
+  figureSelect.innerHTML = '';
+  for (const figure of hit.spec.figures || []) {
+    const option = document.createElement('option');
+    option.value = figure.id;
+    option.textContent = '演员 ' + figure.id;
+    figureSelect.appendChild(option);
+  }
+  document.getElementById('setHint').textContent = hit.custom ? '自定义场景（仅当前账号可见）' : '内置场景';
+}
+
+document.getElementById('setSelect').addEventListener('change', (e) => selectSet(e.target.value));
+document.querySelectorAll('[data-cam]').forEach((btn) => btn.addEventListener('click', () => placeCamera(btn.dataset.cam)));
+document.querySelectorAll('[data-aspect]').forEach((btn) => btn.addEventListener('click', () => applyAspect(btn.dataset.aspect)));
+
+document.getElementById('applyFigure').addEventListener('click', () => {
+  const id = document.getElementById('figureSelect').value;
+  const target = figures.find((item) => item.id === id);
+  if (!target) return toast('先选一个演员', 'err');
+  const x = Number(document.getElementById('figX').value);
+  const z = Number(document.getElementById('figZ').value);
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return toast('X / Z 需要是数字', 'err');
+  target.group.position.set(x, 0, z);
+  if (currentSet && currentSet.spec) {
+    const figure = (currentSet.spec.figures || []).find((item) => item.id === id);
+    if (figure) figure.position = [x, 0, z];
+  }
+  toast('已移动演员 ' + id + ' 到 ' + x + ' / ' + z, 'ok');
+});
+
+document.getElementById('saveSet').addEventListener('click', async () => {
+  if (!currentSet) return;
+  const name = document.getElementById('setName').value.trim() || (currentSet.name + ' 副本');
+  const spec = JSON.parse(JSON.stringify(currentSet.spec));
+  spec.figures = figures.map((item) => ({ id: item.id, position: [item.group.position.x, 0, item.group.position.z] }));
+  try {
+    const saved = await api('/api/previz/sets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, spec })
+    });
+    toast('场景已保存：' + saved.set.name, 'ok');
+    await loadSets();
+  } catch (err) {
+    toast('保存失败：' + err.message, 'err');
+  }
+});
+
+document.getElementById('snapshot').addEventListener('click', async () => {
+  try {
+    renderer.render(scene, camera);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('截图失败');
+    const form = new FormData();
+    form.append('file', blob, 'previz.png');
+    const graphId = document.getElementById('graphId').value.trim();
+    if (graphId) form.append('graph_id', graphId);
+    form.append('node_id', 'previz');
+    const saved = await api('/api/previz/snapshots', { method: 'POST', body: form });
+    toast('快照已保存：' + saved.url, 'ok');
+  } catch (err) {
+    toast('快照保存失败：' + err.message, 'err');
+  }
+});
+
+(async function init() {
+  resize();
+  render();
+  placeCamera('front');
+  try {
+    await loadSets();
+    const settings = await api('/api/canvas-graph/settings');
+    document.getElementById('credit').textContent = settings.access.allowed
+      ? '状态：已开通'
+      : '状态：未开通（' + settings.access.reason + '）';
+  } catch (err) {
+    toast(err.status === 403 ? ('功能未开通：' + err.message) : ('加载失败：' + err.message), 'err');
+    document.getElementById('credit').textContent = '功能状态获取失败';
+  }
+})();
+window.addEventListener('resize', resize);
+</script>
+</body>
+</html>
