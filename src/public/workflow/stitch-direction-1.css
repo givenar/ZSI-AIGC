@@ -491,6 +491,17 @@ select:focus {
   padding: 2px 2px 7px;
 }
 
+/* 1440 桌面下操作条内容普遍超宽（实测 1739px vs 可视 1368px），
+   主 CTA「进入分镜生成」会被藏在横向滚动区里。窄桌面允许换行，保证按钮始终可见。 */
+@media (max-width: 1600px) {
+  .workflow-action-strip {
+    flex-wrap: wrap !important;
+    overflow-x: visible;
+    white-space: normal;
+    row-gap: 6px;
+  }
+}
+
 .workflow-action-strip > .ghost-btn,
 .workflow-action-strip > .primary-btn {
   flex: 0 0 auto;

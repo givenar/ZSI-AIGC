@@ -71,6 +71,32 @@ function createApp() {
 
   const app = express();
 
+  // 观测（BUG-002 取证）：OOM 崩溃前没有可捕获的异常，这里每 60 秒记录一次堆占用，
+  // 偏高时把最近一次慢请求一并打进日志，便于定位是哪个接口在吃内存。
+  let lastSlowRequest = '';
+  app.use((req, res, next) => {
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      const ms = Date.now() - startedAt;
+      if (ms >= 15000) lastSlowRequest = `${req.method} ${req.originalUrl} ${ms}ms`;
+    });
+    next();
+  });
+  const memTimer = setInterval(() => {
+    const m = process.memoryUsage();
+    const ratio = m.heapTotal ? m.heapUsed / m.heapTotal : 0;
+    if (ratio >= 0.85 || m.rss >= 900 * 1024 * 1024) {
+      console.log('[mem] ' + JSON.stringify({
+        heap_mb: Math.round(m.heapUsed / 1048576),
+        heap_total_mb: Math.round(m.heapTotal / 1048576),
+        rss_mb: Math.round(m.rss / 1048576),
+        ratio: Number(ratio.toFixed(2)),
+        last_slow: lastSlowRequest,
+      }));
+    }
+  }, 60000);
+  if (memTimer.unref) memTimer.unref();
+
   // 品牌统一：原站页面（小说/剧本/资产/分镜/画布）走代理时，把品牌文字与 logo
   // 替换为 宙斯AIGC，保持原站 1:1 布局与真实功能不变。JS/CSS 无品牌文字，仅需处理 HTML。
   const NORTH_LOGO_PATH = path.join(__dirname, 'public', 'assets', 'northaigc-app-icon-1024.png');
