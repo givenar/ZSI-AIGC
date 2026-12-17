@@ -1856,6 +1856,44 @@
 <script src="/site-feedback.js?v=20261203" defer></script>
 <script src="/site-config.js?v=20261204" defer></script>
 <script src="/style-badge.js?v=20261205" defer></script>
+<script>
+// 导入弹窗的本地草稿：保存失败/断网时不至于把粘贴的几万字丢掉。
+// 10 万字以内可安全放进 localStorage；更大的原文会因浏览器配额失败（静默降级，不阻塞导入）。
+(function () {
+  var KEY = 'na_novel_draft_' + (new URLSearchParams(location.search).get('projectId') || '');
+  function el(id) { return document.getElementById(id); }
+  function saveDraft() {
+    var t = el('novelImportText');
+    if (!t) return;
+    try { if (t.value.trim()) localStorage.setItem(KEY, t.value); } catch (_) {}
+  }
+  document.addEventListener('click', function (e) {
+    if (!e.target || e.target.id !== 'importNovelBtn') return;
+    setTimeout(function () {
+      var t = el('novelImportText');
+      if (!t || t.value.trim()) return;
+      var draft = '';
+      try { draft = localStorage.getItem(KEY) || ''; } catch (_) {}
+      if (!draft) return;
+      t.value = draft;
+      var err = el('novelImportError');
+      if (err) err.textContent = '已恢复上次未保存的本地草稿（' + draft.length + ' 字），确认导入后才会写入项目。';
+    }, 80);
+  }, true);
+  document.addEventListener('input', function (e) {
+    if (e.target && e.target.id === 'novelImportText') {
+      clearTimeout(window.__naDraftTimer);
+      window.__naDraftTimer = setTimeout(saveDraft, 800);
+    }
+  }, true);
+  var state = el('novelSaveState');
+  if (state && window.MutationObserver) {
+    new MutationObserver(function () {
+      if (/已自动保存/.test(state.textContent)) { try { localStorage.removeItem(KEY); } catch (_) {} }
+    }).observe(state, { childList: true, characterData: true, subtree: true });
+  }
+})();
+</script>
 </body>
 
 </html>
