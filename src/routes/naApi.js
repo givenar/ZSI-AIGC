@@ -1807,6 +1807,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // request_id 幂等 24h + 同参数 10 秒防重，连点/双标签页不会多建。
   router.post('/projects', (req, res) => {
     const b = req.body || {};
+    // 未知画风键不再静默回落默认（否则用户选错/老客户端传错会得到另一套画风）。
+    const wantedStyle = String((b.creative && b.creative.style_key) || '').trim();
+    if (wantedStyle) {
+      let keys = [];
+      try { keys = (styleService.listStyles() || []).map((s) => String(s.key)); } catch (_) {}
+      if (keys.length && !keys.includes(wantedStyle)) {
+        return fail(res, `不支持的画风：${wantedStyle}`, 400, { code: 'INVALID_STYLE_KEY', valid_style_keys: keys });
+      }
+    }
     res.json(S.createProject(b.name, b.creative, {
       requestId: b.request_id || b.requestId || b.client_token || b.clientToken,
     }));

@@ -211,18 +211,8 @@ function initSiteAuth(db, log) {
     }
   } catch (_) {}
 
-  // 默认演示兑换码：方便开箱即用；后台可停用或删除。使用 OR IGNORE，重启不会覆盖已用状态。
-  try {
-    const demoCodes = [
-      ['NORTHAIGC-DEMO-2026', 1000],
-      ['NORTHAIGC-VIP-5000', 5000],
-      ['SDK-TRIAL-500', 500],
-    ];
-    const insert = db.prepare(`INSERT OR IGNORE INTO redeem_codes
-      (id,code,credits,status,batch,note,expires_at,used_by,used_account_id,used_at,created_at,updated_at)
-      VALUES (?,?,?,'active','默认','演示兑换码','','','','',?,?)`);
-    demoCodes.forEach(([code, credits]) => insert.run(uid('rc_'), code, credits, now(), now()));
-  } catch (_) {}
+  // 演示兑换码已于 2026-12-17 按决策 D-7 下线：不再预置、不再自动复活。
+  // 历史上预置的三枚码在数据库里统一置为 disabled，后续发码改走管理后台。
 
   // 一次性数据修正：清理充值功能联调期间产生的测试流水/订单，把本机账户恢复到 7030.3。
   // 通过 na_config 标记保证只执行一次，之后正常充值不再受影响。
@@ -236,8 +226,6 @@ function initSiteAuth(db, log) {
       db.prepare('UPDATE na_wallet SET available_credits=7030.3, updated_at=? WHERE account_id=?').run(now(), accountId);
       db.prepare('DELETE FROM credit_ledger WHERE account_id=? AND created_at >= ?').run(accountId, since);
       db.prepare('DELETE FROM recharge_orders WHERE account_id=? AND created_at >= ?').run(accountId, since);
-      // 恢复演示兑换码为可用，页面标注的兑换码仍然有效
-      db.prepare("UPDATE redeem_codes SET status='active', used_by='', used_account_id='', used_at='' WHERE code IN ('NORTHAIGC-DEMO-2026','SDK-TRIAL-500','NORTHAIGC-VIP-5000')").run();
       db.prepare('INSERT OR REPLACE INTO na_config(key,value,updated_at) VALUES (?,?,?)').run(fixKey, '1', now());
     }
   } catch (_) {}
@@ -559,7 +547,7 @@ function createSiteAuthRouter({ db, log }) {
     const code = str(req.body?.code).trim().toUpperCase();
     if (!code) return fail(res, '请输入兑换码');
     const row = get('SELECT * FROM redeem_codes WHERE code=?', code);
-    if (!row) return fail(res, '兑换码无效', 404);
+    if (!row) return fail(res, '兑换码无效', 400);
     if (row.status !== 'active') return fail(res, '该兑换码已被使用或已停用');
     if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return fail(res, '兑换码已过期');
     const accountId = currentAccountId();

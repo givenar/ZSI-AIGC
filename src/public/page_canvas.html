@@ -3631,6 +3631,28 @@
 <script src="/site-config.js?v=20261204" defer></script>
 <script src="/style-badge.js?v=20261205" defer></script>
 <script src="/credit-detail.js?v=1"></script>
+<script>
+// D-2：素材库 / 一致性预设的后端接口目前仍是空壳（固定返回空、保存不落库），
+// 先隐藏入口并标注「即将上线」，避免用户点了没结果或看到假成功。
+(function () {
+  function apply() {
+    var sel = '[data-workspace-panel="assets"],[data-workspace-panel="consistency"],#assetLibraryBrowser,[data-workspace-view="assets"],[data-workspace-view="consistency"]';
+    var nodes = document.querySelectorAll(sel);
+    for (var i = 0; i < nodes.length; i++) nodes[i].style.display = 'none';
+    var first = document.querySelector('[data-workspace-panel="assets"]');
+    var bar = (first && first.parentElement) || document.querySelector('.canvas-toolbar');
+    if (bar && !document.getElementById('naPendingHint')) {
+      var s = document.createElement('span');
+      s.id = 'naPendingHint';
+      s.textContent = '素材库 / 一致性预设 即将上线';
+      s.style.cssText = 'font-size:12px;opacity:.6;margin-left:8px;white-space:nowrap';
+      bar.appendChild(s);
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply); else apply();
+  setTimeout(apply, 1200);
+})();
+</script>
 </body>
 
 </html>
