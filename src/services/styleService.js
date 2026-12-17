@@ -49,6 +49,13 @@ function normalizeRemoteStyles(remote) {
       preview: String(s.preview || ''), examples: Array.isArray(s.examples) ? s.examples : [],
       tags: Array.isArray(s.tags) ? s.tags : [],
       asset_style_zh: String(s.asset_style_zh || base.asset_style_zh || ''),
+      // 按资产类型拆分的风格片段（道具/场景不用人物定妆前缀）；后台没配时用本地档案兜底。
+      asset_style_zh_prop: String(s.asset_style_zh_prop || base.asset_style_zh_prop || ''),
+      asset_style_zh_scene: String(s.asset_style_zh_scene || base.asset_style_zh_scene || ''),
+      image_prompt_prefix_prop: String(s.image_prompt_prefix_prop || base.image_prompt_prefix_prop || ''),
+      image_prompt_prefix_scene: String(s.image_prompt_prefix_scene || base.image_prompt_prefix_scene || ''),
+      image_prompt_suffix_prop: String(s.image_prompt_suffix_prop || base.image_prompt_suffix_prop || ''),
+      image_prompt_suffix_scene: String(s.image_prompt_suffix_scene || base.image_prompt_suffix_scene || ''),
       image_prompt_prefix: String(s.image_prompt_prefix || base.image_prompt_prefix || ''),
       image_prompt_suffix: String(s.image_prompt_suffix || base.image_prompt_suffix || ''),
       negative_prompt: String(s.negative_prompt || base.negative_prompt || ''),
@@ -238,8 +245,15 @@ function composePrompt(project, purpose, userPrompt, options) {
  * 资产图专用中文风格前缀：资产页按项目风格取这段，避免写死 3D 国风。
  * 优先用风格档案的 asset_style_zh；老档案没配时按 name 兜底，绝不出现 3D 写死。
  */
-function assetStyleText(project) {
+function assetStyleText(project, assetType) {
   const { style } = resolveStyle(project);
+  const typeKey = assetType === '道具' ? 'prop' : (assetType === '场景' ? 'scene' : (assetType === '人物站位' ? 'station' : ''));
+  if (typeKey) {
+    const typed = String(style['asset_style_zh_' + typeKey] || '').trim();
+    if (typed) return typed;
+    const base = String(style.asset_style_zh || '').trim();
+    if (base) return typeKey === 'prop' ? neutralAssetStyleZh(base, 'prop') : neutralAssetStyleZh(base, 'scene');
+  }
   let zh = String(style.asset_style_zh || '').trim();
   // 老项目快照里没有 asset_style_zh 字段：按快照的 key 取当前档案补全，
   // 保证历史项目改一次风格后也能立刻拿到正确的中文风格词（不是 3D 写死）。
@@ -254,8 +268,72 @@ function assetStyleText(project) {
   return '';
 }
 
+// 人物类的风格词（皮肤毛孔/发丝/体态/定妆/五官）不适用于道具与场景：
+// 按分句过滤掉这些描述，只保留风格、光影、质感、配色等通用部分。
+const HUMAN_STYLE_SEGMENT = /皮肤|毛孔|发丝|发质|体态|体型|身材|定妆|五官|人像|角色|人物|面容|表情/;
+function neutralAssetStyleZh(zh, kind) {
+  const parts = String(zh || '').split(/[，,。；;]/).map((x) => x.trim()).filter(Boolean);
+  const kept = parts.filter((p) => !HUMAN_STYLE_SEGMENT.test(p));
+  const head = kept.length ? kept.join('，') : String(zh || '').trim();
+  const tail = kind === 'prop'
+    ? '单一物件产品级展示图，纯白无景背景，无人物、无手部，材质与细节清晰，必要时多角度展示。'
+    : '场景环境图，纯空镜，无人物，空间结构与陈设清晰。';
+  return head ? head.replace(/[。.]?$/, '。') + tail : tail;
+}
+
+/** 资产图英文前缀/后缀按资产类型拆分（人物 / 场景 / 道具）；缺配置时从人物前缀剔除人体词 */
+const HUMAN_PREFIX_SEGMENT = /skin|pores|hair|body|proportion|facial|face|character|human|costume continuity|fabric and hair|expressive eyes?|eyes?|expression|background art/i;
+function assetPrefixFor(style, assetType) {
+  if (assetType === '道具') {
+    const typed = String(style.image_prompt_prefix_prop || '').trim();
+    if (typed) return typed;
+    const base = String(style.image_prompt_prefix || '').split(',').map((x) => x.trim()).filter(Boolean)
+      .filter((x) => !HUMAN_PREFIX_SEGMENT.test(x)).join(', ');
+    return [base, 'single object product shot, pure white seamless background', 'no people, no hands', 'clear material and surface details'].filter(Boolean).join(', ');
+  }
+  if (assetType === '场景') {
+    const typed = String(style.image_prompt_prefix_scene || '').trim();
+    if (typed) return typed;
+    const base = String(style.image_prompt_prefix || '').split(',').map((x) => x.trim()).filter(Boolean)
+      .filter((x) => !HUMAN_PREFIX_SEGMENT.test(x)).join(', ');
+    return [base, 'empty environment plate, no people'].filter(Boolean).join(', ');
+  }
+  return String(style.image_prompt_prefix || '');
+}
+function assetSuffixFor(style, assetType) {
+  if (assetType === '道具') {
+    return String(style.image_prompt_suffix_prop || '').trim()
+      || 'consistent object details across views, stable color, material and proportions';
+  }
+  if (assetType === '场景') {
+    return String(style.image_prompt_suffix_scene || '').trim()
+      || 'consistent spatial layout, materials and lighting across views';
+  }
+  return String(style.image_prompt_suffix || '');
+}
+
+/**
+ * 资产类型专用拼装：风格前缀 + 用户提示词 + 风格后缀。
+ * 道具/场景不使用人物定妆与皮肤发丝类前缀（2026-12-17 R7）。
+ */
+function composeAssetPrompt(project, assetType, userPrompt) {
+  const { style, warnings } = resolveStyle(project);
+  const prefix = assetPrefixFor(style, assetType);
+  const suffix = assetSuffixFor(style, assetType);
+  const user = String(userPrompt || '').trim();
+  return {
+    prompt: [prefix, user, suffix].filter(Boolean).join(', '),
+    negative_prompt: String(style.negative_prompt || ''),
+    warnings,
+    style,
+    prefix,
+    suffix,
+  };
+}
+
 module.exports = {
   loadPresets, listStyles, getStyle, resolveStyle, buildStylePrompt,
   composePrompt, detectConflict, ratioSize, shotRange, assetStyleText,
+  composeAssetPrompt, assetPrefixFor, assetSuffixFor,
   get loadError() { return loadError; },
 };

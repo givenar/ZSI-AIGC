@@ -58,6 +58,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const stationRefImage = require('../services/stationRefImageService.js');
   // 变体与主版「是不是同一个人」的粗略比对（生成后自动跑，只打标签）
   const variantFace = require('../services/variantFaceService.js');
+  // 道具判定（分类 + 打分 + 阈值；配置在库，规则只有类别与特征，不写具体物品名）
+  const propJudge = require('../services/propJudgeService.js');
 
   // ── 资产提取任务治理（2026-12-06）──────────────────────────────────────
   // PM2 重启会打断进程内所有正在跑的资产提取任务。
@@ -1895,12 +1897,22 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         style_text: videoPromptService.videoStylePrompt(proj),
       });
     }
+    // type=道具/场景 时下发类型专用风格词：道具不使用人物定妆/皮肤发丝类前缀（2026-12-17 R7）。
+    const assetType = String(req.query.type || req.query.asset_type || '').trim();
     res.json({
       ok: true,
       purpose: 'asset',
       style_key: (resolved.style.key || ''),
       style_name: (resolved.style.name || ''),
-      asset_style_zh: styleService.assetStyleText(proj),
+      asset_style_zh: assetType
+        ? styleService.assetStyleText(proj, assetType)
+        : styleService.assetStyleText(proj),
+      asset_style_by_type: {
+        人物: styleService.assetStyleText(proj, '人物'),
+        场景: styleService.assetStyleText(proj, '场景'),
+        道具: styleService.assetStyleText(proj, '道具'),
+        人物站位: styleService.assetStyleText(proj, '人物站位'),
+      },
     });
   });
   // 读取项目创作设定（归属校验在 S 层）
@@ -2238,6 +2250,143 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       if (!image || !String(image).startsWith('data:')) return row;
       return { ...row, image_url: materializeAssetImageUrl(req, image), has_image: true };
     }));
+  });
+  // ---------- 道具判定：配置读写（阈值/权重在库，带版本号）----------
+  router.get('/prop-judge-config', (req, res) => {
+    try { res.json({ ok: true, config: propJudge.loadConfig(db) }); }
+    catch (e) { fail(res, e.message || '读取道具判定配置失败', 500); }
+  });
+  router.put('/prop-judge-config', (req, res) => {
+    if (!requireAdminToken(req, res)) return;
+    try { ok(res, { config: propJudge.saveConfig(db, req.body || {}, req.body?.updated_by || 'admin') }); }
+    catch (e) { fail(res, e.message || '保存道具判定配置失败', 500); }
+  });
+
+  // ---------- 道具判定：存量资产标记（纯文本判定，只标记；应用前预览，可回退）----------
+  function ownedProject(projectId) {
+    if (!projectId) return null;
+    const row = db.prepare('SELECT id, account_id, name FROM na_projects WHERE id=?').get(String(projectId));
+    if (!row) return null;
+    if (String(row.account_id || '') !== String(requestContext.currentAccountId() || '')) return null;
+    return row;
+  }
+  function legacyTagForProject(projectId, config) {
+    const script = String((S.getScript(projectId) || {}).content || '');
+    const rows = S.listExtractedAssets(projectId).filter((a) => !a.sheet_index);
+    const chars = rows.filter((a) => a.type === '人物' && a.variant_type !== 'derivative').map((a) => a.name);
+    const scenes = rows.filter((a) => a.type === '场景').map((a) => a.name);
+    return rows.filter((a) => a.type === '道具' && !a.obsolete).map((a) => {
+      const tag = propJudge.tagLegacyAsset({ asset: a, source: script, characters: chars, scenes, config });
+      return {
+        id: a.id, name: a.name, has_image: !!a.image_url,
+        episodes: Array.isArray(a.episodes) ? a.episodes : [],
+        already_tagged: a.prop_legacy_tag ? a.prop_legacy_tag.action : '',
+        ...tag,
+      };
+    });
+  }
+  router.post('/extracted-assets/prop-legacy/preview', (req, res) => {
+    const projectId = String(req.body?.project_id || pid(req) || '');
+    const project = ownedProject(projectId);
+    if (!project) return fail(res, '项目不存在或不属于当前账号', 403);
+    try {
+      const config = propJudge.loadConfig(db);
+      const items = legacyTagForProject(projectId, config);
+      const counts = {};
+      for (const it of items) counts[it.action] = (counts[it.action] || 0) + 1;
+      // 账号维度只给数量，不返回任何项目/资产内容（用户隔离）。
+      const accountCounts = {};
+      try {
+        const projects = db.prepare('SELECT id FROM na_projects WHERE account_id=?').all(requestContext.currentAccountId());
+        for (const p of projects) {
+          for (const it of legacyTagForProject(p.id, config)) accountCounts[it.action] = (accountCounts[it.action] || 0) + 1;
+        }
+      } catch (_) {}
+      ok(res, { project_id: projectId, judge_version: config.version, counts, account_counts: accountCounts, items });
+    } catch (e) { fail(res, e.message || '存量道具标记失败', 500); }
+  });
+  router.post('/extracted-assets/prop-legacy/apply', (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (!items.length) return fail(res, '没有选择要处理的资产');
+    const results = [];
+    const now = new Date().toISOString();
+    for (const it of items) {
+      const id = String(it.id || '').trim();
+      const action = String(it.action || '').trim();
+      if (!id || ['keep', 'merge_wardrobe', 'merge_scene', 'remove', 'revert'].indexOf(action) < 0) continue;
+      const asset = S.getExtractedAsset(id);
+      if (!asset || asset.type !== '道具') { results.push({ id, ok: false, error: '资产不存在或不属于当前账号' }); continue; }
+      if (action === 'revert') {
+        const backup = asset.prop_legacy_backup;
+        if (!backup) { results.push({ id, ok: false, error: '没有可回退的标记记录' }); continue; }
+        const restored = S.patchExtractedAsset(id, {
+          obsolete: !!backup.obsolete,
+          obsolete_reason: backup.obsolete_reason || '',
+          merged_into: backup.merged_into || '',
+          merged_into_id: backup.merged_into_id || '',
+          prop_legacy_tag: backup.tag || null,
+          prop_legacy_backup: null,
+        });
+        results.push({ id, ok: !!restored, action });
+        continue;
+      }
+      const backup = asset.prop_legacy_backup || {
+        obsolete: !!asset.obsolete, obsolete_reason: asset.obsolete_reason || '',
+        merged_into: asset.merged_into || '', merged_into_id: asset.merged_into_id || '',
+        tag: asset.prop_legacy_tag || null,
+      };
+      const tag = {
+        action, by: 'user', at: now,
+        version: (propJudge.loadConfig(db) || {}).version || '',
+        reason: String(it.reason || '').slice(0, 120),
+      };
+      if (action === 'keep') {
+        S.patchExtractedAsset(id, { prop_legacy_tag: tag, prop_legacy_backup: backup, obsolete: false });
+        results.push({ id, ok: true, action });
+        continue;
+      }
+      if (action === 'remove') {
+        S.patchExtractedAsset(id, {
+          prop_legacy_tag: tag, prop_legacy_backup: backup,
+          obsolete: true, obsolete_reason: '道具判定：标记为非道具/无剧情功能（可回退）',
+        });
+        results.push({ id, ok: true, action });
+        continue;
+      }
+      // 并入人物服饰 / 场景陈设：保留图片与资产记录，只做关联 + 隐藏（可回退）。
+      const projectId = String(asset.project_id || '');
+      const targetName = String(it.target_name || '').trim();
+      const wantType = action === 'merge_wardrobe' ? '人物' : '场景';
+      const siblings = S.listExtractedAssets(projectId).filter((a) => a.type === wantType && a.variant_type !== 'derivative' && !a.obsolete);
+      const target = targetName ? siblings.find((a) => a.name === targetName) : null;
+      if (!target) { results.push({ id, ok: false, error: `没有找到要并入的${wantType}${targetName ? `「${targetName}」` : ''}` }); continue; }
+      const imageUrl = String(asset.image_url || asset.remote_image_url || '');
+      if (action === 'merge_wardrobe') {
+        const refs = Array.isArray(target.wardrobe_ref_images) ? target.wardrobe_ref_images.slice() : [];
+        if (imageUrl && !refs.some((r) => r && r.asset_id === asset.id)) {
+          refs.push({ asset_id: asset.id, url: imageUrl, name: asset.name, note: '由道具判定并入的服饰参考图' });
+        }
+        const notes = Array.isArray(target.wardrobe_notes) ? target.wardrobe_notes.slice() : [];
+        const note = `${asset.name}：${String(asset.description || '').slice(0, 60)}`;
+        if (!notes.includes(note)) notes.push(note);
+        S.patchExtractedAsset(target.id, { wardrobe_ref_images: refs, wardrobe_notes: notes });
+      } else {
+        const refs = Array.isArray(target.ref_assets) ? target.ref_assets.slice() : [];
+        if (!refs.includes(asset.name)) refs.push(asset.name);
+        const notes = Array.isArray(target.setpiece_notes) ? target.setpiece_notes.slice() : [];
+        const note = `${asset.name}：${String(asset.description || '').slice(0, 60)}`;
+        if (!notes.includes(note)) notes.push(note);
+        S.patchExtractedAsset(target.id, { ref_assets: refs, setpiece_notes: notes });
+      }
+      S.patchExtractedAsset(id, {
+        prop_legacy_tag: tag, prop_legacy_backup: backup,
+        merged_into: target.name, merged_into_id: target.id,
+        obsolete: true,
+        obsolete_reason: `道具判定：并入${wantType}「${target.name}」（图片保留，可回退）`,
+      });
+      results.push({ id, ok: true, action, target_id: target.id, target_name: target.name });
+    }
+    ok(res, { applied: results.filter((r) => r.ok).length, results });
   });
   // 站位图批量状态：页面只发一个请求，统一轮询所有进行中的任务（2–3 秒），
   // 不再每张图各开一个轮询。只返回当前账号自己的资产，别人的 id 一律不下发（等同 404）。
@@ -3253,10 +3402,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   }
   function inferPropCandidates(text) {
     const out = [];
-    const black = new Set(['石壁', '石柱', '石砖', '地面', '墙面', '横梁', '香灰', '香火', '烟气', '山雾', '雾气', '血', '血水', '汗水', '口水', '泪水', '手臂', '手掌', '手腕', '脸颊', '额头', '肩膀', '膝盖', '脚', '眼', '嘴', '脸', '身体', '供桌', '庙门', '山道', '村口', '神台']);
-    // 现代/都市剧本的道具也要能兜到：旧后缀表只认古装器具（刀剑炉盏），
-    // 冰水、汤、面膜、拖鞋、睡裙、坐垫这类会整类漏掉。
-    const suffix = /(刀|剑|鞘|牌|盏|炉|碗|杯|瓶|罐|盒|匣|符|绳|链|骨|烛|灯|镜|珠|玉|簪|帕|囊|袋|杖|枪|弓|箭|甲|盔|面具|书|信|纸|笔|墨|砚|钱|银|钥|匙|锁|鼎|壶|盘|碟|匙|勺|扇|伞|箱|柜|幡|旗|碑|印|令|简|册|台|叶|钉|丹|香|粉|药|位|佩|机|单|套|鞋|靴|袜|裙|袍|裤|衫|恤|内衣|底裤|内裤|面膜|坐垫|靠垫|抱枕|沙发|茶几|餐桌|椅子|凳子|汤|冰水|茶水|咖啡|牛奶|果汁|毛巾|浴巾|被子|枕头|手机|钥匙|钱包|梳子|雨伞)$/;
+    // 物件词根（类别特征，不含具体物品名）：用来把「一/那把…」后面的候选捞出来，
+    // 是否算道具由 propJudge 统一判定；现代题材的物件也走同一套词根。
+    const suffix = /(刀|剑|鞘|牌|盏|炉|碗|杯|瓶|罐|盒|匣|符|绳|链|骨|烛|灯|镜|珠|玉|簪|帕|囊|袋|杖|枪|弓|箭|甲|盔|面具|书|信|纸|笔|墨|砚|钱|钥|匙|锁|鼎|壶|盘|碟|勺|扇|伞|箱|柜|幡|旗|碑|印|令|简|册|机|单|套|鞋|靴|袜|裙|袍|裤|衫|衣|被|枕|巾|包|垫|佩|丹|香|粉|药|位|台|叶|钉|斧|锤|筐|篮|笼|席|帘|帐|榻|案|几|架|桶|盆|缸|瓮|筏|缆|钩|钳|锯|锹|铲|鞭|棍|棒|镖|弩|矛|戟|盾|环|镯|坠)$/;
     const trim = (s) => s.replace(/^(漆黑|雪亮|暗红|暗黑|黑色|白色|红色|青色|旧的|旧|残|断|破|小|大|半|一|两|几|那|这|褪色|粗布|青铜|铁|木|石|陶|瓷|整块|整个|半块)/, '').trim();
     const add = (raw, snippet) => {
       let n = trim(String(raw || '').trim()).replace(/[，。；：、！？\s]/g, '');
@@ -3270,7 +3418,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         n = parent;
       }
       if (!n || n.length < 2 || n.length > 8) return;
-      if (black.has(n) || !suffix.test(n)) return;
+      // 人体部位/环境现象/建筑结构统一由判定服务的类别规则拒绝，不在这里写死名称。
+      if (propJudge.classifyCategory(n, '') === 'nonprop') return;
+      if (!suffix.test(n)) return;
       if (out.some((x) => x.name === n)) return;
       out.push({ name: n, snippet: String(snippet || '').replace(/\s+/g, ' ').trim() });
     };
@@ -5245,9 +5395,24 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       rawPrompt = eraOut.prompt;
       eraInfo = eraOut;
     }
-    const styledOut = styled('asset', projectId, rawPrompt);
-    if (assetType === '道具') styledOut.prompt = propSafeStylePrompt(styledOut.prompt);
-    if (assetType === '场景') styledOut.prompt = sceneSafeStylePrompt(styledOut.prompt);
+    let styledOut;
+    if (assetType === '道具' || assetType === '场景') {
+      // 道具/场景走类型专用风格：不使用人物定妆照、皮肤毛孔、发丝、体态这类前缀。
+      const p = projectId ? S.getProject(projectId) : null;
+      const proj = p ? { ...p, ...(p.creative || {}) } : {};
+      const composed = styleService.composeAssetPrompt(proj, assetType, rawPrompt);
+      styledOut = {
+        prompt: composed.prompt,
+        negative_prompt: composed.negative_prompt,
+        warnings: composed.warnings,
+        meta: { style_key: composed.style.key, style_name: composed.style.name, purpose: 'asset_' + assetType },
+      };
+      // 兜底：后台风格档案若仍带人物定妆词，再做一次整句改写（配置热更新时也能兜住）。
+      if (assetType === '道具') styledOut.prompt = propSafeStylePrompt(styledOut.prompt);
+      else styledOut.prompt = sceneSafeStylePrompt(styledOut.prompt);
+    } else {
+      styledOut = styled('asset', projectId, rawPrompt);
+    }
     if (eraInfo.negative) {
       styledOut.negative_prompt = [styledOut.negative_prompt, eraInfo.negative].filter(Boolean).join(', ');
     }
@@ -6302,7 +6467,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 资产提取结果必须带上剧本版本/覆盖核对信息：前端据此判断旧结果是否
     // 仍对应当前剧本。此前字段缺失导致点击「生成资产」被前端静默拦截，
     // 页面无任何可见反馈，看起来像按钮没反应。
-    for (const key of ['source_script_version', 'coverage_review', 'extraction_stats', 'prop_status', 'dry_run', 'asset_episode_numbers', 'station_count', 'scene_count', 'new_count', 'asset_progress', 'perf']) {
+    for (const key of ['source_script_version', 'coverage_review', 'extraction_stats', 'prop_status', 'dry_run', 'asset_episode_numbers', 'station_count', 'scene_count', 'new_count', 'asset_progress', 'perf', 'prop_judgments', 'prop_folded', 'prop_summary', 'prop_judge_version']) {
       if (j?.response?.[key] !== undefined) payload[key] = j.response[key];
     }
     // 逐集进度补一份到顶层，兼容只读 phase/progress_percent 的旧前端分支。
@@ -6819,15 +6984,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         // 三路调用（主提取 + 道具专项 + 人物专项）互不依赖，全部并发发起（2026-12-10）：
         // 单集耗时从「主 → 道具 → 人物」三次串行降为一次模型往返；配合 6 路 worker，
         // 大剧本整体提速 4~6 倍。三份 prompt 与逐集旧口径完全一致，召回不受影响。
-        const propPassPrompt = '只从下面的剧本全文（含对白）提取道具/物件资产，人物与场景一律不要输出。\n'
-          + '严格只输出 JSON 数组，每个元素字段：type 固定为"道具"、name、description、image_prompt、episodes。\n'
-          + '逐场景扫描：每个场景都检查兵器、祭祀器具、器皿、药品、信物、香具、灯具、绳索、骨片、牌位、饰品；出现一次也列出，宁可多列不要漏。\n'
-          + '现代/都市题材同样要抓全：饮品与食物（冰水、汤、酒、咖啡、面膜类护理品）、穿戴（衬衫、睡裙、睡袍、内衣、底裤、高跟鞋、拖鞋）、家具陈设（餐桌、单人沙发、坐垫、茶几）、容器（杯、碗、瓶）。\n'
-          + '只提完整物件，不拆部件：扶手、靠背、椅背、椅腿、桌腿、把手、抽屉、灯罩、瓶盖这类零件属于所属整体道具，一律并入整体名（沙发扶手 → 沙发），不要单独建卡。\n'
+        const propPassPrompt = '只从下面的剧本全文（含对白）提取道具/物件候选，人物与场景一律不要输出。\n'
+          + '严格只输出 JSON 数组，每个元素字段：type 固定为"道具"、name、description、image_prompt、episodes、evidence（原文出处片段）。\n'
+          + '逐场景扫描人物操作过、被镜头强调过、被剧情用到过的物件；出现一次也列出候选，宁可多列，最终由系统统一判定分级。\n'
+          + '藏在夹层、抽屉、袋内、盒中、衣袋里的物件也要单独列出（它们常是剧情关键证据）。\n'
+          + '【先分类再输出】每个候选在心里先归入下面一类，并在 description 开头用一个词标注分类：\n'
+          + '  服饰穿戴（穿在身上或随身佩戴的衣物鞋帽首饰）、场景陈设（构成空间的家具/固定装置/普通餐具器皿/灯具植物）、\n'
+          + '  剧情道具（被角色操作、藏匿、递出、破坏，或作为信物/证据/凶器/钥匙/关键文件等推动情节的物件）、\n'
+          + '  泛指日用品（无特征的日常消耗品与背景杂物）。\n'
+          + '服饰穿戴与场景陈设照样输出候选（后续会并入人物服饰/场景），但 description 要写清它是穿在谁身上或摆在哪。\n'
+          + '只提完整物件，不拆部件：扶手、靠背、椅腿、桌腿、把手、抽屉、灯罩、瓶盖这类零件属于所属整体，一律并入整体名，不要单独建卡。\n'
           + 'description 与 image_prompt 只写物件本身的材质、尺寸、颜色、磨损与标志性特征，禁止写人物姓名与动作。\n'
           + 'name 只写物件本体名称，不要写（折断）（碎裂）等状态后缀，也不要写「断裂的XX」「破碎的XX」这类状态前缀，状态变体由系统另行生成。\n'
-          + '香火、烟气、灰烬、横梁、石柱、石砖、地面、山雾是环境现象或建筑结构，不算道具；手持小物、祭祀器具、器皿、兵器才算。\n'
-          + '每项必须能在原文找到依据；只排除建筑结构、环境现象、身体部位、抽象概念。确实没有才输出 []。\n'
+          + '香火、烟气、灰烬、横梁、石柱、地面、山雾、墙面、门窗属于环境现象或建筑结构，不算道具；人体部位、抽象概念、声光天气也不算。\n'
+          + '每项必须能在原文找到依据（evidence 逐字摘录）；确实没有才输出 []。\n'
           + (propRules ? propRules + '\n' : '')
           + `\n第${ep}集剧本：\n` + chunkText.slice(0, 18000);
         const charPassPrompt = '只从下面的剧本全文（含对白）提取人物资产，场景与道具一律不要输出。\n'
@@ -6977,15 +7147,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
               name = parentName;
             }
             if (/[将把被给在向从着了的地得住与和及、]/.test(name)) continue;
-            if (/(横梁|石柱|石砖|地面|山雾)/.test(name)) continue;
-            if (/^(香火|烟气|灰烬|横梁|粗横梁|石柱|石砖|地面|山雾|神像|泥塑|供桌|庙门|神台|山道|村口|水沟|石渠|茶桌|茶盖|茶盏|粪桶|木盆|石子|紫檀|青瓷)/.test(name)) continue;
-            // 普通餐具/文具/耗材/穿戴医疗品：不是剧情道具。
-            if (/^(碗|碟|盘|勺子|筷子|水杯|杯子|纸巾|资料|旧笔记|笔记|小票|纱布|绷带|早餐|午餐|晚餐|饭菜|投影|白板|投影与白板|电动车|电视|找零|塞子|瓶塞)$/.test(name)) continue;
-            if (/纱布|绷带/.test(name)) continue;
-            // 日用品/耗材/环境电器（含「外卖小票」「项目资料」这类带修饰的写法）。
-            if (/小票|资料|矿泉水|蔬菜|水果|台灯|床头灯/.test(name)) continue;
-            if (name === '药') continue;
-            if (/柄$/.test(name)) continue;
+            // 人体部位、抽象概念、声光天气、建筑结构、环境现象：统一由判定服务的类别规则拒绝，
+            // 不在提取阶段写死具体物品名（2026-12-17 R7）。
+            if (propJudge.classifyCategory(name, a.description) === 'nonprop') continue;
             const pnk = assetNameKey(name);
             // 道具专项有时把人物、地点也吐出来，一律按已有实体名单剔掉。
             if (personNameKeys.some((p) => p && (p === pnk
@@ -6994,9 +7158,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
             if (speakerKeys.has(pnk)) continue;
             if (scenePlaceKeys.some((p) => p && (p === pnk
               || (p.length >= 3 && (p.includes(pnk) || pnk.includes(p)) && Math.abs(p.length - pnk.length) <= 2)))) continue;
-            // 地点后缀 / 人物服装，不是道具。
+            // 地点后缀不是道具（空间归场景资产）。
             if (/(店|院|园|厅|室|场|楼|道|路|街|巷|梯|房|屋|门|口|棚|廊|站|馆|校|厂|所|区|层|角|间|顶|寓|舍|盖)$/.test(name)) continue;
-            if (/衣|服|鞋|帽|裤|裙|袜|袍|围巾|手套|外套|大衣|夹克|T恤/.test(name)) continue;
           }
 
           // 人物状态变体：优先用模型给的 variant_of；没给时从「原名（状态）」反推。
@@ -8020,16 +8183,112 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           e.gender = baseG || normalizeGenderValue(e.gender) || '信息未知';
         }
       }
+      // ── 道具判定（2026-12-17 R7）────────────────────────────────────────
+      // 提取阶段只产出「候选」：服饰、场景陈设、泛指日用品必须先过分类与打分，
+      // 由服务端按配置阈值决定 入库 / 折叠 / 并入人物服饰 / 并入场景 / 丢弃。
+      // 判定模型失败或漏判时明确报错或标「待核对」，绝不退化为「全部入库」。
+      let propJudgment = null;
+      {
+        const propBases = entries.filter((e) => e.type === '道具' && e.variant_type !== 'derivative');
+        if (propBases.length) {
+          const charNames = entries.filter((e) => e.type === '人物' && e.variant_type !== 'derivative').map((e) => e.name);
+          const sceneNames = entries.filter((e) => e.type === '场景').map((e) => e.name);
+          let projectBackground = '';
+          try { projectBackground = String((S.getProject(projectId) || {}).story_background || ''); } catch (_) {}
+          reportAssetProgress('正在判定道具分级（分类与打分）');
+          try {
+            // 候选多时分批判定（每批 60 条），避免单次输出被截断导致整批判定作废。
+            const allCandidates = propBases.map((e) => ({
+              name: e.name, description: e.description, aliases: e.aliases || [], episodes: e.episodes || [],
+              snippet: propJudge.deterministicSignals(narrationText, e.name, e.aliases || []).firstSnippet,
+            }));
+            const chunks = [];
+            for (let i = 0; i < allCandidates.length; i += 60) chunks.push(allCandidates.slice(i, i + 60));
+            const mergedJudgments = [];
+            let judgeVersion = null;
+            let judgeGenre = '';
+            for (const chunk of chunks) {
+              const r = await propJudge.judgeProps({
+                db, log, source, narration: narrationText,
+                characters: charNames, scenes: sceneNames, background: projectBackground,
+                candidates: chunk,
+                callModel: async (promptText, systemText) => {
+                  const out = await callAssetModel('props-judge', promptText, systemText, 8192, 120000);
+                  if (!Array.isArray(out && out.arr)) throw new Error((out && out.error) || '道具判定模型调用失败');
+                  return out.arr;
+                },
+              });
+              mergedJudgments.push(...r.judgments);
+              judgeVersion = r.version;
+              judgeGenre = r.genre;
+            }
+            const summary = { total: mergedJudgments.length, core: 0, minor: 0, optional: 0, merged_wardrobe: 0, merged_scene: 0, dropped: 0, pending: 0 };
+            for (const j of mergedJudgments) {
+              if (j.decision === 'keep' && j.importance === 'core') summary.core += 1;
+              else if (j.decision === 'keep') summary.minor += 1;
+              else if (j.decision === 'fold') summary.optional += 1;
+              else if (j.decision === 'merge_wardrobe') summary.merged_wardrobe += 1;
+              else if (j.decision === 'merge_scene') summary.merged_scene += 1;
+              else if (j.decision === 'pending') summary.pending += 1;
+              else summary.dropped += 1;
+            }
+            propJudgment = { version: judgeVersion, genre: judgeGenre, judgments: mergedJudgments, summary };
+          } catch (e) {
+            // 不许静默放行：判定失败直接让本次提取失败，用户可重试，避免把服饰/陈设当道具入库。
+            throw new Error('道具判定失败：' + (e.message || '模型未返回可解析结果') + '（本次未入库任何道具，可重试）');
+          }
+          const decisionOf = new Map(propJudgment.judgments.map((j) => [assetNameKey(j.name), j]));
+          const folded = [];
+          for (let i = entries.length - 1; i >= 0; i--) {
+            const e = entries[i];
+            if (e.type !== '道具') continue;
+            const key = e.variant_type === 'derivative' ? assetNameKey(e.variant_of_name) : assetNameKey(e.name);
+            const j = decisionOf.get(key);
+            if (!j) continue;
+            if (e.variant_type === 'derivative') {
+              if (j.decision !== 'keep') entries.splice(i, 1);
+              else e.prop_judge = { ...j, name: e.name };
+              continue;
+            }
+            e.prop_judge = j;
+            if (j.decision === 'keep') continue;
+            folded.push({ ...j, name: e.name, description: e.description, image_prompt: e.image_prompt, episodes: e.episodes });
+            entries.splice(i, 1);
+          }
+          // 服饰类候选并入对应人物的服饰字段（只影响本次新提取的人物；历史人物描述不改）。
+          for (const f of folded) {
+            if (f.decision !== 'merge_wardrobe' || !f.linked_character) continue;
+            const char = entries.find((e) => e.type === '人物' && e.variant_type !== 'derivative'
+              && assetNameKey(e.name) === assetNameKey(f.linked_character));
+            if (!char) continue;
+            const note = String(f.description || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+            if (!note) continue;
+            char.wardrobe_notes = Array.isArray(char.wardrobe_notes) ? char.wardrobe_notes : [];
+            if (!char.wardrobe_notes.includes(note)) char.wardrobe_notes.push(note);
+            char.outfit = char.outfit && typeof char.outfit === 'object' ? char.outfit : {};
+            const acc = String(char.outfit.accessories || '');
+            if (!acc.includes(f.name) && acc.length < 80) {
+              char.outfit.accessories = [acc, `${f.name}（剧情服饰参考）`].filter(Boolean).join('；');
+            }
+          }
+          propJudgment.folded = folded;
+          log.info?.('道具判定结果', { project_id: projectId, ...propJudgment.summary, folded_count: folded.length });
+        }
+      }
       if (body?.dry_run) {
         // 评测专用：只返回提取结果，不写库、不覆盖任何已有资产。
         const dryScenes = buildDeterministicScenes(S, projectId, source, [])
           .filter((s) => (s.episodes || []).some((e) => targetsSet.has(episodeNumberAny(e))));
         const preview = [
-          ...entries.filter((e) => e.type !== '场景').map((e) => ({ type: e.type, name: e.name, description: e.description, image_prompt: e.image_prompt, episodes: e.episodes, variant_type: e.variant_type || 'primary', variant_of_name: e.variant_of_name || '', gender: e.gender || '', age: e.age || '', aliases: e.aliases || [] })),
+          ...entries.filter((e) => e.type !== '场景').map((e) => ({ type: e.type, name: e.name, description: e.description, image_prompt: e.image_prompt, episodes: e.episodes, variant_type: e.variant_type || 'primary', variant_of_name: e.variant_of_name || '', gender: e.gender || '', age: e.age || '', aliases: e.aliases || [], prop_judge: e.prop_judge || null })),
           ...dryScenes.map((s) => ({ type: '场景', name: s.name, description: s.description, image_prompt: s.image_prompt, episodes: (s.episodes || []).filter((e) => targetsSet.has(episodeNumberAny(e))) })),
         ];
         S.updateJob(genId, { status: 'done', response: {
           assets: preview, generated_assets: preview, dry_run: true,
+          prop_judgments: propJudgment ? propJudgment.judgments : [],
+          prop_folded: propJudgment ? propJudgment.folded : [],
+          prop_summary: propJudgment ? propJudgment.summary : null,
+          prop_judge_version: propJudgment ? propJudgment.version : null,
           perf: {
             episodes: episodeTaskCount, model_calls: modelCallCount, cache_hits: assetCacheHits,
             elapsed_seconds: Math.max(0, Math.round((Date.now() - progressStartedAt) / 1000)),
@@ -8153,6 +8412,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           episodes,
           source_hash: sourceHash,
           status: old?.status || 'idle',
+          // 道具判定结果随资产落库（分类/打分/重要程度/理由/原文出处），供预览与后续流程使用。
+          // 旧资产没有该字段时保持 null，不覆盖已有数据。
+          ...(a.type === '道具' ? { prop_judge: a.prop_judge || old?.prop_judge || null } : {}),
+          ...(a.type === '人物' && Array.isArray(a.wardrobe_notes) && a.wardrobe_notes.length
+            ? { wardrobe_notes: [...new Set([...(Array.isArray(old?.wardrobe_notes) ? old.wardrobe_notes : []), ...a.wardrobe_notes])] }
+            : {}),
         };
         if (isVariant) {
           next.variant_type = 'derivative';
@@ -8416,6 +8681,11 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           场景: allAssets.filter((a) => a.type === '场景').length,
           道具: allAssets.filter((a) => a.type === '道具').length,
         },
+        // 道具判定明细（含未入库候选：折叠/并入服饰/并入场景/待核对），供预览页分组与人工确认。
+        prop_judgments: propJudgment ? propJudgment.judgments : [],
+        prop_folded: propJudgment ? propJudgment.folded : [],
+        prop_summary: propJudgment ? propJudgment.summary : null,
+        prop_judge_version: propJudgment ? propJudgment.version : null,
         prop_status: allAssets.some((a) => a.type === '道具') ? 'found'
           : (failures.some((f) => /道具/.test(String(f))) ? 'extract_failed' : 'none'),
         asset_episode_numbers: targets,

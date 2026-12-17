@@ -223,6 +223,7 @@
     <button class="tab" data-filter="场景" id="tab-场景">场景 <span id="count-场景">0</span></button>
     <button class="tab" data-filter="道具" id="tab-道具">道具 <span id="count-道具">0</span></button>
     <button class="tab" data-filter="人物站位" id="tab-人物站位">站位 <span id="count-人物站位">0</span></button>
+    <button class="ghost-btn" id="propLegacyScanBtn" type="button" style="font-size:12px;padding:4px 10px" title="对已有道具跑一次判定，只打标签，不删除不覆盖；预览后可单个/批量处理，可回退">存量道具标记</button>
     <label class="hint" style="display:flex;align-items:center;gap:6px;margin-left:10px">按集筛选
       <select id="assetEpisodeFilter" aria-label="按集筛选资产"
         style="padding:5px 9px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:12px">
@@ -475,6 +476,23 @@
     <div style="display:flex;gap:10px;justify-content:flex-end">
       <button id="importPreviewCancelBtn" class="ghost-btn" style="padding:8px 20px">取消</button>
       <button id="importPreviewConfirmBtn" class="primary-btn" style="padding:8px 20px">确认导入</button>
+    </div>
+  </div>
+</div>
+
+<!-- 存量道具标记：先预览影响，确认后才应用；只标记/关联，不删除图片，可回退 -->
+<div id="propLegacyModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:9300;align-items:center;justify-content:center">
+  <div style="background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 24px;width:820px;max-width:94vw;max-height:86vh;display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <div style="font-weight:700;font-size:16px">存量道具标记</div>
+      <button id="propLegacyClose" class="ghost-btn" style="padding:3px 10px">✕</button>
+    </div>
+    <div class="hint" style="font-size:12px">只对已有道具做一次判定并打标签：不删除、不覆盖、不重新生图。应用后图片仍保留，可随时回退。</div>
+    <div id="propLegacySummary" class="hint" style="font-size:12px"></div>
+    <div id="propLegacyBody" style="flex:1;min-height:160px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px 12px"></div>
+    <div style="display:flex;gap:10px;justify-content:flex-end">
+      <button id="propLegacyCancel" class="ghost-btn" style="padding:8px 18px">取消</button>
+      <button id="propLegacyApply" class="primary-btn" style="padding:8px 20px">应用所选</button>
     </div>
   </div>
 </div>
@@ -1553,7 +1571,8 @@
   const DEFAULT_SCENE_PROMPT = `场景背景图，不要出现人物，每次生图必须严格按照以下 2x2 布局（四格）执行：图 1 (左上，主视图)：呈现完整的 [环境背景]，[核心主体] 位于其中，光影和透视角度尽可能还原用户提供的参考图。图 2 (右上，正面聚焦视图)：调整为更正面的透视角度，拉近并聚焦于 [核心主体]，展现空间深度。图 3 (左下，高处俯视透视图)：高角度的透视图，从上方斜看 [核心主体] 和周围的地面/环境。图 4 (右下，正交平面顶视图)：完美的垂直正上方的正交平面图，展示 [核心主体] 在地面上的精确形状和位置，完全消除透视变形。一致性与限制要求（绝对强制）：四个视角必须在同一张图片中生成。必须保持绝对统一的 [艺术风格]、[光影类型]、材质纹理和物体特征。严禁在画面中生成任何字母、数字（如1,2,3,4）、指示线或多余的 UI 标记。`;
   const DEFAULT_POS_PROMPT   = ``;
   const PREVIOUS_DEFAULT_PROP_PROMPT  = `道具/物品参考图，纯色空白背景，写实质感，突出材质与细节纹理，生成三视图：左侧为正面图（完整展示道具全貌），中间为45度侧视图（展现立体轮廓与厚度），右侧为局部细节特写（放大展示关键纹理、文字、磨损痕迹等标志性特征）。三视图必须保持完全一致的材质、颜色、尺寸比例和光影风格，严禁在画面中生成任何多余的文字、编号或标注。`;
-  const DEFAULT_PROP_PROMPT  = `道具/物品参考图，纯色空白背景，写实质感，突出材质与细节纹理，生成三视图：左侧为正面图（完整展示道具全貌），中间为45度侧视图（展现立体轮廓与厚度），右侧为局部细节特写（放大展示关键纹理、文字、磨损痕迹等标志性特征）。三视图必须保持完全一致的材质、颜色、尺寸比例和光影风格，严禁在画面中生成任何多余的文字、编号或标注。`;
+  // 道具模板（2026-12-17 R7）：单一物件产品级展示，无人物、无手部；不再套用四视图人物设定口径。
+  const DEFAULT_PROP_PROMPT  = `单一物件产品级展示图，纯白无景背景，画面中只有这一件物品：无人物、无人影、无手部、无人物身体部位；材质、颜色、结构、磨损与关键细节清晰可辨；必要时附正面、45度侧面与局部细节特写，各视角材质与比例保持一致；画面中不生成任何文字、编号或标注。`;
 
   // 默认统一画风：由服务端按「项目风格（style_snapshot）」下发（/api/project-asset-style），
   // 前端不再写死 3D 国风——否则选了「仿真人」也会带上 3D 风格前缀（2026-12-11 修复）。
@@ -1576,16 +1595,20 @@
   async function loadPromptConfig() {
     // 先取项目风格（唯一权威来源），再读项目模板配置。
     let projectStyleZh = '';
+    let projectStyleByType = null;
+    const styleQuery = currentProjectId ? ('?projectId=' + encodeURIComponent(currentProjectId)) : '';
     try {
-      const rs = await fetch('/api/project-asset-style');
+      const rs = await fetch('/api/project-asset-style' + styleQuery);
       if (rs.ok) {
         const d = await rs.json();
         projectStyleZh = String(d.asset_style_zh || d.style_name || '').trim();
+        // 按资产类型拆分的风格词：道具/场景不使用人物定妆、皮肤毛孔、发丝类前缀。
+        projectStyleByType = d.asset_style_by_type && typeof d.asset_style_by_type === 'object' ? d.asset_style_by_type : null;
       }
     } catch (_) {}
     DEFAULT_STYLE_PROMPT = projectStyleZh;
     try {
-      const r = await fetch('/api/project-prompt-config');
+      const r = await fetch('/api/project-prompt-config' + styleQuery);
       promptConfig = applyPromptConfigDefaults(r.ok ? (await r.json() || {}) : {});
     } catch {
       promptConfig = applyPromptConfigDefaults({});
@@ -1594,7 +1617,11 @@
       for (const t of ['人物', '场景', '人物站位', '道具']) {
         const cfg = promptConfig[t] || (promptConfig[t] = {});
         const cur = String(cfg.style_prompt || '').trim();
-        if (!cur || LEGACY_DEFAULT_STYLE_PROMPTS.includes(cur)) cfg.style_prompt = projectStyleZh;
+        const typed = String((projectStyleByType && projectStyleByType[t]) || projectStyleZh).trim();
+        // 历史项目把人物风格词存给了道具/场景：这里按类型换掉展示用风格词（只影响提示词展示与提交，
+        // 服务端本来也按资产类型拼风格）。
+        const humanStyle = /定妆|皮肤|毛孔|发丝|五官|人像|角色/.test(cur);
+        if (!cur || LEGACY_DEFAULT_STYLE_PROMPTS.includes(cur) || ((t === '道具' || t === '场景') && humanStyle)) cfg.style_prompt = typed;
       }
     }
   }
@@ -2483,6 +2510,8 @@
       ${buildTaskProgressHtml(item)}
       ${item.aliases ? `<div class="ag-aliases hint">别名：${escHtml(Array.isArray(item.aliases) ? item.aliases.join('、') : item.aliases)}</div>` : ''}
       ${item.type === '人物' ? `<div class="ag-aliases hint">性别：${escHtml(item.gender || '信息未知')}　年龄：${escHtml(item.age || '信息未知')}${item.role ? '　定位：' + escHtml(item.role) : ''}</div>` : ''}
+      ${item.type === '道具' && item.prop_judge ? `<div class="ag-aliases hint" style="color:#fbbf24">道具判定：${escHtml(propImportanceLabel(item.prop_judge.importance))}${item.prop_judge.reason ? ' · ' + escHtml(item.prop_judge.reason) : ''}${item.prop_judge.evidence ? '　出处：' + escHtml(String(item.prop_judge.evidence).slice(0, 40)) : ''}</div>` : ''}
+      ${item.type === '道具' && item.prop_legacy_tag ? `<div class="ag-aliases hint" style="color:#fbbf24">存量标记：${escHtml(({ keep: '建议保留', merge_wardrobe: '并入人物服饰', merge_scene: '并入场景陈设', remove: '建议移除' })[item.prop_legacy_tag.action] || item.prop_legacy_tag.action)}</div>` : ''}
       <!-- 集数不再展示在卡片上，仅在「编辑资产」弹窗的「出现位置」中维护 -->
       ${displayImageUrl ? `
       <div class="ag-image-wrap">
@@ -3693,7 +3722,7 @@
       status: payload.requires_review ? 'review_required' : 'complete',
       unresolved: payload.missing_speakers || [],
     };
-    openImportPreview(generatedAssets, sourceTaskId, report, payload.source_script_matches_current === false, payload.asset_episode_numbers);
+    openImportPreview(generatedAssets, sourceTaskId, report, payload.source_script_matches_current === false, payload.asset_episode_numbers, payload);
     if (assetTablePreviewTaskId) assetStorageSet(GEN_TASK_KEYS.generateAssetTable, JSON.stringify({ gen_id: assetTablePreviewTaskId }));
     const suffix = reconnected ? '（离开页面期间已完成）' : '';
     const partial = payload.requires_review || report.status !== 'complete';
@@ -5452,8 +5481,10 @@
   let importPullbackSources = [];
   let importSkippedRows = [];
   const importIgnoredExistingIds = new Set();
+  // 道具判定：未入库候选（可选/并入服饰/并入场景/待核对）与判分汇总，仅本次预览使用。
+  let importFoldedItems = [];
+  let importPropSummary = null;
   const importPreviewModal = document.getElementById('importPreviewModal');
-
   // This comparison is only a preview hint. The server owns identity and media matching.
   function _importFindLive(type, name) {
     const n = (name || '').trim();
@@ -5482,6 +5513,13 @@
     return lines.join('');
   }
 
+  function propImportanceLabel(v) {
+    return ({ core: '核心道具', minor: '次要道具', optional: '可选（默认折叠）', none: '不入库' })[v] || '可选';
+  }
+  function propFoldedLabel(decision) {
+    return ({ fold: '可选，可手动加入', merge_wardrobe: '已并入人物服饰', merge_scene: '已并入场景陈设', pending: '待核对（无原文出处或模型未覆盖）', drop: '未采纳' })[decision] || decision;
+  }
+
   function renderImportRow(item) {
     const isVariant = item.variant_type === '变体' || !!item.parent_code;
     const tag = isVariant ? '变体' : '原版';
@@ -5505,6 +5543,7 @@
             style="font-size:12px;padding:4px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text);resize:vertical">${escHtml(item.description || '')}</textarea>
           ${item._diffHtml || ''}
           ${item._reviewReason ? `<div role="status" style="font-size:12px;color:#fbbf24">待核对：${escHtml(item._reviewReason)}</div>` : ''}
+          ${item.type === '道具' && item.prop_judge ? `<div style="font-size:12px;color:#fbbf24">道具判定：${escHtml(propImportanceLabel(item.prop_judge.importance))} · ${escHtml(item.prop_judge.reason || '')}${item.prop_judge.evidence ? `　<span style="color:#94a3b8">出处：${escHtml(String(item.prop_judge.evidence).slice(0, 50))}</span>` : ''}</div>` : ''}
           <div style="display:flex;align-items:center;gap:8px">
             <span class="hint" style="font-size:11px">出现集数：${epStr ? escHtml(epStr) : '未选择'}</span>
             <button class="ghost-btn import-row-editep" data-localid="${item._localId}"
@@ -5544,6 +5583,26 @@
       html += `</div>`;
     });
     document.getElementById('importPreviewBody').innerHTML = html || '<div class="hint" style="padding:20px 0;text-align:center">未解析到有效资产，点右上角"+ 新增条目"手动添加</div>';
+    // ── 道具判定面板（2026-12-17 R7）────────────────────────────────
+    // 汇总 + 未入库候选（可选/并入服饰/并入场景/待核对），可一键"也作为道具"。
+    if (importPropSummary || importFoldedItems.length) {
+      const s = importPropSummary || {};
+      const summaryText = `道具：核心 ${s.core || 0}、次要 ${s.minor || 0}、可选 ${s.optional || 0}；已并入服饰 ${s.merged_wardrobe || 0}、并入场景陈设 ${s.merged_scene || 0}` + (s.pending ? `；待核对 ${s.pending}` : '');
+      const rows = importFoldedItems.map((f, i) => `
+        <div style="display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-bottom:1px solid var(--line)">
+          <div style="flex:1;min-width:0">
+            <div style="font-size:13px">${escHtml(f.name)} <span class="hint" style="font-size:11px">· ${escHtml(propFoldedLabel(f.decision))}${f.linked_character ? ` · 人物：${escHtml(f.linked_character)}` : ''}${f.linked_scene ? ` · 场景：${escHtml(f.linked_scene)}` : ''}</span></div>
+            <div class="hint" style="font-size:11px">${escHtml(f.reason || '')}${f.evidence ? `　出处：${escHtml(String(f.evidence).slice(0, 60))}` : ''}</div>
+          </div>
+          ${f.decision === 'drop' ? '' : `<button class="ghost-btn" data-import-add-folded="${i}" style="padding:3px 10px;font-size:11px;flex:0 0 auto">也作为道具</button>`}
+        </div>`).join('');
+      const panel = `<div style="margin-top:14px;border-top:1px dashed var(--line);padding-top:10px">
+        <div style="font-weight:700;font-size:13px;color:#fbbf24">道具判定</div>
+        <div class="hint" style="font-size:12px;margin:4px 0">${escHtml(summaryText)}</div>
+        ${rows ? `<div id="importFoldedList">${rows}</div>` : ''}
+      </div>`;
+      document.getElementById('importPreviewBody').insertAdjacentHTML('beforeend', panel);
+    }
     document.getElementById('importPreviewCount').textContent = `共 ${importWorkingList.length} 条`;
     renderImportDeleted();
   }
@@ -5797,9 +5856,11 @@
   };
 
 
-  function openImportPreview(list, sourceTaskId = '', coverageReview = null, stale = false, episodeScope = []) {
+  function openImportPreview(list, sourceTaskId = '', coverageReview = null, stale = false, episodeScope = [], propPayload = null) {
     importSkippedRows = [];
     importIgnoredExistingIds.clear();
+    importFoldedItems = Array.isArray(propPayload?.prop_folded) ? propPayload.prop_folded : [];
+    importPropSummary = propPayload?.prop_summary || null;
     assetTablePreviewTaskId = sourceTaskId;
     assetTablePreviewEpisodes = assetEpisodeNumbers(episodeScope);
     const scope = document.getElementById('importPreviewEpisodeScope');
@@ -5845,6 +5906,24 @@
   });
 
   document.getElementById('importPreviewBody').addEventListener('click', e => {
+    const addFolded = e.target.closest('[data-import-add-folded]');
+    if (addFolded) {
+      const folded = importFoldedItems[Number(addFolded.dataset.importAddFolded)];
+      if (!folded) return;
+      const exists = importWorkingList.some(row => row.type === '道具' && (row.name || '') === folded.name);
+      if (exists) { showToast('该条目已在本次导入列表中'); return; }
+      const item = {
+        type: '道具', name: folded.name, description: folded.description || '',
+        image_prompt: folded.image_prompt || '', episodes: Array.isArray(folded.episodes) ? folded.episodes : [],
+        prop_judge: { ...folded, decision: 'keep', importance: 'optional' },
+        _localId: 'imp' + (_importLocalIdSeq++), _manualFoldAdd: true,
+      };
+      item._diffHtml = _importDiffHtml(item);
+      importWorkingList.push(item);
+      renderImportPreview();
+      showToast(`已将「${folded.name}」加入本次导入`, 2400);
+      return;
+    }
     const preview = e.target.closest('[data-import-preview-image]');
     if (preview) {
       const item = importWorkingList.find(row => row._localId === preview.dataset.importPreviewImage), image = item && importRowImage(item);
@@ -5914,6 +5993,107 @@
 
   document.getElementById('importPreviewClose').onclick     = closeImportPreview;
   document.getElementById('importPreviewCancelBtn').onclick = closeImportPreview;
+
+  // ── 存量道具标记（2026-12-17 R7）──────────────────────────────────
+  // 只打标签/做关联：删除与并入都走「标记 obsolete + 保留原数据」，可一键回退。
+  let propLegacyItems = [];
+  const propLegacyModal = document.getElementById('propLegacyModal');
+  const PROP_LEGACY_ACTION_LABEL = {
+    keep: '建议保留', merge_wardrobe: '建议并入人物服饰', merge_scene: '建议并入场景陈设', remove: '建议移除',
+  };
+  function propLegacyProjectId() {
+    return document.querySelector('meta[name="workflow-project-id"]')?.content || assetTableProjectId || '';
+  }
+  async function openPropLegacyModal() {
+    const projectId = propLegacyProjectId();
+    if (!projectId) { showToast('无法确认当前项目，请刷新页面'); return; }
+    propLegacyModal.style.display = 'flex';
+    document.getElementById('propLegacyBody').innerHTML = '<div class="hint" style="padding:16px 0">正在判定存量道具…</div>';
+    document.getElementById('propLegacySummary').textContent = '';
+    try {
+      const r = await fetch('/api/extracted-assets/prop-legacy/preview', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_id: projectId }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      propLegacyItems = Array.isArray(d.items) ? d.items.map((it, i) => ({ ...it, _idx: i, _checked: it.action !== 'keep' })) : [];
+      const counts = d.counts || {};
+      const acc = d.account_counts || {};
+      document.getElementById('propLegacySummary').textContent =
+        `本项目：建议保留 ${counts.keep || 0}、并入人物服饰 ${counts.merge_wardrobe || 0}、并入场景陈设 ${counts.merge_scene || 0}、建议移除 ${counts.remove || 0}`
+        + `　｜　本账号全部项目：保留 ${acc.keep || 0}、并入服饰 ${acc.merge_wardrobe || 0}、并入场景 ${acc.merge_scene || 0}、移除 ${acc.remove || 0}`;
+      renderPropLegacyRows();
+    } catch (e) {
+      document.getElementById('propLegacyBody').innerHTML = `<div class="hint" style="padding:16px 0;color:#f87171">判定失败：${escHtml(e.message || '网络异常')}</div>`;
+    }
+  }
+  function renderPropLegacyRows() {
+    const body = document.getElementById('propLegacyBody');
+    if (!propLegacyItems.length) { body.innerHTML = '<div class="hint" style="padding:16px 0">当前项目没有可判定的道具。</div>'; return; }
+    const charOptions = assets.filter(a => a.type === '人物' && a.variant_type !== 'derivative')
+      .map(a => `<option value="${escHtml(a.name)}">${escHtml(a.name)}</option>`).join('');
+    const sceneOptions = assets.filter(a => a.type === '场景').map(a => `<option value="${escHtml(a.name)}">${escHtml(a.name)}</option>`).join('');
+    body.innerHTML = propLegacyItems.map(it => `
+      <div style="display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)">
+        <input type="checkbox" data-prop-legacy-check="${it._idx}" ${it._checked ? 'checked' : ''} style="margin-top:4px">
+        <div style="flex:1;min-width:0">
+          <div style="font-size:13px">${escHtml(it.name)} <span class="hint" style="font-size:11px">· ${escHtml(PROP_LEGACY_ACTION_LABEL[it.action] || it.action)}${it.already_tagged ? '（已处理过）' : ''}${it.has_image ? ' · 已有图片，保留' : ''}</span></div>
+          <div class="hint" style="font-size:11px">${escHtml(it.reason || '')}</div>
+        </div>
+        <select data-prop-legacy-action="${it._idx}" style="padding:4px 6px;font-size:12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)">
+          ${['keep', 'merge_wardrobe', 'merge_scene', 'remove'].map(a => `<option value="${a}" ${it.action === a ? 'selected' : ''}>${PROP_LEGACY_ACTION_LABEL[a]}</option>`).join('')}
+        </select>
+        <select data-prop-legacy-target="${it._idx}" style="padding:4px 6px;font-size:12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text);display:${it.action === 'merge_wardrobe' || it.action === 'merge_scene' ? 'block' : 'none'}">
+          ${it.action === 'merge_scene' ? sceneOptions : charOptions}
+        </select>
+      </div>`).join('');
+  }
+  if (document.getElementById('propLegacyScanBtn')) {
+    document.getElementById('propLegacyScanBtn').onclick = () => void openPropLegacyModal();
+  }
+  document.getElementById('propLegacyClose').onclick = () => { propLegacyModal.style.display = 'none'; };
+  document.getElementById('propLegacyCancel').onclick = () => { propLegacyModal.style.display = 'none'; };
+  document.getElementById('propLegacyBody').addEventListener('change', e => {
+    const check = e.target.closest('[data-prop-legacy-check]');
+    if (check) { const it = propLegacyItems[Number(check.dataset.propLegacyCheck)]; if (it) it._checked = check.checked; return; }
+    const action = e.target.closest('[data-prop-legacy-action]');
+    if (action) {
+      const it = propLegacyItems[Number(action.dataset.propLegacyAction)];
+      if (!it) return;
+      it.action = action.value;
+      it._checked = action.value !== 'keep';
+      renderPropLegacyRows();
+    }
+  });
+  document.getElementById('propLegacyApply').onclick = async () => {
+    const chosen = propLegacyItems.filter(it => it._checked);
+    if (!chosen.length) { showToast('没有选择要应用的项'); return; }
+    const needTarget = chosen.filter(it => it.action === 'merge_wardrobe' || it.action === 'merge_scene');
+    const items = chosen.map(it => {
+      const sel = document.querySelector(`[data-prop-legacy-target="${it._idx}"]`);
+      return { id: it.id, action: it.action, reason: it.reason || '', target_name: sel ? sel.value : '' };
+    });
+    const impact = `将处理 ${items.length} 项：保留 ${items.filter(i => i.action === 'keep').length}、并入服饰 ${items.filter(i => i.action === 'merge_wardrobe').length}、并入场景 ${items.filter(i => i.action === 'merge_scene').length}、移除 ${items.filter(i => i.action === 'remove').length}。已有图片与数据全部保留，可回退。`;
+    if (needTarget.length && !items.every(i => (i.action !== 'merge_wardrobe' && i.action !== 'merge_scene') || i.target_name)) {
+      showToast('并入操作需要先选择目标人物或场景'); return;
+    }
+    if (!window.confirm(impact + '\n\n确认应用？')) return;
+    const projectId = propLegacyProjectId();
+    try {
+      const r = await fetch('/api/extracted-assets/prop-legacy/apply', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, items }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      showToast(`已应用 ${d.applied || 0} 项，失败 ${(d.results || []).filter(x => !x.ok).length} 项`, 4000);
+      propLegacyModal.style.display = 'none';
+      try {
+        const refreshed = await fetch('/api/extracted-assets', { cache: 'no-store' });
+        if (refreshed.ok) { assets = await refreshed.json(); renderGrid(); }
+      } catch (_) {}
+    } catch (e) { showToast('应用失败：' + (e.message || '网络异常'), 4200); }
+  };
 
   document.getElementById('importPreviewConfirmBtn').onclick = async () => {
     if (!importWorkingList.length && !assetTablePreviewTaskId) { showToast('没有可导入的资产'); return; }
