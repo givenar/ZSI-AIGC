@@ -116,12 +116,7 @@ function createRunner({ db, log, aiClient }) {
     }
     const result = await executor({ db, log, accountId: ctx.accountId, graphId: ctx.graph.id, node, prompt, runId: ctx.runId, upstreamMedia });
     const jobRef = String((result && (result.job_ref || result.task_id || result.jobRef || result.id)) || '');
-    if (result && result.url) {
-      store.insertTake(db, ctx.accountId, {
-        graphId: ctx.graph.id, nodeId: node.id, runId: ctx.runId, kind: node.type,
-        url: result.url, localPath: result.local_path || '', meta: { prompt },
-      });
-    }
+    // 注意：take 统一由上层 execute() 在成功后写一次，这里不再重复写，避免一图两条记录
     return { status: (result && result.status) || 'queued', jobRef, output: result || null };
   }
 
