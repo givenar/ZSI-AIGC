@@ -2,6 +2,49 @@
 
 > 补建说明：本文件原不存在（服务器仓库没有 `docs/`、也没有 CHANGELOG）。以下从本次交付开始记录；更早的历史见服务器 `git log`。
 
+## 2026-12-17（二）· 媒体节点接入 naApi 真实生成能力
+
+**提交**：`e9ab1f8`　**备份**：`/opt/northaigc/backups/canvas-media-20261217-142509`
+**开关**：`media_execution` 仍为 `false`（代码就绪，等你把开关打开即生效）
+
+### 新增
+
+- `src/services/canvasGraph/mediaExecutors.js`
+  - 生图：`imageClient.createAndGenerateImage`（与 `/api/generate-asset-image` 同源），轮询 `image_generations` 取图，5 分钟超时；
+  - 视频：`videoService.createGeneration` + `getById`（与 `/api/videos/generate` 同源），12 分钟超时；上游 image 节点产物自动作为首帧；
+  - 音频：明确返回「暂不支持」（站点 `/api/voice-library` 为空，无独立配音通道）。
+- `src/services/canvasGraph/billing.js`：复用 `na_wallet` / `credit_ledger` / `image_billing`，`ref = canvas:<run_id>:<node_id>` 幂等扣费（重跑不重复扣），失败/超时/取消必退款。
+- `tests/e2e/canvas-media-live.mjs`：真实调用测试（默认只跑 1 张图，2 积分；视频需显式 `NA_MEDIA_VIDEO=1`）。
+
+### 变更
+
+- `src/services/canvasGraph/runner.js`：媒体节点执行时带上「上游 image 节点的结果」作为视频首帧；兼容执行器返回 `jobRef`。
+- `src/routes/canvasGraph.js`：注入 executors（REST 与 MCP 两条入口共用）。
+- `src/routes/naApi.js`：**仅新增一行导出** `videoCostCredits`（保证画布视频与站内视频同价），既有逻辑零改动。
+
+### 验证
+
+- 预发实例：原 37 项回归 **37/37 通过**（`dry_run`）。
+- 真实生图：请求已正确到达上游、进入 `image_generations(id=2755)`，但上游返回 **429 `no available image quota`**（通道额度耗尽），节点按设计判失败并**全额退款**（余额 60 → 60，净扣 0）。
+- 价格函数：`videoCostCredits('MiniMax-H3', 5, '720P') = 56.7` 积分（与站内一致）。
+- 生产：`/health` 200、`/api/models/capabilities` 200、匿名 `/api/canvas-graphs` 仍 401。
+
+### 回滚
+
+```bash
+cd /opt/northaigc/app && git revert e9ab1f8 && pm2 restart north-api --update-env
+# 或文件级：cp /opt/northaigc/backups/canvas-media-20261217-142509/{naApi.js,canvasGraph.route.js,runner.js} 回原位，删 mediaExecutors.js / billing.js 后重启
+```
+
+### 启用方式
+
+```sql
+-- 打开媒体执行（只对灰度账号）
+UPDATE global_settings SET value=json_set(value,'$.media_execution',json('true')) WHERE key='canvas_graph';
+```
+
+---
+
 ## 2026-12-17 · 画布 DAG / 模板库 / MCP 工具集 / 3D 白盒预演
 
 **提交**：`3d1ef30`（分支 `fix/station-twin-faces`，部署前基线 `c93bfd1`）

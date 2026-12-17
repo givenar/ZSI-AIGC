@@ -54,6 +54,19 @@ NA_BASE=http://127.0.0.1:5691 node tests/e2e/canvas-graph.mjs
 
 **结果基线（2026-12-17）**：37/37 通过（预发实例，DB 为生产库副本，全程 `dry_run`，零模型费用）。
 
+### 3.1 媒体真实执行（会产生费用，按需跑）
+
+```bash
+# 需要先给探针账号充值、并打开 media_execution
+NA_BASE=http://127.0.0.1:5691 \
+NA_PROBE_USER=xxx NA_PROBE_PASS=yyy NA_PROBE_ACCOUNT=acc_xxx \
+node tests/e2e/canvas-media-live.mjs          # 默认只跑 1 张图（2 积分）
+NA_MEDIA_VIDEO=1 node tests/e2e/canvas-media-live.mjs   # 加跑 1 段 5s 视频（50+ 积分）
+```
+
+判定要点：成功 → take 有 url 且图片可直读、余额 -2、流水有 `image_generation`；失败 → 余额净扣 0、流水出现扣费 + 退款两条且相互抵消。
+**已知阻塞（2026-12-17）**：上游图片通道 429 额度耗尽，成功路径待额度恢复后补测。
+
 ## 4. 涉及生成链路时（每周或大改后）
 
 1. 新账号 → 新建项目 → 1 集短剧本 → 转剧本 → 刷新后仍在；
