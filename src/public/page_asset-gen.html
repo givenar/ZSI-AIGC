@@ -1596,7 +1596,10 @@
     // 先取项目风格（唯一权威来源），再读项目模板配置。
     let projectStyleZh = '';
     let projectStyleByType = null;
-    const styleQuery = currentProjectId ? ('?projectId=' + encodeURIComponent(currentProjectId)) : '';
+    // 必须在本函数内自行取项目 id：初始化时外部还没有 currentProjectId 变量，
+    // 之前直接引用会让脚本在这里抛 ReferenceError，整页资产加载与按钮初始化全部中断（2026-12-17 修复）。
+    const styleProjectId = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+    const styleQuery = styleProjectId ? ('?projectId=' + encodeURIComponent(styleProjectId)) : '';
     try {
       const rs = await fetch('/api/project-asset-style' + styleQuery);
       if (rs.ok) {

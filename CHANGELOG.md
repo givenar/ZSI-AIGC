@@ -2,6 +2,16 @@
 
 > 补建说明：本文件原不存在（服务器仓库没有 `docs/`、也没有 CHANGELOG）。以下从本次交付开始记录；更早的历史见服务器 `git log`。
 
+## 2026-12-17（R7 热修）· 资产页因前端 ReferenceError 白屏/资产计数为 0
+
+**现象**：项目「01」资产页显示「全部 0 / 人物 0 / 场景 0 / 道具 0」与「暂无资产」，但库里资产与图片都在。
+**根因**：R7 给 `loadPromptConfig()` 加项目参数时引用了外部变量 `currentProjectId`，该变量在初始化阶段尚未声明，脚本抛 `ReferenceError: currentProjectId is not defined`，后续资产加载与按钮初始化全部中断。不是数据被删除。
+**修复**：`src/public/page_asset-gen.html` 在函数内用 `meta[name="workflow-project-id"]` 自行取项目 id（`styleProjectId`），不再依赖外部变量。
+**验证**：huang1 登录进入 `project_2a332f47fd0621ceef0b`，页面显示 全部 14 / 人物 6 / 场景 3 / 道具 5，资产卡片与已生成图片正常，控制台无报错。
+**数据核对**：`na_extracted_assets_v2` 中该项目 人物 6（3 张图）、道具 5（1 张图）、场景 6（3 条 obsolete）全部保留；R7 的全部接口与脚本没有删除语句，`prop-legacy/apply` 从未调用。
+
+---
+
 ## 2026-12-17（R7）· 道具判定通用框架 + 道具出图提示词按资产类型拆分
 
 **提交**：`f901d64`（分支 `fix/prop-judgment`，基线 `01f0907`）
