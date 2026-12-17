@@ -280,21 +280,6 @@ function createApp() {
   app.use('/api/v1', setupRouter(config, db, log));
 
   // 自建模式：原站前端依赖的 /api/* 全部由自有 SQLite + 用户 API 提供，不碰原站
-  // 画布 DAG 工作流 / 模板库 / MCP 工具集 / 3D 白盒预演（借鉴 OpenTV 设计自研，默认关闭，见 docs/OPEN_TV_*）
-  // 必须挂在 naApi 之前：naApi 末尾有 router.all('/*') 兜底，会吞掉所有未知 /api 路径。
-  try {
-    const { createCanvasGraphRouter } = require('./routes/canvasGraph.js');
-    app.use('/api', createCanvasGraphRouter({ config, db, log }));
-    app.use('/vendor/three', express.static(path.join(__dirname, 'public', 'vendor', 'three')));
-    app.get('/previz', (req, res) => {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-      res.sendFile(path.join(__dirname, 'public', 'previz.html'));
-    });
-    console.log('[canvas-graph] 已挂载：/api/canvas-graphs、/api/mcp、/previz');
-  } catch (e) {
-    console.warn('Canvas graph router mount skipped:', e.message);
-  }
-
   if (NA_SELF_HOSTED) {
     const { createNaApiRouter } = require('./routes/naApi.js');
     const uploadDir = path.join(process.cwd(), 'data', 'uploads');
@@ -459,8 +444,26 @@ function createApp() {
         if (nextInit && typeof FormData !== 'undefined' && nextInit.body instanceof FormData && !nextInit.body.has('projectId')) {
           nextInit.body.append('projectId', pid);
         }
-        return nativeFetch(u.pathname + u.search, nextInit);
+        return nativeFetch(u.pathname + u.search, nextInit).then(function(res){
+          // 项目不属于当前账号时，接口统一 404；给一条明确提示和回项目中心的出口，
+          // 不要只让各页面各自弹「读取失败」。
+          if (res && res.status === 404) {
+            res.clone().json().then(function(d){
+              var msg = String((d && (d.error || d.detail)) || '');
+              if (msg.indexOf('项目不存在或无权访问') >= 0) showProjectDenied();
+            }).catch(function(){});
+          }
+          return res;
+        });
       };
+      function showProjectDenied(){
+        if (document.getElementById('naProjectDenied')) return;
+        var bar = document.createElement('div');
+        bar.id = 'naProjectDenied';
+        bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483000;background:#2b1d12;color:#ffd7a8;padding:12px 16px;font:14px/1.5 system-ui,-apple-system,sans-serif;display:flex;gap:12px;align-items:center;justify-content:center;box-shadow:0 -6px 18px rgba(0,0,0,.25)';
+        bar.innerHTML = '<span>当前项目不存在或不属于你的账号，页面数据无法加载。</span><a href="/projects" style="color:#fff;background:#7c4dff;padding:6px 12px;border-radius:8px;text-decoration:none;white-space:nowrap">返回项目中心</a>';
+        document.body.appendChild(bar);
+      }
       try{localStorage.setItem('northaigc_last_project_id', pid)}catch(e){}
       // 站内页面互跳都带同一个 projectId，保证项目上下文连续。
       // 旧版创作工作台入口已隐藏，仅在直接访问 /dreamman 时可用。
