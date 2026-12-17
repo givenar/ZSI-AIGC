@@ -297,7 +297,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 不能当成真实项目校验，否则新账号首次打开页面时会话等接口会被连累返回 404。
     const isPlaceholder = (v) => v === '__AUTO__' || v === '__PROJECT_ID__';
     const projectId = pid(req);
-    if (projectId && !isPlaceholder(projectId) && !S.isProjectOwner(projectId, user.account_id)) {
+    // 账号会话检查与项目无关：前端引导脚本会给所有 /api/* 自动补 projectId，
+    // 打开别人的项目链接时这里会 404，auth-shell 误判成"账号状态异常"并锁死工作区。
+    const skipProjectGuard = p === '/accounts/session';
+    if (!skipProjectGuard && projectId && !isPlaceholder(projectId) && !S.isProjectOwner(projectId, user.account_id)) {
       return fail(res, '项目不存在或无权访问', 404);
     }
     // 路径参数 :id 形式的项目接口（/projects/:id 等）。
