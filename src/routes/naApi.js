@@ -4496,7 +4496,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     }
     ok(res, { applied: true, count: items.length, items });
   });
-  router.delete('/extracted-assets/:id', (req, res) => res.json(S.deleteExtractedAsset(req.params.id)));
+  router.delete('/extracted-assets/:id', (req, res) => {
+    const r = S.deleteExtractedAsset(req.params.id);
+    // 只删当前账号自己的资产：不存在/非本人一律 404，避免前端显示"删除成功"但数据还在。
+    if (!r || r.deleted === false) return fail(res, '资产不存在', 404);
+    res.json(r);
+  });
   router.post('/extracted-assets/:id/create-variant', (req, res) => {
     const base = S.getExtractedAsset(req.params.id);
     if (!base) return fail(res, '资产不存在', 404);
@@ -9714,7 +9719,15 @@ ${String(text).slice(0, 30000)}`;
       try { log.warnw && log.warnw('自动保存跳过：缺少 projectId', { route: 'POST /api/novel' }); } catch (_) {}
       return res.json({ ok: true, skipped: true, project_ready: false });
     }
-    res.json(S.saveNovel(projectId, req.body?.title, req.body?.text));
+    // 字段写错（例如把 text 写成 content）时不能返回 ok，否则用户会以为保存成功、刷新后内容消失。
+    const body = req.body || {};
+    if (!Object.prototype.hasOwnProperty.call(body, 'text') && !Object.prototype.hasOwnProperty.call(body, 'title')) {
+      return fail(res, '保存失败：缺少 text 字段', 400);
+    }
+    if (typeof body.text !== 'undefined' && body.text !== null && typeof body.text !== 'string') {
+      return fail(res, '保存失败：text 必须是字符串', 400);
+    }
+    res.json(S.saveNovel(projectId, body.title, body.text));
   });
 
   // ---------- 小说分段预览（与前端 splitNovelChapters 使用同一套章节识别规则）----------

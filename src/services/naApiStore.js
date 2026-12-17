@@ -700,8 +700,12 @@ function createStore(db) {
     // 归属以项目所有者为准：历史上大量剧本行的 account_id 被写成了本地测试账号，
     // 会导致按账号排查/隔离审计时对不上。保存时顺手纠正。
     const ownerId = String(projectRow.account_id || '') || currentAccountId();
-    run('UPDATE na_scripts SET content=?, script_episodes=?, script_version=?, updated_at=?, account_id=? WHERE project_id=?',
-      content, stringify(episodes), nextV, now(), ownerId, projectId);
+    // 项目首次保存剧本时 na_scripts 还没有行，纯 UPDATE 会静默丢内容，这里统一 upsert。
+    run(`INSERT INTO na_scripts(project_id,content,script_episodes,script_version,updated_at,account_id)
+      VALUES(?,?,?,?,?,?)
+      ON CONFLICT(project_id) DO UPDATE SET content=excluded.content, script_episodes=excluded.script_episodes,
+        script_version=excluded.script_version, updated_at=excluded.updated_at, account_id=excluded.account_id`,
+      projectId, content, stringify(episodes), nextV, now(), ownerId);
     return { ok: true, script_version: nextV };
   }
   // 「第1集 / 第1集 / 第1集《标题》」这类叠在一起的分集头，会让剧本页每行蹦出一个「第1集」，
@@ -939,8 +943,9 @@ function createStore(db) {
     return next;
   }
   function deleteExtractedAsset(id) {
-    run(`DELETE FROM ${ASSET_TABLE} WHERE id=? AND account_id=?`, id, currentAccountId());
-    return { ok: true };
+    const r = run(`DELETE FROM ${ASSET_TABLE} WHERE id=? AND account_id=?`, id, currentAccountId());
+    // 不存在或不属于当前账号时明确告知，避免"提示删除成功但数据还在"。
+    return { ok: r.changes > 0, deleted: r.changes > 0 };
   }
 
   // ---------- 资产库 ----------
@@ -1084,6 +1089,10 @@ function createStore(db) {
 
   // 仅更新某一集剧本，不覆盖其他集与用户手动编辑的正文
   function setScriptEpisode(projectId, episode, text) {
+    // 新项目没有 na_scripts 行时，UPDATE 会静默影响 0 行，转剧本结果就"生成成功但落不了库"。
+    // 这里按主键 upsert，并按项目所有者写 account_id（与 saveScript 口径一致）。
+    const projectRow = findProjectRow(projectId);
+    if (!projectRow) return { ok: false, project_ready: false, error: '项目不存在，未保存' };
     const cur = getScript(projectId);
     const key = episodeKey(episode);
     // 单集正文自身已经带「第N集《标题》」时不再补头，避免每次后台写入都多出一行「第N集」。
@@ -1096,8 +1105,12 @@ function createStore(db) {
     const content = collapseDuplicateEpisodeHeads(Object.keys(episodes).map(Number).sort((a, b) => a - b)
       .map((n) => episodes[n] || '').filter(Boolean).join('\n\n'));
     const nextV = cur.script_version + 1;
-    run('UPDATE na_scripts SET content=?, script_episodes=?, script_version=?, updated_at=? WHERE project_id=?',
-      content, stringify(episodes), nextV, now(), projectId);
+    const ownerId = String(projectRow.account_id || '') || currentAccountId();
+    run(`INSERT INTO na_scripts(project_id,content,script_episodes,script_version,updated_at,account_id)
+      VALUES(?,?,?,?,?,?)
+      ON CONFLICT(project_id) DO UPDATE SET content=excluded.content, script_episodes=excluded.script_episodes,
+        script_version=excluded.script_version, updated_at=excluded.updated_at, account_id=excluded.account_id`,
+      projectId, content, stringify(episodes), nextV, now(), ownerId);
     return { ok: true, script_version: nextV };
   }
 
