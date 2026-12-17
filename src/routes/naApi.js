@@ -4566,7 +4566,11 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         template: projectPromptTemplate(base.project_id || pid(req), '人物'),
       }).prompt
       : buildVariantPrompt(base.name, wardrobe, stateText, '');
-    const v = S.upsertExtractedAsset(base.project_id || pid(req), {
+    const variantProjectId = String(base.project_id || pid(req) || '').trim();
+    if (!variantProjectId) {
+      return fail(res, '缺少项目归属，无法创建变体', 400, { code: 'variant_project_missing' });
+    }
+    const v = S.upsertExtractedAsset(variantProjectId, {
       ...clean,
       ...draft,
       episodes: req.body?.episodes || base.episodes,
@@ -10065,4 +10069,4 @@ function videoCostCredits(modelName, duration, resolution) {
   return Math.ceil(rate * sec - 1e-9);
 }
 
-module.exports = { createNaApiRouter, videoCostCredits };
+module.exports = { createNaApiRouter };
