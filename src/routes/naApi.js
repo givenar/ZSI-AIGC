@@ -5263,6 +5263,14 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   router.post('/generate-asset-image', asyncRoute(async (req, res) => {
     const b = req.body || {};
     const projectId = pid(req);
+    // 没有资产 id / 资产不存在时不能提交生成：历史上会带着空 id 继续跑，
+    // 白扣 2 积分并生成一张没有归属的图。
+    if (!b.id) return fail(res, '缺少资产 id，未提交生成', 400, { code: 'asset_id_required' });
+    const assetForGen = S.getExtractedAsset(String(b.id));
+    if (!assetForGen) return fail(res, '资产不存在或不属于当前账号', 404, { code: 'asset_not_found' });
+    if (projectId && assetForGen.project_id && String(assetForGen.project_id) !== String(projectId)) {
+      return fail(res, '资产与项目不匹配', 400, { code: 'asset_project_mismatch' });
+    }
     // 站位图必须有人物 / 场景参考资产；缺了就直接返回结构化错误，
     // 不再静默提交一张纯文本生图（用户看到"点了没反应"或凭空生成的图）。
     const blocked = stationBlockError(b.asset_type, b.id, projectId);

@@ -983,9 +983,12 @@ function createStore(db) {
     return normalized.map(a => (a && a.type === '人物站位') ? sortedStations[cursor++] : a);
   }
   function getExtractedAsset(id) {
-    const r = get(`SELECT data FROM ${ASSET_TABLE} WHERE id=? AND account_id=?`, id, currentAccountId());
+    const r = get(`SELECT data, project_id FROM ${ASSET_TABLE} WHERE id=? AND account_id=?`, id, currentAccountId());
     if (!r) return null;
     const a = parse(r.data, {});
+    // 资产行本身带 project_id，但历史 data JSON 里没有。补回项目归属，
+    // 否则 create-variant 之类以 base.project_id 为准的写操作会落到空项目（变体建了却看不见）。
+    if (r.project_id) a.project_id = String(r.project_id);
     let baseName = String(a.variant_of_name || '').trim();
     if (!baseName && a.variant_of) {
       const base = get(`SELECT data FROM ${ASSET_TABLE} WHERE id=?`, String(a.variant_of));
