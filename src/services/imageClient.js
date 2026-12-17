@@ -1860,6 +1860,17 @@ async function callImageApi(db, log, opts) {
   if ((opts.edit_input_image || refsForEdit.length > 0) && /gpt-image/i.test(String(model || ''))) {
     const editOut = await callOpenAICompatEdit(config, log, { ...opts, model, size, reference_image_urls: refsForEdit });
     if (editOut && !editOut.error) return editOut;
+    // 人物变体必须基于原版图编辑：编辑失败时绝不能退回纯文生图（那样必然画出另一张脸）。
+    // 返回错误让调用方失败并退款，用户能看到「参考图读取失败，已停止生成」的明确提示。
+    if (opts.require_edit) {
+      log.error('Image edit required but failed, stop instead of falling back', {
+        image_gen_id, error: editOut && editOut.error, ref_count: refsForEdit.length,
+      });
+      return {
+        error: '参考图读取失败或参考图编辑接口不可用，已停止生成，避免生成出与主版不一致的人物：'
+          + String((editOut && editOut.error) || '未知原因').slice(0, 120),
+      };
+    }
     log.warn('Image edit failed, fallback to generations', { image_gen_id, error: editOut && editOut.error, ref_count: refsForEdit.length });
   }
 

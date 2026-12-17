@@ -56,6 +56,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const stationPrompt = require('../services/stationPromptService.js');
   const stationFace = require('../services/stationFaceService.js');
   const stationRefImage = require('../services/stationRefImageService.js');
+  // 变体与主版「是不是同一个人」的粗略比对（生成后自动跑，只打标签）
+  const variantFace = require('../services/variantFaceService.js');
 
   // ── 资产提取任务治理（2026-12-06）──────────────────────────────────────
   // PM2 重启会打断进程内所有正在跑的资产提取任务。
@@ -4210,6 +4212,46 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     const saved = S.patchExtractedAsset(a.id, { face_check: next });
     ok(res, { asset: decorateAssetForClient(saved), face_check: stationFace.faceSummary(saved) });
   });
+  // ---------- 人物变体「与主版是不是同一个人」检测与处置 ----------
+  // 结论只是 AI 粗略比对，仅供参考；用户可手动标记「已核对通过」。
+  router.get('/extracted-assets/:id/variant-face-check', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.variant_type !== 'derivative') return ok(res, { face_check: null });
+    ok(res, { face_check: variantFace.faceSummary(a), queue: variantFace.queueStats() });
+  });
+  router.post('/extracted-assets/:id/variant-face-check/run', asyncRoute(async (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.variant_type !== 'derivative' || a.type !== '人物') return fail(res, '只有人物变体支持一致性比对', 400);
+    if (!a.image_url && !a.remote_image_url) return fail(res, '这个变体还没有图片，先出图再检测', 400);
+    const r = await variantFace.compareOnce(db, log, a.id);
+    const after = S.getExtractedAsset(a.id);
+    if (!r.ok) return fail(res, r.error || '比对失败', 500, { face_check: variantFace.faceSummary(after) });
+    ok(res, {
+      ok: true,
+      face_check: variantFace.faceSummary(after),
+      cost: { credits: 0, note: '检测由站内视觉模型完成，不扣用户积分；单张约 15~40 秒' },
+    });
+  }));
+  router.post('/extracted-assets/:id/variant-face-check/manual-ok', (req, res) => {
+    const a = S.getExtractedAsset(req.params.id);
+    if (!a) return fail(res, '资产不存在', 404);
+    if (a.variant_type !== 'derivative' || a.type !== '人物') return fail(res, '只有人物变体支持该操作', 400);
+    const prev = (a.variant_face_check && typeof a.variant_face_check === 'object') ? a.variant_face_check : {};
+    const next = {
+      ...prev,
+      status: 'ok',
+      label: '已核对通过',
+      internal_status: prev.internal_status || prev.status || 'not_checked',
+      manual_ok: true,
+      manual_ok_at: new Date().toISOString(),
+      checked_for_image: String(a.image_url || a.remote_image_url || ''),
+      manual_note: String((req.body || {}).note || '用户人工核对通过').slice(0, 200),
+    };
+    const saved = S.patchExtractedAsset(a.id, { variant_face_check: next });
+    ok(res, { asset: decorateAssetForClient(saved), face_check: variantFace.faceSummary(saved) });
+  });
   // 「该镜头允许特例（双胞胎/分身/镜像）」开关，默认关闭
   router.post('/extracted-assets/:id/station-twin-exception', (req, res) => {
     const a = S.getExtractedAsset(req.params.id);
@@ -4539,11 +4581,41 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 变体只保存可变部分：身份字段（性别/年龄/五官/脸型/发型/肤色/体型/标志特征）
       // 一律读主版，不再在变体上单独存储（2026-12-11）。
       'identity', 'identity_text', 'identity_fields', 'age', 'gender',
-      'prompt_cleanup', 'base_updated', 'base_updated_at']) delete clean[k];
-    const custom = String(req.body?.image_prompt || '').trim();
+      'prompt_cleanup', 'base_updated', 'base_updated_at', 'base_updated_ref_image',
+      // 单人参考图/比对结论/模型固定只属于各自资产，变体不能继承主版的这几项。
+      'gen_model', 'gen_model_at', 'variant_face_check',
+      'variant_ref_status', 'variant_ref_face_url', 'variant_ref_front_url',
+      'variant_ref_note', 'variant_ref_verified_at', 'variant_ref_version', 'variant_ref_source_image']) delete clean[k];
+    // 变体只描述「可变部分」（服饰/配饰/状态/妆容）。前端历史上把这段放在 image_prompt 里，
+    // 部分调用方传 state_description / change，这里一并接受，避免落库成占位模板句。
+    const custom = String(req.body?.image_prompt || req.body?.state_description || req.body?.change || '').trim();
+    // 状态词校验：变体不得改五官、肤色基调、发型款式与颜色（改这些等于换人，必须走「新建身份版本」）。
+    const forbid = custom.match(/换脸|改成另一张脸|换个人|换一个人|改脸型|换脸型|换发型|改发型|剪短|剃|染成|染发|烫成|整容/);
+    if (forbid) {
+      return fail(res, `变体不能修改「${forbid[0]}」：脸型、五官、肤色与发型属于主版身份，只能换服饰与状态。如需换发型/换脸，请新建一个身份版本（新的主版人物）。`, 409, {
+        code: 'variant_identity_conflict', conflict: forbid[0],
+      });
+    }
+    if (base.type === '人物' && !custom) {
+      return fail(res, '请写明这个变体换什么服饰或处于什么状态（例如：换穿丝质睡袍 / 白衬衫被雨水打湿）', 400, {
+        code: 'variant_state_required',
+      });
+    }
+    // 主版描述里若含「遮住脸的临时状态」（面膜/口罩/面罩/绷带缠脸），
+    // 变体只有两条路：继承→脸上还贴着面膜；不继承→脸必然走形。
+    // 这种情况要求先整理主版描述并重生成主版，再建变体（不改主版数据，只提示）。
+    if (base.type === '人物' && req.body?.allow_base_state !== true) {
+      const faceCover = String(base.description || base.image_prompt || '').match(/面膜|面罩|口罩|面具|绷带缠(?:着)?脸|纱布覆(?:盖)?面/);
+      if (faceCover) {
+        return fail(res, '主版描述里有「' + faceCover[0] + '」这类遮住脸的临时状态，变体要么继续贴着它、要么脸必然变样（这是「变体不像主版」的主要原因）。请先在主版把这类临时状态从描述里去掉并重新生成主版图，再创建变体。', 409, {
+          code: 'variant_base_state_conflict', conflict: faceCover[0], base_id: base.id,
+          action: { label: '去编辑主版描述', href: '/asset-gen?projectId=' + encodeURIComponent(base.project_id || pid(req) || '') },
+        });
+      }
+    }
     const wardrobe = String(base.wardrobe || base.wardrobe_text || '').trim()
       || extractWardrobeText(base.image_prompt || base.description);
-    const stateText = custom || '把原版服装换成该变体应有的服装与外观，或写明哪一处破损、染血、湿透';
+    const stateText = custom;
     // 名称默认用「人物（具体服饰）」：林菲（吊带裙），而不是沿用主版名或笼统的「换装」
     const autoLabel = base.type === '人物' ? variantOutfitLabel(custom) : '';
     const typedName = String(req.body?.name || '').trim();
@@ -4735,6 +4807,18 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return out;
   }
 
+  // 被判「疑似不一致/不一致」的变体，不作为下游（站位/分镜/视频）默认参考：
+  // 自动改用主版图（只换参考图，不改任何资产数据；用户手动核对通过后恢复）。
+  function preferBaseImageForFlaggedVariant(asset) {
+    try {
+      if (!asset || asset.type !== '人物' || asset.variant_type !== 'derivative') return null;
+      if (!variantFace.blockedForDownstream(asset)) return null;
+      const base = asset.variant_of ? S.getExtractedAsset(asset.variant_of) : null;
+      const url = base && (base.image_url || base.remote_image_url);
+      return url ? String(url) : null;
+    } catch (_) { return null; }
+  }
+
   // 前端对 data:image 参考图只回传 asset://<id>，避免几 MB×N 的 base64 撑爆请求体。
   // 这里按 id 回查项目资产 / 资产库，还原真实图片地址（data URL 也原样返回）。
   async function resolveImageRefUrls(refs) {
@@ -4751,7 +4835,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       let url = '';
       try {
         const asset = S.getExtractedAsset(id);
-        if (asset?.image_url) url = asset.image_url;
+        if (asset?.image_url) url = preferBaseImageForFlaggedVariant(asset) || asset.image_url;
         if (!url) {
           const lib = S.listAssetLibrary().find((x) => String(x.id) === id);
           if (lib?.url) url = lib.url;
@@ -4995,6 +5079,19 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     });
   }
 
+  // 前端没选模型时 pickModel 返回空串，真正生效的是配置里的默认模型。
+  // 变体要「与主版同一模型」，所以必须把实际生效的模型名解析出来，不能记成空。
+  function effectiveImageModel(preferred) {
+    const want = String(preferred || '').trim();
+    try {
+      const cfg = imageClient.getDefaultImageConfig(db, want, undefined, 'image');
+      if (!cfg) return want;
+      const models = Array.isArray(cfg.model) ? cfg.model : (cfg.model != null ? [cfg.model] : []);
+      if (want && models.includes(want)) return want;
+      return String(models[0] || want || '').trim();
+    } catch (_) { return want; }
+  }
+
   async function submitImageGeneration(b, projectId, job) {
     const storagePaths = imageStoragePaths();
     // 文本内容以数据库资产为唯一真相；前端只允许传 id/模型/尺寸等选择项，
@@ -5028,6 +5125,39 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         asset_id: b.id || null, count: refUrls.length, kept: STATION_MAX_REFERENCE_IMAGES,
       });
       refUrls = refUrls.slice(0, STATION_MAX_REFERENCE_IMAGES);
+    }
+    // 变体参考图（2026-12-17「变体与主版不是同一个人」修复）：
+    // 只给整张多视图设定图时，模型分不清该抄哪一部分，常把脸重画成另一个人。
+    // 这里在原图上另裁「面部特写」「正面全身」两张单人图（原图不动、不覆盖），
+    // 逐张校验只有一个人；校验失败就不使用，回退整张设定图。
+    const isVariantCharacter = assetType === '人物'
+      && String((dbAsset && dbAsset.variant_type) || b.variant_type || '').trim() === 'derivative';
+    let variantBaseAsset = null;
+    let variantRefInfo = null;
+    if (isVariantCharacter) {
+      try {
+        variantBaseAsset = assetByIdSafe(String((dbAsset && dbAsset.variant_of) || b.variant_of || '')) || null;
+      } catch (_) { variantBaseAsset = null; }
+      const refMode = String(b.variant_ref_mode || '').trim()
+        || String(remoteConfig.getLogic('variant.ref_mode', '') || '').trim() || 'face_front';
+      variantRefInfo = { mode: refMode, status: 'sheet', face_url: '', front_url: '' };
+      if (refMode !== 'sheet' && variantBaseAsset && variantBaseAsset.image_url) {
+        try {
+          const crop = await stationRefImage.ensureVariantRefs(db, log, variantBaseAsset);
+          variantRefInfo = {
+            mode: refMode, status: crop.status,
+            face_url: crop.faceUrl || '', front_url: refMode === 'face_front' ? (crop.frontUrl || '') : '',
+          };
+          if (crop.status !== 'ok') {
+            log.warnw?.('变体单人参考图不可用，回退整张设定图', { asset_id: b.id || null, reason: crop.note });
+          }
+          for (const u of [variantRefInfo.face_url, variantRefInfo.front_url]) {
+            if (u && !refUrls.includes(u)) refUrls.push(u);
+          }
+        } catch (e) {
+          log.warnw?.('变体参考图裁剪失败，回退整张设定图', { asset_id: b.id || null, error: e.message });
+        }
+      }
     }
     // 风格由服务端统一拼装：用户手写提示词只追加，不覆盖风格前缀
     let rawPrompt = '';
@@ -5073,8 +5203,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           rawPrompt = [assetPrompt.stripStyleText(editedPrompt).text, template].filter(Boolean).join('\n');
         } else if (dbAsset && dbAsset.variant_type === 'derivative') {
         // 变体：身份逐字复制主版，只允许改服饰/状态；身份字段不读变体自身。
-        const baseAsset = assetByIdSafe(dbAsset.variant_of);
-        const composed = assetPrompt.composeVariantPrompt(baseAsset, dbAsset, { template });
+        const baseAsset = variantBaseAsset || assetByIdSafe(dbAsset.variant_of);
+        // 单人参考图在真实提交顺序里的编号（编辑底图=参考图1，其后按 refUrls 顺序）
+        const refNoOf = (u) => (u ? refUrls.indexOf(u) + 1 : 0);
+        const composed = assetPrompt.composeVariantPrompt(baseAsset, dbAsset, {
+          template,
+          faceRefNo: variantRefInfo ? refNoOf(variantRefInfo.face_url) : 0,
+          frontRefNo: variantRefInfo ? refNoOf(variantRefInfo.front_url) : 0,
+          // 评测用开关：variant_identity=false 可复现修复前的「只给整张设定图 + 不逐字沿用身份」
+          includeIdentity: b.variant_identity !== false,
+        });
         rawPrompt = composed.prompt;
         cleanupInfo = { cleaned: composed.cleaned, removed: composed.removed };
       } else {
@@ -5113,17 +5251,46 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (eraInfo.negative) {
       styledOut.negative_prompt = [styledOut.negative_prompt, eraInfo.negative].filter(Boolean).join(', ');
     }
-    const finalModel = pickModel(b, 'image');
+    let finalModel = effectiveImageModel(pickModel(b, 'image'));
+    // 变体固定与主版同一模型：主版出图成功时会把实际模型记进资产的 gen_model，
+    // 变体一律沿用，避免多通道调度把同一人物系列分到不同模型上（脸必然不一样）。
+    let modelPin = null;
+    if (isVariantCharacter) {
+      const pinnedModel = String((variantBaseAsset && variantBaseAsset.gen_model) || '').trim();
+      if (pinnedModel && pinnedModel !== finalModel) {
+        modelPin = { requested: finalModel || '', used: pinnedModel };
+        finalModel = pinnedModel;
+      }
+    }
     // 站位图常引用人物资产图，而上游对内衣/裸露极敏感（站位7 曾被 400 拒）。
     // 文字侧已把内衣改写为家居服，这里再补负向词，避免模型照抄参考图里的暴露造型。
     const stationSafeNegative = assetType === '人物站位'
       ? 'underwear, lingerie, bra, panties, revealing clothes, cleavage, nudity, nude, sexual pose' : '';
     // 人物变体：把原版定妆图作为「编辑底图」，走 /images/edits 只改服饰，避免脸被重画。
     let editBase = '';
-    if (assetType === '人物' && String((dbAsset && dbAsset.variant_type) || b.variant_type || '').trim() === 'derivative') {
-      const baseId = String((dbAsset && dbAsset.variant_of) || b.variant_of || '').trim();
-      const baseAsset = baseId ? S.getExtractedAsset(baseId) : null;
-      editBase = String((baseAsset && baseAsset.image_url) || refUrls[0] || '').trim();
+    if (isVariantCharacter) {
+      editBase = String((variantBaseAsset && variantBaseAsset.image_url) || refUrls[0] || '').trim();
+    }
+    // 参考图预检（变体）：主版图必须真实可读，否则直接失败并退款，
+    // 绝不静默退化成「纯文字生成」——那必然画出另一张脸。
+    if (isVariantCharacter) {
+      // 变体只支持「参考图编辑」能力（gpt-image 系列）。换到不支持的模型就等于纯文生图，
+      // 同一人物必然走形：这里直接拦住并说明原因，不扣费也不静默降级。
+      if (!/gpt-image/i.test(String(finalModel || ''))) {
+        const err = new Error('变体只能用支持参考图编辑的模型（当前模型「' + (finalModel || '默认') + '」不支持），已停止生成，避免生成出与主版不一致的人物');
+        err.code = 'VARIANT_MODEL_UNSUPPORTED';
+        err.status = 409;
+        throw err;
+      }
+      const baseUrl = String((variantBaseAsset && (variantBaseAsset.image_url || variantBaseAsset.remote_image_url)) || '');
+      const absBase = baseUrl ? stationRefImage.localPathOf(baseUrl) : '';
+      const readable = !!(baseUrl && ((absBase && fs.existsSync(absBase)) || /^https?:/i.test(baseUrl)));
+      if (!readable) {
+        const err = new Error('参考图读取失败（主版「' + String((variantBaseAsset && variantBaseAsset.name) || '') + '」的图片不可读），已停止生成，避免生成出与主版不一致的人物');
+        err.code = 'VARIANT_REF_UNREADABLE';
+        err.status = 409;
+        throw err;
+      }
     }
     // 一图一扣：先扣费再提交，余额不足直接拦住（避免"出图了却没扣费"的历史漏洞）。
     // 扣费凭据用 job.id，重试/轮询复用同一条记录；失败/取消/超时在 reconcile 与 catch 里退款。
@@ -5150,6 +5317,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         files_base_url: storagePaths.filesBaseUrl,
         storage_local_path: storagePaths.storageLocalPath,
         edit_input_image: editBase || undefined,
+        // 变体必须走参考图编辑：编辑失败时直接失败并退款，不允许退回纯文生图。
+        require_edit: isVariantCharacter,
       });
     } catch (e) {
       // 已扣费但没提交成功：立即退款，任何调用方（单张/批量/站位自动补图）都适用。
@@ -5180,6 +5349,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       response: {
         gen_id: genId, asset_id: b.id || null, raw: { id: genId, task_id: result?.task_id },
         style_injection: styledOut.meta, injected_prompt: styledOut.prompt, negative: styledOut.negative_prompt,
+        model: finalModel || '', model_pin: modelPin, variant_ref: variantRefInfo,
+        require_edit: isVariantCharacter,
       },
     });
     if (b.id) {
@@ -5187,6 +5358,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         S.patchExtractedAsset(b.id, {
           status: 'generating', task_id: job.id, task_phase: '排队提交',
           task_message: '任务已提交，正在生成图片', task_error: '',
+          // 记下这次实际使用的模型，后续变体固定沿用同一模型（通道多模型混跑会让脸不一致）
+          gen_model: finalModel || '',
+          gen_model_at: new Date().toISOString(),
         });
       } catch (_) {}
     }
@@ -5580,6 +5754,32 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         if (typeof releaseWaitingStations === 'function') releaseWaitingStations(assetId);
       }
     } catch (e) { log.warnw?.('站位下游标记失败', { assetId, error: e.message }); }
+    // 人物：主版重新出图 → 变体只打「主版已更新，建议重新生成」标签（不删、不覆盖、不自动重生成）；
+    // 变体出图 → 入队做一次「与主版是不是同一个人」的粗略比对（只打标签，仅供参考）。
+    try {
+      const asset = S.getExtractedAsset(assetId);
+      if (asset && asset.type === '人物') {
+        if (asset.variant_type !== 'derivative') {
+          const rows = db.prepare("SELECT id, account_id, data FROM na_extracted_assets_v2 WHERE project_id=? AND type='人物'").all(String(asset.project_id || ''));
+          for (const row of rows) {
+            if (row.id === assetId) continue;
+            const d = parseJsonLoose(row.data, null);
+            if (!d || String(d.variant_of || '') !== String(assetId)) continue;
+            if (!d.image_url) continue;
+            runAsAccount(row.account_id, () => S.patchExtractedAsset(row.id, {
+              base_updated: true,
+              base_updated_at: new Date().toISOString(),
+              base_updated_ref_image: String(asset.image_url || ''),
+              task_message: '主版已更新，建议重新生成',
+            }));
+          }
+        } else if (asset.image_url && asset.variant_of) {
+          try { variantFace.enqueue(db, log, assetId, { imageUrl }); } catch (e) {
+            log.warnw?.('变体一致性比对入队失败', { assetId, error: e.message });
+          }
+        }
+      }
+    } catch (e) { log.warnw?.('人物下游标记失败', { assetId, error: e.message }); }
   }
   // 等待「上一张站位图」的任务：引用的站位图成功后自动放行；失败则标记 blocked_previous，
   // 由用户选择「改用资产图参考」或「重试前一张」。只打标，不删除、不覆盖任何已有图片。

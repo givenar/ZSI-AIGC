@@ -56,7 +56,7 @@ function stripStyleText(input) {
 }
 
 // 人物白名单：外貌/服饰字段
-const LOOK_ALLOW = /男|女|性别|年龄|青年|中年|老年|少年|儿童|五官|脸型|脸|国字脸|鹅蛋脸|瓜子脸|圆脸|方脸|长脸|下颌|下巴|颧|眉|眼|鼻|唇|嘴|耳|肤色|皮肤|肤质|发|鬓|胡|须|体态|身形|身高|体型|身材|手|指节|服饰|衣|袍|裙|裤|衫|褂|鞋|靴|袜|帽|头巾|面纱|配饰|首饰|耳环|耳坠|项链|手镯|手链|领带|戒指|围巾|腰带|扣|补丁|刺青|纹身|疤|痣|胎记|伤痕|妆容|眼镜|斗笠|披风|斗篷|蓑衣|中山装|长袍|旗袍|唐装|汉服|襦裙|褙子|西装|风衣|大衣|夹克|毛衣|衬衫|衬衣|T恤|卫衣|连衣裙|长裙|短裙|吊带|牛仔裤|短裤|制服|病号服|睡衣|家居服|围裙|发簪|发冠|发带/;
+const LOOK_ALLOW = /男|女|性别|年龄|青年|中年|老年|少年|儿童|五官|脸型|脸|国字脸|鹅蛋脸|瓜子脸|圆脸|方脸|长脸|下颌|下巴|颧|眉|眼|鼻|唇|嘴|耳|肤色|皮肤|肤质|白皙|偏暖|偏冷|冷白|暖白|小麦色|白净|气色|发|鬓|胡|须|体态|身形|身高|体型|身材|手|指节|服饰|衣|袍|裙|裤|衫|褂|鞋|靴|袜|帽|头巾|面纱|配饰|首饰|耳环|耳坠|项链|手镯|手链|领带|戒指|围巾|腰带|扣|补丁|刺青|纹身|疤|痣|胎记|伤痕|妆容|眼镜|斗笠|披风|斗篷|蓑衣|中山装|长袍|旗袍|唐装|汉服|襦裙|褙子|西装|风衣|大衣|夹克|毛衣|衬衫|衬衣|T恤|卫衣|连衣裙|长裙|短裙|吊带|牛仔裤|短裤|制服|病号服|睡衣|家居服|围裙|发簪|发冠|发带/;
 // 场景/动作/剧情黑名单（命中即剔除；含道具名，避免「笔帽」被当成服饰「帽」）
 const SCENE_ACTION_DENY = /▲|【|】|：|:|[“”「」『』"]|[（(]\s*(?:男|女)声|(?:男|女)声[·・：:]|场景\s*\d|第\s*\d+\s*集|(?:^|[\s，,。；;])(?:内|外)\s*[日夜晚晨昏]|室内|室外|客厅|卧室|厨房|浴室|走廊|楼道|楼梯|门口|院子|庭院|街道|马路|车内|办公室|病房|教室|酒店|餐厅|酒吧|仓库|储藏间|天花板|地板|地面|墙面|窗户|窗外|沙发|床上|桌前|桌边|椅子上|床头|钢笔|毛笔|铅笔|笔帽|手机|茶杯|茶壶|酒壶|折扇|铜钱|钥匙|香炉|灯笼|包袱|箱子|报纸|被雨|淋湿|湿了|沾着|蹭着|镜头|画面外|特写|中景|近景|远景|全景|俯拍|仰拍|运镜|推近|拉远|环境音|（(?:镜头|声音|画面)|(?:站|坐|走|跑|跪|趴|躺|蹲|靠|抱|拿|握|推|拉|抬|低|转|挥|伸|摸|拍|扔|塞|穿进|掏出|看向|盯着|望着|冲|扑|撞|踢|喊|叫|哭|笑|说|问|答|道|洇|渗|浸|贴|裹|拎|扶|撑|按|扯|拽|掀|抖|擦|抹|涂|踩|踏|跨|回头|转身)(?:着|了|在|向|上|下|进|出|过)/;
 
@@ -147,15 +147,21 @@ function wardrobeOf(text) {
 }
 
 /** 从自由文本解析结构化身份（性别/年龄/五官/脸型/发型/肤色/体型/特征） */
+// 身份只允许「不随剧情状态变化」的外观。面膜/水痕/湿发/汗/伤痕/妆容这类临时状态
+// 混进身份会被变体原样搬走（主版敷着面膜 → 变体摘掉面具就成了另一张脸，2026-12-17 实测）。
+const TRANSIENT_STATE_RE = /面膜|水痕|水渍|湿|淋|浸|汗|泪|血迹|血渍|红血丝|淤|红肿|绷带|纱布|妆容|口红|唇釉|粉底|油光|妆面/;
+
 function parseIdentity(input) {
   const cleaned = cleanCharacterText(input).text;
   const clauses = cleaned ? cleaned.split(/[，,]/).map((x) => x.trim()).filter(Boolean) : [];
-  const pick = (re) => clauses.filter((c) => re.test(c)).join('，');
-  const genderAge = clauses.filter((c) => /^(?:男|女)|性别|年龄|青年|中年|老年|少年|儿童/.test(c)).join('，');
+  // 临时状态不参与身份（服饰/状态走变体），只保留稳定外观。
+  const stable = clauses.filter((c) => !TRANSIENT_STATE_RE.test(c));
+  const pick = (re) => stable.filter((c) => re.test(c)).join('，');
+  const genderAge = stable.filter((c) => /^(?:男|女)|性别|年龄|青年|中年|老年|少年|儿童/.test(c)).join('，');
   const face = pick(/脸型|脸|颌|下巴|颧/);
   const browEye = pick(/眉|眼|鼻|唇|嘴|耳/);
   const hair = pick(/发|鬓/);
-  const skin = pick(/肤色|皮肤|肤质/);
+  const skin = pick(/肤色|皮肤|肤质|白皙|偏暖|偏冷|冷白|暖白|小麦色|白净|气色/);
   const body = pick(/体态|身形|身高|体型|身材|肩/);
   const signature = pick(/刺青|纹身|疤|痣|胎记|伤痕|胡|须|眼镜|手|指节/);
   const wardrobe = clauses.filter((c) => WARDROBE_RE.test(c)).join('，');
@@ -267,8 +273,11 @@ function composeVariantPrompt(base, variant, opts) {
   const opt = opts || {};
   const baseName = String((base && base.name) || (variant && variant.variant_of_name) || '').trim();
   const identity = identityTextOf(null, base) || '';
-  const baseWardrobe = wardrobeOf(String((base && (base.description || base.image_prompt)) || ''))
+  const baseWardrobeRaw = wardrobeOf(String((base && (base.description || base.image_prompt)) || ''))
     || String((base && (base.wardrobe || base.wardrobe_text)) || '').trim();
+  // 原版服装只留「服装本体」：湿痕/血迹/面膜等临时状态不写进来，否则变体会把这些状态当成固定设定。
+  const baseWardrobe = baseWardrobeRaw.split(/[，,]/).map((x) => x.trim())
+    .filter((x) => x && !TRANSIENT_STATE_RE.test(x)).join('，');
   const stateRaw = String((variant && (variant.state_description || variant.variant_label)) || '');
   // 状态文本（换装/受伤/落雪等）只剔除场景标题、动作行与台词，不能用外观白名单硬过滤，
   // 否则「肩上落雪」这类合法状态会被丢掉。
@@ -281,10 +290,28 @@ function composeVariantPrompt(base, variant, opts) {
   const changeLine = state
     ? `【唯一改动】${state}${isOutfit ? '，只改躯干与四肢的布料与配饰。' : '，只改与该状态相关的部位。'}`
     : '【唯一改动】仅更换服饰，其他一律不动。';
+  // 单人参考图（从原版设定图裁出的面部特写 / 正面全身）由服务端裁剪并校验，编号按真实提交顺序：
+  // 参考图1 = 原版整张设定图（编辑底图），参考图2 = 面部特写，参考图3 = 正面全身。
+  const faceRefNo = Number(opt.faceRefNo) || 0;
+  const frontRefNo = Number(opt.frontRefNo) || 0;
+  const faceRefLine = faceRefNo > 0
+    ? `【面部参考图】参考图${faceRefNo}是从参考图1同一张设定图裁出的原版面部特写，未做任何修改。脸必须与参考图${faceRefNo}是同一个人：脸型、眉形、眼睛、鼻子、嘴唇、肤色基调逐项一致，禁止重新设计五官。`
+    : '';
+  const frontRefLine = frontRefNo > 0
+    ? `【全身参考图】参考图${frontRefNo}是原版正面全身视图（同一个人），变体正面全身的体型、头身比、发型长度与它一致。`
+    : '';
+  // 身份描述逐字沿用主版（单一真相源）：变体不再自行描述五官/肤色/发型，
+  // 只把主版身份原句贴进提示词，避免「模型重新描述一遍 → 换了个人」。
+  const identityLine = (identity && opt.includeIdentity !== false) ? `【身份·逐字沿用主版】${identity}。` : '';
+  const baseWardrobeLine = baseWardrobe ? `【原版服装】${baseWardrobe}。` : '';
   // 实测（同账号 gpt-image-2，2026-12-12）：把「左侧面部特写禁止重绘」写成硬约束后，
   // 变体面部与原版一致；写成「以原图为底直接修改」的泛化措辞会重画成另一个人。
   const parts = [
     `【底图】参考图1是原版人物「${baseName}」的角色定妆三视图，本次只做一次局部修改，其他一律不动。`,
+    faceRefLine,
+    frontRefLine,
+    identityLine,
+    baseWardrobeLine,
     '【左侧面部特写·禁止重绘】画面最左侧三分之一是超大面部特写，必须与参考图1左侧的面部特写完全一致：同一个人、同一张脸、同一角度同一光线，眉毛、眼睛、鼻子、嘴唇逐项相同，禁止重塑五官，禁止美颜，禁止换脸。',
     '【右侧三视图】正视图、侧视图、后视图同样是这个人，脸型五官与左侧面部特写一致。',
     changeLine,

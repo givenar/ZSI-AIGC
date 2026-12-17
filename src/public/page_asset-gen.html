@@ -2428,11 +2428,43 @@
     const displayImageUrl = item.image_url || item.remote_image_url || '';
     const imageNote = item.image_url ? '已保存至当前项目 ✓' : '远程已生成，本地保存失败';
 
+    // 变体「与主版是不是同一个人」的 AI 粗略比对结论：只展示与操作入口，不改任何图片与数据。
+    const vf = (item.type === '人物' && isDerivative && item.variant_face_check && typeof item.variant_face_check === 'object')
+      ? item.variant_face_check : null;
+    const vfStatus = vf ? String(vf.status || 'not_checked') : 'not_checked';
+    const vfManual = !!(vf && vf.manual_ok);
+    const vfLabel = vfManual ? '已核对通过'
+      : vfStatus === 'ok' ? '与主版一致'
+        : vfStatus === 'suspected' ? '疑似不一致'
+          : vfStatus === 'mismatch' ? '与主版不一致' : '未比对';
+    const vfColor = (vfManual || vfStatus === 'ok') ? '#34d399'
+      : (vfStatus === 'suspected' || vfStatus === 'mismatch') ? '#f87171' : '#94a3b8';
+    const vfReasons = vf && Array.isArray(vf.reasons) ? vf.reasons.filter(Boolean) : [];
+    const vfTip = [
+      vfReasons.join('；'),
+      vf && vf.hair ? '发型：' + vf.hair : '',
+      vf && vf.skin ? '肤色：' + vf.skin : '',
+      vf && vf.checked_at ? '比对时间 ' + String(vf.checked_at).replace('T', ' ').slice(0, 16) : '',
+      'AI 粗略比对，仅供参考',
+    ].filter(Boolean).join('；');
+    const variantFaceBadge = (item.type === '人物' && isDerivative)
+      ? `<span class="tag ag-vface-badge" data-id="${escHtml(item.id)}" title="${escHtml(vfTip)}"
+          style="font-size:10px;padding:2px 7px;flex-shrink:0;background:${vfColor}1f;color:${vfColor};border:1px solid ${vfColor}66">${escHtml(vfLabel)}</span>` : '';
+    const variantFaceAction = (item.type === '人物' && isDerivative && displayImageUrl && primaryAssetOf(item)?.image_url)
+      ? `<button class="ghost-btn ag-vface-check" data-id="${escHtml(item.id)}"
+            style="padding:6px 0;font-size:12px;flex:1;border-color:#38bdf8;color:#38bdf8"
+            title="用站内视觉模型比对这张变体与主版是不是同一个人（不扣积分，约 15~40 秒），结论仅供参考">${vfStatus === 'not_checked' ? '检测一致性' : '重新检测'}</button>`
+        + ((vfStatus === 'suspected' || vfStatus === 'mismatch') && !vfManual
+          ? `<button class="ghost-btn ag-vface-manual-ok" data-id="${escHtml(item.id)}"
+              style="padding:6px 0;font-size:12px;flex:1;border-color:#34d399;color:#34d399"
+              title="人工核对确认与主版是同一个人：保留原图，恢复下游默认引用">标记已核对</button>` : '')
+      : '';
+
     return `
       <div class="ag-card-head">
         <span class="ag-type-badge" style="background:${tc.bg};color:${tc.color}">${escHtml(item.type)}</span>
         ${variantBadge}
-        <span class="ag-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span>
+        ${variantFaceBadge}        <span class="ag-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span>
         <button class="ghost-btn ag-edit-btn" data-id="${escHtml(item.id)}" style="padding:2px 8px;font-size:11px">编辑</button>${item.type === '人物站位' ? `<button class="ghost-btn ag-station-settings" data-id="${escHtml(item.id)}">生图设置</button>` : ''}
         ${item.type === '人物' && isDerivative ? `
         <span class="tag" style="font-size:11px;padding:2px 8px;margin-left:auto;
@@ -2479,6 +2511,7 @@
         </div>
         <div style="display:flex;gap:6px">
           ${item.image_url && item.asset_id ? `<button class="ghost-btn ag-save-to-charlib-btn" data-id="${escHtml(item.id)}" style="padding:6px 0;font-size:12px;flex:1">存入账号库</button>` : ''}
+          ${variantFaceAction}
           ${showCreateVariant ? `<button class="ghost-btn ag-create-variant-btn" data-id="${escHtml(item.id)}"
             style="padding:6px 0;font-size:12px;flex:1;border-color:#c4b5fd;color:#c4b5fd" title="基于此角色创建变体（如西装版、老年版）">+ 变体</button>` : ''}
           ${item.type === '人物' && !isDerivative ? `<button class="ghost-btn ag-redesc-btn" data-id="${escHtml(item.id)}"
@@ -2776,6 +2809,34 @@
       if (!r.ok || d.ok === false) showToast('检测失败：' + readableError(d.error || '视觉模型没有返回结果'), 4000);
       else showToast('检测完成：' + ((d.face_check && d.face_check.label) || '已完成'), 3000);
     } catch (e) { showToast('检测失败：' + readableError(e.message), 3000); }
+    await refetchAssetsQuiet();
+  }
+
+  // 变体一致性：手动检测 / 人工核对通过（都不扣积分，只打标签）
+  async function runVariantFaceCheck(id, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
+    showToast('正在比对变体与主版是否同一个人，约 15~40 秒，不扣积分', 4000);
+    try {
+      const r = await fetch(`/api/extracted-assets/${encodeURIComponent(id)}/variant-face-check/run`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.ok === false) showToast('检测失败：' + readableError(d.error || '视觉模型没有返回结果'), 4000);
+      else showToast('检测完成：' + ((d.face_check && d.face_check.label) || '已完成') + '（AI 粗略比对，仅供参考）', 3500);
+    } catch (e) { showToast('检测失败：' + readableError(e.message), 3000); }
+    await refetchAssetsQuiet();
+  }
+
+  async function markVariantFaceManualOk(id) {
+    if (!confirm('确认你已人工核对这张变体与主版是同一个人？\n标记后这张变体恢复被分镜/站位图默认引用。')) return;
+    try {
+      const r = await fetch(`/api/extracted-assets/${encodeURIComponent(id)}/variant-face-check/manual-ok`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { showToast('标记失败：' + readableError(d.error), 3000); return; }
+      showToast('已标记为「已核对通过」', 2500);
+    } catch (e) { showToast('标记失败：' + readableError(e.message), 3000); }
     await refetchAssetsQuiet();
   }
 
@@ -3196,6 +3257,8 @@
       card.querySelectorAll('.ag-review-btn').forEach(btn => btn.onclick = () => toggleReviewed(btn.dataset.id));
       card.querySelectorAll('.ag-lead-btn').forEach(btn => btn.onclick = () => toggleLead(btn.dataset.id));
       card.querySelectorAll('.ag-face-recheck').forEach(btn => btn.onclick = () => runStationFaceCheck(btn.dataset.id, btn));
+      card.querySelectorAll('.ag-vface-check').forEach(btn => btn.onclick = () => runVariantFaceCheck(btn.dataset.id, btn));
+      card.querySelectorAll('.ag-vface-manual-ok').forEach(btn => btn.onclick = () => markVariantFaceManualOk(btn.dataset.id));
       card.querySelectorAll('.ag-face-manual-ok').forEach(btn => btn.onclick = () => markStationFaceManualOk(btn.dataset.id));
       card.querySelectorAll('.ag-face-regen').forEach(btn => btn.onclick = () => regenerateStationWithDistinction(btn.dataset.id));
       card.querySelectorAll('.ag-twin-toggle').forEach(el => el.onchange = () => toggleStationTwinException(el.dataset.id, el.checked));

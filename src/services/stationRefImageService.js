@@ -160,6 +160,113 @@ async function ensureSingleSubjectRef(db, log, asset) {
   return { url, status: 'single', cached: false, box };
 }
 
+// ── 变体参考图：从原版设定图裁「面部特写」与「正面全身」两张单人图 ──────────────
+// 变体直接用整张多视图设定图当参考时，模型分不清该抄哪一部分，常把脸重画成另一个人。
+// 这里在原图上另外裁两张单人图（原图不动、不覆盖），裁剪后逐张校验「只有一个人」，
+// 校验不过就不使用并让调用方回退整张设定图。
+const VARIANT_CROP_VERSION = 'variant-single-ref-v1';
+
+const VARIANT_LOCATE_PROMPT = `这张图是角色设定图，同一个角色出现了多次（正面全身 / 侧面 / 背面 + 一张超大面部特写）。
+请只输出 JSON，不要解释：
+{"face_closeup": {"x": 左边界, "y": 上边界, "w": 宽度, "h": 高度}, "front_full": {"x": 左边界, "y": 上边界, "w": 宽度, "h": 高度}, "person_total": 图中该角色一共出现了几次, "notes": "补充说明"}
+坐标用 0~1 的归一化比例（相对整张图的宽高）。
+face_closeup 必须框住「最大的那张面部特写」（通常在最左侧，约占画面三分之一宽度），尽量贴紧脸部，不要包含身体、肩膀和旁边的其他视角；
+front_full 必须框住「正面朝向观众、完整全身」的那一次，不要包含侧面 / 背面 / 面部特写。`;
+
+async function locateVariantBoxes(db, log, absPath) {
+  const content = await aiClient.generateTextWithVision(
+    db, log, 'text', '请按要求标注这张角色设定图。', VARIANT_LOCATE_PROMPT,
+    { localAbsPath: absPath }, { max_tokens: 500, temperature: 0.1 },
+  );
+  const parsed = parseJson(content) || {};
+  const norm = (box) => {
+    const x = Number(box && box.x), y = Number(box && box.y), w = Number(box && box.w), h = Number(box && box.h);
+    if (![x, y, w, h].every((n) => Number.isFinite(n)) || w <= 0.02 || h <= 0.02) return null;
+    return {
+      x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)),
+      w: Math.min(1, w), h: Math.min(1, h),
+    };
+  };
+  return { face: norm(parsed.face_closeup), front: norm(parsed.front_full), notes: String(parsed.notes || '') };
+}
+
+async function cropAndVerify(db, log, absPath, box, outFile, minW, minH) {
+  let sharp;
+  try { sharp = require('sharp'); } catch (_) { return { ok: false, reason: 'sharp_missing' }; }
+  const meta = await sharp(absPath).metadata();
+  const W = meta.width || 0, H = meta.height || 0;
+  if (!W || !H) return { ok: false, reason: 'bad_image' };
+  const pad = 0.004;
+  const left = Math.max(0, Math.round((box.x - pad) * W));
+  const top = Math.max(0, Math.round((box.y - pad) * H));
+  const width = Math.min(W - left, Math.round((box.w + pad * 2) * W));
+  const height = Math.min(H - top, Math.round((box.h + pad * 2) * H));
+  if (width < minW || height < minH) return { ok: false, reason: 'bbox_too_small' };
+  try {
+    await sharp(absPath).extract({ left, top, width, height }).png().toFile(outFile);
+  } catch (e) {
+    return { ok: false, reason: 'crop_failed:' + String(e.message || e).slice(0, 80) };
+  }
+  let verify = { count: -1, sheet: true };
+  try { verify = await verifySingle(db, log, outFile); } catch (e) {
+    log?.warnw?.('变体参考图校验失败', { error: e.message });
+  }
+  if (verify.count !== 1) return { ok: false, reason: `verify_failed:${verify.count}` };
+  return { ok: true };
+}
+
+/**
+ * 确保原版人物有「变体用单人参考图」：面部特写 + 正面全身。
+ * 返回 { status: 'ok'|'fallback_multi'|'unsupported', faceUrl, frontUrl, note, cached }
+ * 只写原版资产的 variant_ref_* 字段，不覆盖、不删除原设定图。
+ */
+async function ensureVariantRefs(db, log, baseAsset, opts) {
+  const opt = opts || {};
+  const S = require('./naApiStore').createStore(db);
+  if (!baseAsset || baseAsset.type !== '人物') return { status: 'unsupported', faceUrl: '', frontUrl: '', note: 'not_character' };
+  // 已裁过且文件还在：直接复用，避免每次出图都调用视觉模型。
+  if (!opt.force && baseAsset.variant_ref_status === 'ok' && baseAsset.variant_ref_face_url && baseAsset.variant_ref_front_url) {
+    const f1 = localPathOf(baseAsset.variant_ref_face_url);
+    const f2 = localPathOf(baseAsset.variant_ref_front_url);
+    if (f1 && f2 && fs.existsSync(f1) && fs.existsSync(f2)) {
+      return { status: 'ok', faceUrl: baseAsset.variant_ref_face_url, frontUrl: baseAsset.variant_ref_front_url, cached: true };
+    }
+  }
+  const abs = localPathOf(String(baseAsset.image_url || ''));
+  if (!abs || !fs.existsSync(abs)) return { status: 'unsupported', faceUrl: '', frontUrl: '', note: 'image_not_local' };
+  let boxes = null;
+  try { boxes = await locateVariantBoxes(db, log, abs); } catch (e) {
+    log?.warnw?.('变体参考图定位失败', { asset_id: baseAsset.id, error: e.message });
+  }
+  if (!boxes || (!boxes.face && !boxes.front)) {
+    patch(S, baseAsset, {
+      variant_ref_status: 'fallback_multi', variant_ref_note: '视觉模型未能定位面部特写/正视图，回退整张设定图',
+      variant_ref_version: VARIANT_CROP_VERSION,
+    });
+    return { status: 'fallback_multi', faceUrl: '', frontUrl: '', note: 'locate_failed' };
+  }
+  const faceFile = abs.replace(/\.[^.]+$/, '_vface.png');
+  const frontFile = abs.replace(/\.[^.]+$/, '_vfront.png');
+  const faceOut = boxes.face ? await cropAndVerify(db, log, abs, boxes.face, faceFile, 120, 120) : { ok: false, reason: 'no_box' };
+  const frontOut = boxes.front ? await cropAndVerify(db, log, abs, boxes.front, frontFile, 160, 200) : { ok: false, reason: 'no_box' };
+  const rel = (f) => '/static/' + path.relative(storageRoot(), f).replace(/\\/g, '/');
+  const faceUrl = faceOut.ok ? rel(faceFile) : '';
+  const frontUrl = frontOut.ok ? rel(frontFile) : '';
+  const status = faceUrl ? 'ok' : 'fallback_multi';
+  patch(S, baseAsset, {
+    variant_ref_status: status,
+    variant_ref_face_url: faceUrl,
+    variant_ref_front_url: frontUrl,
+    variant_ref_note: faceUrl
+      ? `已裁出${frontUrl ? '面部特写与正面全身' : '面部特写'}并逐张校验通过`
+      : `面部特写裁剪不可用（${faceOut.reason}），回退整张设定图`,
+    variant_ref_verified_at: new Date().toISOString(),
+    variant_ref_version: VARIANT_CROP_VERSION,
+    variant_ref_source_image: String(baseAsset.image_url || ''),
+  });
+  return { status, faceUrl, frontUrl, note: faceUrl ? 'ok' : String(faceOut.reason || ''), boxes };
+}
+
 function patch(S, asset, fields) {
   // 资产 data 里不带 account_id；为空时不能 runWithUser({account_id:''})，
   // 否则 currentAccountId() 变成空串，UPDATE ... WHERE account_id='' 静默改不到任何行。
@@ -205,5 +312,6 @@ async function ensureSceneStationRef(db, log, asset) {
 }
 
 module.exports = {
-  CROP_VERSION, ensureSingleSubjectRef, ensureSceneStationRef, localPathOf, storageRoot, LOCATE_PROMPT, VERIFY_PROMPT,
+  CROP_VERSION, ensureSingleSubjectRef, ensureSceneStationRef, ensureVariantRefs,
+  localPathOf, storageRoot, LOCATE_PROMPT, VERIFY_PROMPT,
 };
