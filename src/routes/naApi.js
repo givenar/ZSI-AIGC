@@ -11,6 +11,9 @@ const requestContext = require('../services/requestContext.js');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 80 * 1024 * 1024 } });
 
+// 资产图单价（与 /api/asset-image-models 的 credits_per_image 保持一致）
+const ASSET_IMAGE_CREDITS = 2;
+
 /**
  * 变体描述前缀：基于原版创建的变体，描述里必须标明原版角色。
  * 已有同义前缀时不重复添加。
@@ -5106,19 +5109,37 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const baseAsset = baseId ? S.getExtractedAsset(baseId) : null;
       editBase = String((baseAsset && baseAsset.image_url) || refUrls[0] || '').trim();
     }
-    const result = await imageClient.createAndGenerateImage(db, log, {
-      drama_id: 0,
-      prompt: styledOut.prompt,
-      model: finalModel,
-      size: b.size || '1024x1024',
-      user_negative_prompt: [styledOut.negative_prompt, stationSafeNegative, b.negative_prompt || b.user_negative_prompt ||
-        remoteConfig.getPrompt('image_negative_prompt', remoteConfig.getLogic('image.negative_prompt', ''))]
-        .filter(Boolean).join(', ') || undefined,
-      reference_image_urls: refUrls,
-      files_base_url: storagePaths.filesBaseUrl,
-      storage_local_path: storagePaths.storageLocalPath,
-      edit_input_image: editBase || undefined,
-    });
+    // 一图一扣：先扣费再提交，余额不足直接拦住（避免"出图了却没扣费"的历史漏洞）。
+    // 扣费凭据用 job.id，重试/轮询复用同一条记录；失败/取消/超时在 reconcile 与 catch 里退款。
+    const pay = S.chargeImageCredits(job.id, ASSET_IMAGE_CREDITS, `资产生图扣费（${finalModel || 'default'}）`, projectId);
+    if (!pay.ok) {
+      const err = new Error(pay.insufficient
+        ? `积分不足：本次需要 ${pay.needed} 积分，当前余额 ${pay.balance}`
+        : (pay.error || '扣费失败'));
+      err.code = pay.insufficient ? 'INSUFFICIENT_CREDITS' : 'CHARGE_FAILED';
+      err.status = pay.insufficient ? 402 : 500;
+      throw err;
+    }
+    let result;
+    try {
+      result = await imageClient.createAndGenerateImage(db, log, {
+        drama_id: 0,
+        prompt: styledOut.prompt,
+        model: finalModel,
+        size: b.size || '1024x1024',
+        user_negative_prompt: [styledOut.negative_prompt, stationSafeNegative, b.negative_prompt || b.user_negative_prompt ||
+          remoteConfig.getPrompt('image_negative_prompt', remoteConfig.getLogic('image.negative_prompt', ''))]
+          .filter(Boolean).join(', ') || undefined,
+        reference_image_urls: refUrls,
+        files_base_url: storagePaths.filesBaseUrl,
+        storage_local_path: storagePaths.storageLocalPath,
+        edit_input_image: editBase || undefined,
+      });
+    } catch (e) {
+      // 已扣费但没提交成功：立即退款，任何调用方（单张/批量/站位自动补图）都适用。
+      try { S.refundImageCredits(job.id, '生图提交失败退款'); } catch (_) {}
+      throw e;
+    }
     const genId = result?.id || null;
     // 证据链：记录这次真正发给模型的内容（仅管理员可查）
     promptAudit.record(db, log, {
@@ -5327,7 +5348,11 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     } catch (e) {
       S.updateJob(job.id, { status: 'failed', error: e.message });
       if (b.id) { try { S.patchExtractedAsset(b.id, { status: 'failed', task_error: e.message }); } catch (_) {} }
-      fail(res, e.message || '生图失败', 500);
+      // 提交阶段就失败：把刚扣的积分退回（余额不足时未扣费，不产生退款记录）。
+      if (e.code !== 'INSUFFICIENT_CREDITS') {
+        try { S.refundImageCredits(job.id, '生图提交失败退款'); } catch (_) {}
+      }
+      fail(res, e.message || '生图失败', e.status || 500);
     }
   }));
 
@@ -5415,7 +5440,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         tasks[index] = { id: item.id, task_id: job.id, status: 'processing' };
       } catch (e) {
         S.updateJob(job.id, { status: 'failed', error: e.message });
-        tasks[index] = { id: item.id, task_id: job.id, status: 'failed', error: e.message };
+        if (e.code !== 'INSUFFICIENT_CREDITS') {
+          try { S.refundImageCredits(job.id, '生图提交失败退款'); } catch (_) {}
+        }
+        tasks[index] = { id: item.id, task_id: job.id, status: 'failed', error: e.message, code: e.code || '' };
       }
     }
     const workerCount = Math.min(concurrency, items.length);
@@ -5659,6 +5687,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 0) 变体/引用型失败：任务侧已失败时，资产不能继续停在等待
       if (jobStatus === 'failed' || jobStatus === 'cancelled') {
         const message = String(rawJob.error || (jobStatus === 'cancelled' ? '任务已取消' : '图片服务返回失败'));
+        try { S.refundImageCredits(rawJob.id, jobStatus === 'cancelled' ? '生图取消退款' : '生图失败退款'); } catch (_) {}
         if (hasImage) {
           S.patchExtractedAsset(assetId, { status: 'done', task_phase: '生成完成', task_message: '已有图片，本次未覆盖', task_error: message, task_progress: 100 });
           return 'already';
@@ -5701,6 +5730,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         }
         if (ig && ig.status === 'failed') {
           const message = String(ig.error_msg || '图片服务返回失败');
+          try { S.refundImageCredits(rawJob.id, '生图失败退款'); } catch (_) {}
           if (hasImage) {
             S.patchExtractedAsset(assetId, { status: 'done', task_phase: '生成完成', task_message: '已有图片，本次未覆盖', task_error: message, task_progress: 100 });
             settleJobRow(rawJob, { status: 'failed', error: message, finished_at: S.now() });
@@ -5714,6 +5744,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         // 底层仍 pending/processing：超过时限判定为僵尸任务，标失败并释放，不删除任何记录与图片
         if (ageMs > ASSET_IMAGE_TIMEOUT_MS) {
           const message = `生成超时（已等待 ${Math.round(ageMs / 60000)} 分钟），请重试或检查图片通道`;
+          try { S.refundImageCredits(rawJob.id, '生图超时退款'); } catch (_) {}
           if (hasImage) {
             S.patchExtractedAsset(assetId, { status: 'done', task_phase: '生成完成', task_message: '已有图片，本次未覆盖', task_error: message, task_progress: 100 });
           } else {

@@ -159,6 +159,73 @@ function createStore(db) {
     return next;
   }
 
+  // ---------- 资产生图计费（一图一扣，失败可退）----------
+  // 以 job.id 作为唯一扣费凭据：同一个任务重试/轮询复用同一条记录，避免重复扣费。
+  let imageBillingReady = false;
+  function ensureImageBilling() {
+    if (imageBillingReady) return;
+    run(`CREATE TABLE IF NOT EXISTS image_billing (
+      gen_ref TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      credits REAL NOT NULL DEFAULT 0,
+      refunded INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT,
+      refunded_at TEXT
+    )`);
+    imageBillingReady = true;
+  }
+  function getImageBilling(ref) {
+    ensureImageBilling();
+    return get('SELECT * FROM image_billing WHERE gen_ref=?', String(ref || ''));
+  }
+  // 返回 {ok:false, insufficient:true} 时不扣费；重复调用返回 idempotent，不重复扣。
+  // 付款账号优先取项目所有者：自动续跑（变体等主版、站位延续）不在用户请求上下文里，
+  // 只靠 currentAccountId() 会记到默认账号头上。
+  function chargeImageCredits(ref, amount, note, projectId) {
+    ensureImageBilling();
+    const key = String(ref || '');
+    if (!key) return { ok: false, error: '缺少扣费凭据' };
+    const exist = getImageBilling(key);
+    if (exist) return { ok: true, idempotent: true, balance: creditBalance(), charged: 0 };
+    let accountId = currentAccountId();
+    try {
+      const owner = projectId ? findProjectRow(projectId) : null;
+      if (owner && owner.account_id) accountId = String(owner.account_id);
+    } catch (_) {}
+    const price = Math.max(0, Number(amount) || 0);
+    const w = get('SELECT * FROM na_wallet WHERE account_id=?', accountId);
+    const balance = w ? Number(w.available_credits || 0) : 0;
+    if (balance < price) return { ok: false, insufficient: true, balance, needed: price };
+    if (price > 0) {
+      const next = balance - price;
+      run('UPDATE na_wallet SET available_credits=?, updated_at=? WHERE account_id=?', next, now(), accountId);
+      recordLedger(accountId, -price, next, 'image_generation', key, note || '资产生图扣费');
+      run('INSERT OR IGNORE INTO image_billing(gen_ref,account_id,credits,refunded,created_at) VALUES(?,?,?,0,?)',
+        key, accountId, price, now());
+      return { ok: true, charged: price, balance: next };
+    }
+    // 价格为 0（免费档）也记一条 0 元凭据，保证退款判断与幂等语义一致。
+    run('INSERT OR IGNORE INTO image_billing(gen_ref,account_id,credits,refunded,created_at) VALUES(?,?,?,0,?)',
+      key, accountId, 0, now());
+    return { ok: true, charged: 0, balance };
+  }
+  // 幂等退款：同一凭据最多退一次；失败/取消/超时都走这里。
+  function refundImageCredits(ref, reason) {
+    ensureImageBilling();
+    const key = String(ref || '');
+    const row = key ? getImageBilling(key) : null;
+    if (!row || Number(row.refunded) === 1) return { ok: true, refunded: false, credits: 0 };
+    const credits = Math.max(0, Number(row.credits) || 0);
+    run('UPDATE image_billing SET refunded=1, refunded_at=? WHERE gen_ref=? AND refunded=0', now(), key);
+    if (credits <= 0) return { ok: true, refunded: true, credits: 0 };
+    const accountId = row.account_id || currentAccountId();
+    const w = get('SELECT * FROM na_wallet WHERE account_id=?', accountId);
+    const next = (w ? Number(w.available_credits || 0) : 0) + credits;
+    run('UPDATE na_wallet SET available_credits=?, updated_at=? WHERE account_id=?', next, now(), accountId);
+    recordLedger(accountId, credits, next, 'image_refund', key, reason || '资产生图失败退款');
+    return { ok: true, refunded: true, credits };
+  }
+
   // 把历史上已扣费/已退款的视频任务补记到明细，保证升级后点开积分能看到旧记录
   function backfillVideoLedger() {
     try {
@@ -1384,6 +1451,7 @@ function createStore(db) {
   return {
     ACCOUNT_ID, uid, now,
     session, billingSummary, creditBalance, chargeCredits, listCreditLedger, setGenerationBilling, settleVideoBilling,
+    chargeImageCredits, refundImageCredits, getImageBilling,
     ensureProject, createProject, getProject, getProjectSettings, updateProjectSettings,
     renameProject, listProjects, setCreativeState,
     listEmptyProjects, isProjectEmpty, deleteProjectRow, deleteEmptyProjects,
