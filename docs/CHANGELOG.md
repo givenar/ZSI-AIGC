@@ -21,6 +21,7 @@
 - `src/services/canvasGraph/runner.js`：媒体节点执行时带上「上游 image 节点的结果」作为视频首帧；兼容执行器返回 `jobRef`。
 - `src/routes/canvasGraph.js`：注入 executors（REST 与 MCP 两条入口共用）。
 - `src/routes/naApi.js`：**仅新增一行导出** `videoCostCredits`（保证画布视频与站内视频同价），既有逻辑零改动。
+- 修复 `3b026d8`：媒体节点成功后原本会写两条 take（executor 与上层各写一次），已改为只由上层写一条。
 
 ### 验证
 
