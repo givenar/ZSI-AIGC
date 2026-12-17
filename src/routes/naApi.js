@@ -10065,4 +10065,4 @@ function videoCostCredits(modelName, duration, resolution) {
   return Math.ceil(rate * sec - 1e-9);
 }
 
-module.exports = { createNaApiRouter };
+module.exports = { createNaApiRouter, videoCostCredits };

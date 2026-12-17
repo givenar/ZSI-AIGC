@@ -102,8 +102,20 @@ function createRunner({ db, log, aiClient }) {
       return { status: 'blocked', error: `${node.type} 执行适配器未接入` };
     }
     const prompt = buildTextPrompt(ctx.graph.document, node, ctx.graph.entity_locks);
-    const result = await executor({ db, log, accountId: ctx.accountId, graphId: ctx.graph.id, node, prompt, runId: ctx.runId });
-    const jobRef = String((result && (result.job_ref || result.task_id || result.id)) || '');
+    // 视频节点需要上游图片作为首帧：优先节点 data.image_url，其次取上游 image 节点最近一条 take
+    const upstreamMedia = [];
+    const upMap = model.upstreamOf(ctx.graph.document);
+    const nodeMap = model.nodeMap(ctx.graph.document);
+    for (const sourceId of upMap.get(node.id) || []) {
+      const sourceNode = nodeMap.get(sourceId);
+      if (!sourceNode || sourceNode.type !== 'image') continue;
+      const inline = sourceNode.data && typeof sourceNode.data.image_url === 'string' ? sourceNode.data.image_url : '';
+      if (inline) { upstreamMedia.push(inline); continue; }
+      const takes = store.listTakes(db, ctx.accountId, ctx.graph.id, sourceId);
+      if (takes.length && takes[0].url) upstreamMedia.push(takes[0].url);
+    }
+    const result = await executor({ db, log, accountId: ctx.accountId, graphId: ctx.graph.id, node, prompt, runId: ctx.runId, upstreamMedia });
+    const jobRef = String((result && (result.job_ref || result.task_id || result.jobRef || result.id)) || '');
     if (result && result.url) {
       store.insertTake(db, ctx.accountId, {
         graphId: ctx.graph.id, nodeId: node.id, runId: ctx.runId, kind: node.type,

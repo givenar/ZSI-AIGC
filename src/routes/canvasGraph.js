@@ -13,6 +13,7 @@ const model = require('../services/canvasGraph/model');
 const opsLib = require('../services/canvasGraph/ops');
 const templates = require('../services/canvasGraph/templates');
 const runner = require('../services/canvasGraph/runner');
+const { createMediaExecutors } = require('../services/canvasGraph/mediaExecutors');
 const { createMcp } = require('../services/canvasGraph/mcp');
 
 const SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
@@ -32,7 +33,9 @@ function safeSegment(value) {
 function createCanvasGraphRouter({ config, db, log, uploadDir }) {
   const router = express.Router();
   const aiClient = require('../services/aiClient');
-  const mcp = createMcp({ db, log, aiClient });
+  // 媒体节点执行器：复用 naApi 同一套生图/视频能力与积分账本
+  const executors = createMediaExecutors({ db, log });
+  const mcp = createMcp({ db, log, aiClient, executors });
   const storageRoot = uploadDir || path.join(process.cwd(), 'data', 'uploads');
   const snapshotUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: SNAPSHOT_MAX_BYTES } });
 
@@ -200,7 +203,7 @@ function createCanvasGraphRouter({ config, db, log, uploadDir }) {
       const body = req.body || {};
       const scope = body.all === true ? { all: true } : { nodeIds: Array.isArray(body.node_ids) ? body.node_ids : [] };
       const started = runner.startRun({
-        db, log, aiClient, accountId, graph, scope,
+        db, log, aiClient, accountId, graph, scope, executors,
         options: { dry_run: body.dry_run === true },
       });
       if (!started.ok) return response.badRequest(res, started.error);
