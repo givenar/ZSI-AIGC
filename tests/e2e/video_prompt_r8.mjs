@@ -81,5 +81,38 @@ const cross = await B.post('/api/video/preview-prompt', { project_id: pid, promp
 const crossStyle = String(cross.json?.prompt_final || '');
 ok('用户 B 无法读取 A 的项目风格', cross.status === 404 || (cross.status === 200 && !frag) || crossStyle.indexOf(frag) < 0, `status=${cross.status}`);
 
+// 6) 三种风格：视频最终提示词只含一份对应风格片段、无图片类标签
+for (const [styleKey, label] of [['3d_anime', '3D动漫'], ['photoreal', '仿真人'], ['2d_anime', '2D动漫']]) {
+  const mkStyle = await A.post('/api/projects', {
+    name: `QA-R8-风格-${label}-${new Date().toISOString().slice(11, 19)}`,
+    creative: { style_key: styleKey, aspect_ratio: '16:9' },
+    request_id: `r8-${styleKey}-${new Date().toISOString().slice(0, 10)}`,
+  });
+  const spid = mkStyle.json?.project_id;
+  const spv = await A.post('/api/video/preview-prompt', { project_id: spid, prompt: '林浩走进餐厅坐下。', model_id: 'MiniMax-H3' });
+  const sfrag = String(spv.json?.auto_style?.fragment || '');
+  const stext = String(spv.json?.prompt_final || '');
+  ok(`${label}：只有一份视频风格片段`, !!sfrag && stext.split(sfrag).length - 1 === 1, `frag=${sfrag.slice(0, 24)}`);
+  ok(`${label}：无图片向标签`, !BANNED.test(stext));
+  ok(`${label}：风格与项目一致`, spv.json?.auto_style?.style_key === styleKey);
+}
+
+// 7) 各视频模式：拼装路径一致（都无图片向标签、风格只一次）
+for (const [mode, extra] of [
+  ['text_to_video', {}],
+  ['image_to_video', { start_frame_file_id: 'https://northaigc.cn/static/library/images/ig_a97116ae.png' }],
+  ['first_frame', { first_frame_url: 'https://northaigc.cn/static/library/images/ig_a97116ae.png' }],
+  ['multi_reference', { reference_images: ['https://northaigc.cn/static/library/images/ig_a97116ae.png'] }],
+]) {
+  const r = await A.post('/api/video/routed-generate', {
+    project_id: pid, model_id: 'MiniMax-H3', duration: 5, ratio: '16:9', resolution: '768P',
+    prompt: '林浩走进餐厅坐下。', mode, dry_run: true, ...extra,
+  });
+  const txt = String(r.json?.prompt_final || '');
+  ok(`${mode}：最终提示词干净且只一份风格`, !BANNED.test(txt) && (!frag || txt.split(frag).length - 1 === 1),
+    `status=${r.status} chars=${r.json?.prompt_chars}`);
+}
+
+
 console.log(`\nR8 ${PASS.length} pass / ${FAIL.length} fail`);
 if (FAIL.length) { console.log('FAILED:\n' + FAIL.join('\n')); process.exit(1); }

@@ -30,7 +30,7 @@
 - 远程 `tests/e2e/video_prompt_r8.mjs`：29/29 通过（三风格、四种视频模式、预览字数、开关、拦截到 @文件N、不扣费、用户隔离）。
 - 参考图故障注入 `tests/e2e/r8_ref_faults.cjs`（服务器上跑）：10/10 通过（WebP/alpha/CMYK/超大/极端比例自动转码放行；损坏/HTML/HEIC/缺失文件拦截且不扣费）。
 - 真实镜头（project_dbb0f743c856881b15f5）：修复前 `content[2].image_url: media metadata is invalid`；修复后同一提示词与参考图提交**成功出片**（MiniMax-H3 768P 9s，扣 97.5 积分）。
-- 冒烟 `tests/e2e/smoke.mjs`：23 项中 22 通过，唯一失败仍是「积分流水=余额」（流水接口只返回最近 50 条，测试自身局限，R7 起既有）。
+- 冒烟 `tests/e2e/smoke.mjs`：20 项中 **19 通过**，唯一失败仍是「积分流水=余额」（流水接口只返回最近 50 条，测试自身局限，R7 起既有）。
 
 
 ## 2026-12-17（R7 热修）· 资产页因前端 ReferenceError 白屏/资产计数为 0
