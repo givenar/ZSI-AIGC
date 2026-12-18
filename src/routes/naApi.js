@@ -277,6 +277,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const requestContext = require('../services/requestContext.js');
   const videoCapabilityService = require('../services/videoCapabilityService.js');
   const videoPromptService = require('../services/videoPromptService.js');
+  const referenceMediaService = require('../services/referenceMediaService.js');
   // 无需登录/无需归属校验的公开接口（配置、模型列表、支付配置等公共数据）。
   const PUBLIC_PATHS = new Set([
     '/config/public', '/license/status', '/license/profile',
@@ -335,6 +336,24 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const absoluteMediaUrl = (req, raw) => {
     let u = String(raw || '').trim();
     if (!u) return '';
+    // 画布参考包引用 reference://ref_x（2026-12-18 R8）：
+    // 旧逻辑会把它拼成 https://站点/reference://ref_x，上游取到 HTML 后报
+    // 「media metadata is invalid」。这里按 na_references.url 解析成真实图片地址。
+    if (u.startsWith('reference://')) {
+      const refId = u.slice('reference://'.length).trim().replace(/^[/]+/, '');
+      let resolved = '';
+      if (refId) {
+        try {
+          const projectId = pid(req);
+          const row = projectId
+            ? db.prepare('SELECT url FROM na_references WHERE id=? AND project_id=?').get(refId, projectId)
+            : db.prepare('SELECT url FROM na_references WHERE id=?').get(refId);
+          resolved = String(row?.url || '').trim();
+        } catch (_) {}
+      }
+      u = resolved;
+      if (!u) return '';
+    }
     if (u.startsWith('asset://')) {
       const rawId = u.slice('asset://'.length).trim();
       let resolved = '';
@@ -1889,12 +1908,20 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // purpose=video：分镜 → 视频画布的「前置风格」必须用视频口径，
     // 不能把资产图的「定妆照 / 三视图 / 纯白无景背景」带进视频提示词。
     if (String(req.query.purpose || '').toLowerCase() === 'video') {
+      const fragment = videoPromptService.videoStylePrompt(proj);
+      const cs = (p && p.creative_state) || {};
+      const autoStyle = !(cs.video_auto_style === false || cs.video_auto_style === 0
+        || cs.video_auto_style === '0' || cs.video_auto_style === 'off');
       return res.json({
         ok: true,
         purpose: 'video',
         style_key: (resolved.style.key || ''),
         style_name: (resolved.style.name || ''),
-        style_text: videoPromptService.videoStylePrompt(proj),
+        style_text: fragment,
+        // R8：前端用这三项做「提示词框只放可编辑内容 + 自动附加标签 + 预览」。
+        auto_style_fragment: fragment,
+        auto_style_enabled: autoStyle,
+        strip_blocks: videoPromptService.imageStyleBlocks(),
       });
     }
     // type=道具/场景 时下发类型专用风格词：道具不使用人物定妆/皮肤发丝类前缀（2026-12-17 R7）。
@@ -8843,6 +8870,47 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   });
 
   // ---------- 视频生成 ----------
+  // 预览最终提交内容（2026-12-18 R8）：不提交、不扣费，只返回真正发给模型的全文与字数，
+  // 以及自动附加的视频风格片段，供画布「预览最终提交内容」与用户核对。
+  router.post('/video/preview-prompt', (req, res) => {
+    const b = req.body || {};
+    const projectId = pid(req);
+    const p = projectId ? S.getProject(projectId) : null;
+    const proj = p ? { ...p, ...(p.creative || {}) } : {};
+    const cs = (p && p.creative_state) || {};
+    const autoStyle = !(cs.video_auto_style === false || cs.video_auto_style === 0
+      || cs.video_auto_style === '0' || cs.video_auto_style === 'off');
+    const entry = videoCapabilityService.resolve(db, String(b.model_id || b.model || '').replace(/^[A-Za-z0-9_-]+:/, ''));
+    const cap = (entry && entry.constraints) || {};
+    const fragmentCap = Number(cap.style_fragment_max_chars) || 300;
+    let fragment = autoStyle ? videoPromptService.videoStylePrompt(proj) : '';
+    if (fragment && fragment.length > fragmentCap) {
+      fragment = videoPromptService.cutAtSentence(fragment, fragmentCap).text;
+    }
+    const composed = videoPromptService.composeVideoPrompt({
+      project: proj,
+      userPrompt: b.prompt || '',
+      autoStyle,
+      fragment,
+      maxChars: Number(cap.max_prompt_chars) || 0,
+    });
+    ok(res, {
+      prompt_final: composed.prompt,
+      prompt_chars: composed.chars,
+      user_prompt: composed.user_prompt,
+      auto_style: {
+        enabled: autoStyle,
+        style_key: proj.style_key || '',
+        style_name: (() => { try { return styleService.resolveStyle(proj).style.name || ''; } catch (_) { return ''; } })(),
+        fragment: composed.auto_style_fragment,
+        applied: composed.auto_style_applied,
+      },
+      clipped: composed.clipped,
+      removed_image_style: composed.removed,
+      max_chars: Number(cap.max_prompt_chars) || 0,
+    });
+  });
+
   router.post('/video/routed-generate', asyncRoute(async (req, res) => {
     const b = req.body || {};
     const projectId = pid(req);
@@ -8877,24 +8945,102 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       };
       const startFrame = resolveMediaRef(b.start_frame_file_id || b.start_frame || b.first_frame_url || b.image_url);
       const endFrame = resolveMediaRef(b.end_frame_file_id || b.end_frame || b.last_frame_url);
-      const referenceImages = (Array.isArray(b.reference_images || b.reference_image_urls)
-        ? (b.reference_images || b.reference_image_urls) : []).map(resolveMediaRef).filter(Boolean);
-      const referenceVideos = mediaList(req, b.ref_videos || b.reference_video_urls);
-      const referenceAudios = mediaList(req, b.audio_urls || b.reference_audio_urls);
-      // 请求里带了参考图但一张都没解析出来，说明引用的资产图不可用。
-      // 直接明确报错，避免静默生成“无参考”的视频或任务一直无响应。
       const requestedImageRefs = Array.isArray(b.reference_images || b.reference_image_urls)
         ? (b.reference_images || b.reference_image_urls) : [];
+      // 参考图别名 → 素材名，用于把问题定位到具体 @文件N。
+      const refAliasNames = (() => {
+        const map = new Map();
+        const text = String(b.prompt || '');
+        for (const re of [/@?文件\s*(\d+)\s*是[^（(]{0,12}[（(]([^）)]{1,40})[）)]/g,
+          /\[参考图\s*(\d+)\]\s*是[^（(]{0,12}[（(]([^）)]{1,40})[）)]/g]) {
+          let m;
+          while ((m = re.exec(text))) {
+            const n = Number(m[1]);
+            if (!map.has(n)) map.set(n, m[2]);
+          }
+        }
+        return map;
+      })();
+      const capabilityEntry = videoCapabilityService.resolve(db, modelName);
+      const capConstraints = (capabilityEntry && capabilityEntry.constraints) || {};
+      // 参考图真实解码预检 + 「模型读取版」转码（原图不动）；不合格直接拦截并指明 @文件N。
+      const preparedRefs = await referenceMediaService.prepareImages(
+        requestedImageRefs.map((raw, i) => ({
+          raw: resolveMediaRef(raw), alias: `文件${i + 1}`, name: refAliasNames.get(i + 1) || '',
+        })),
+        {
+          limits: capConstraints.image_limits || {},
+          uploadDir,
+          staticRoots: [imageStoragePaths().storageLocalPath, uploadDir].filter(Boolean),
+        },
+      );
+      if (!preparedRefs.ok) {
+        const first = preparedRefs.issues[0];
+        const label = first.name ? `${first.alias}（${first.name}）` : first.alias;
+        const message = `参考素材 ${label} 不可用：${first.reason}。请${first.fix || '重新生成或替换该素材'}。`;
+        try {
+          S.updateJob(job.id, {
+            status: 'failed', error: message,
+            response: { code: 'reference_media_invalid', ref_check: preparedRefs.records },
+          });
+        } catch (_) {}
+        return fail(res, message, 400, {
+          code: 'reference_media_invalid',
+          ref_issues: preparedRefs.issues,
+          errors: preparedRefs.issues.map((it) => ({
+            code: 'reference_media_invalid', field: 'image',
+            message: `参考素材 ${it.name ? `${it.alias}（${it.name}）` : it.alias} 不可用：${it.reason}`,
+            fix: it.fix,
+          })),
+        });
+      }
+      const referenceImages = preparedRefs.refs.map((r) => absoluteMediaUrl(req, r.url)).filter(Boolean);
+      // 请求里带了参考图但一张都没解析出来，说明引用的资产图不可用。
+      // 直接明确报错，避免静默生成“无参考”的视频或任务一直无响应。
       if (requestedImageRefs.length && !referenceImages.length) {
         throw new Error('参考素材解析失败：镜头引用的资产图未能读取，请刷新画布后重新导入分镜再生成');
       }
-      // 创作设定注入：风格前缀/后缀 + 项目画幅（用户手写提示词只追加，不覆盖）
-      const videoStyle = styled('video', projectId, b.prompt || '');
-      // 视频提示词独立清洗（不复用资产图拼装）：去掉「定妆照/三视图/纯白无景背景」前缀
-      // 与「第N集 / 当前场景： / 出现人物： / 道具： / 站位图：」内部标签，并保持幂等。
-      const promptInspection = videoPromptService.inspectVideoPrompt(videoStyle.prompt || '');
-      const cleanPrompt = promptInspection.cleaned;
+      const referenceVideos = mediaList(req, b.ref_videos || b.reference_video_urls);
+      const referenceAudios = mediaList(req, b.audio_urls || b.reference_audio_urls);
       const projectRatio = (S.getProjectSettings(projectId) || {}).aspect_ratio || '';
+      // 视频提示词：独立拼装（2026-12-18 R8）。
+      // 用户原文 → 剔除历史注入的图片风格 → 追加一次视频风格片段（video_style_fragment）；
+      // 超长按「用户原文 > 参考素材说明 > 风格片段」优先级裁剪，不截半句。
+      const projectRow = (() => { try { return S.getProject(projectId); } catch (_) { return null; } })();
+      const proj = projectRow ? { ...projectRow, ...(projectRow.creative || {}) } : {};
+      const creativeState = (projectRow && projectRow.creative_state) || {};
+      const autoStyle = !(creativeState.video_auto_style === false || creativeState.video_auto_style === 0
+        || creativeState.video_auto_style === '0' || creativeState.video_auto_style === 'off');
+      let styleFragment = autoStyle ? videoPromptService.videoStylePrompt(proj) : '';
+      const fragmentCap = Number(capConstraints.style_fragment_max_chars) || 300;
+      if (styleFragment && styleFragment.length > fragmentCap) {
+        styleFragment = videoPromptService.cutAtSentence(styleFragment, fragmentCap).text;
+      }
+      const composedPrompt = videoPromptService.composeVideoPrompt({
+        project: proj,
+        userPrompt: b.prompt || '',
+        autoStyle,
+        fragment: styleFragment,
+        maxChars: Number(capConstraints.max_prompt_chars) || 0,
+      });
+      const cleanPrompt = composedPrompt.prompt;
+      const promptInspection = {
+        issues: (composedPrompt.clipped || []).map((c) => (c.part === 'style_fragment'
+          ? `提示词超出模型上限，已省略自动附加的 ${c.chars} 字视频风格片段`
+          : `提示词超出模型上限，已按句裁掉 ${c.chars} 字（用户原文优先保留）`)),
+        cleaned: cleanPrompt,
+        changed: false,
+      };
+      const promptMeta = {
+        chars: composedPrompt.chars,
+        auto_style: autoStyle,
+        style_key: proj.style_key || '',
+        style_name: (() => { try { return styleService.resolveStyle(proj).style.name || ''; } catch (_) { return ''; } })(),
+        auto_style_fragment: composedPrompt.auto_style_fragment,
+        auto_style_applied: composedPrompt.auto_style_applied,
+        clipped: composedPrompt.clipped,
+        removed_image_style: composedPrompt.removed,
+      };
       // 分辨率必须落在该模型实际支持的档位，否则上游直接 400：
       // 飞拓「满血 480-720p」只收 480p/720p，pipi happywan 只收 1080p。
       // 这里按通道 settings.resolutions 归一化，就近取档，避免用户选了 1080p 就整单失败。
@@ -8923,7 +9069,6 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       ];
       // 只对有登记记录的模型做门禁：未登记的历史模型（如 metaso 内置型号）保持原有提交路径，
       // 避免把存量生成能力误伤成「能力未登记不可提交」。
-      const capabilityEntry = videoCapabilityService.resolve(db, modelName);
       const gate = capabilityEntry
         ? videoCapabilityService.preflight(db, {
           model: modelName,
@@ -8944,6 +9089,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           applied: gate.corrected,
           prompt_notices: promptInspection.issues,
           prompt_preview: cleanPrompt.slice(0, 1200),
+          prompt_final: cleanPrompt,
+          prompt_chars: composedPrompt.chars,
+          prompt_meta: promptMeta,
+          ref_check: preparedRefs.records,
           capability: { model: gate.capability?.model, status: gate.capability?.capability_status },
         });
       }
@@ -8965,7 +9114,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         reference_video_urls: referenceVideos,
         reference_audio_urls: referenceAudios,
       });
-      S.updateJob(job.id, { status: 'done', response: { local_job_id: g?.id || job.id, task: g } });
+      S.updateJob(job.id, { status: 'done', response: { local_job_id: g?.id || job.id, task: g, prompt_meta: promptMeta, ref_check: preparedRefs.records } });
       let remainingCredits = S.creditBalance();
       if (costCredits > 0) {
         const localId = g?.id || job.id;

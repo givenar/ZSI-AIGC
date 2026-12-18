@@ -2471,7 +2471,8 @@
   }
 
   function promptMarkup(node) {
-    const length = node.prompt?.length || 0;
+    const cleanPrompt = cleanAutoStyleText(node.prompt || '');
+    const length = cleanPrompt.length;
     const settings = normalizePromptSettings(node.settings, node.prompt, node.mediaRefs);
     node.settings = settings;
     const shotNumber = normalizeShotNumber(node.shotNumber) || 1;
@@ -2480,7 +2481,7 @@
     const sequenceLabel = latestJob ? episodeShotLabel(latestJob) : promptSequenceLabel(node);
     const selectedClass = state.selectedIds.includes(node.id) || state.selectedId === node.id ? ' selected' : '';
     const dimensions = canvasNodeDimensions(node);
-    const preview = String(node.prompt || '').trim();
+    const preview = String(cleanPrompt || '').trim();
     const failure = generationFailureMessage(latestJob);
     const failureMarkup = failure ? `<small data-generation-error title="${safe(failure)}" style="flex:0 0 auto;max-height:4.5em;overflow:hidden;color:#ffc0c8;font-size:10px;overflow-wrap:anywhere">${safe(failure)}</small>` : '';
     return `<article class="canvas-node canvas-prompt-node${selectedClass}" data-node-id="${safe(node.id)}" data-type="prompt" data-shot-number="${shotNumber}" style="left:${node.x}px;top:${node.y}px;width:${dimensions.width}px;height:${dimensions.height}px"><span class="canvas-port input"></span><span class="canvas-port output"></span><span class="canvas-prompt-resize left" data-resize-prompt="${safe(node.id)}" data-resize-edge="left" aria-hidden="true"></span><header class="canvas-node-head"><span class="canvas-node-drag-grip" role="img" aria-label="拖动卡片" title="按住这里拖动卡片">⠿</span><div class="canvas-node-title"><input class="canvas-node-name-input" data-node-title="${safe(node.id)}" type="text" maxlength="48" value="${safe(node.title)}" aria-label="视频任务名称" title="点击修改任务名称"></div><button class="canvas-prompt-delete" type="button" data-node-delete="${safe(node.id)}" aria-label="删除${safe(node.title)}" title="删除视频节点">×</button></header><div class="canvas-node-body"><button class="canvas-prompt-preview${preview ? '' : ' is-empty'}" type="button" data-open-creator="${safe(node.id)}" aria-label="打开创作：${safe(node.title)}"><span data-prompt-preview-text>${safe(preview || '空白视频节点')}</span><small>${safe(canvasResolutionLabel(settings.resolution, settings.modelId))} · ${safe(settings.duration)}s · ${safe(settings.ratio)}</small>${failureMarkup}</button><div class="canvas-node-meta"><span>${safe(sequenceLabel)} · ${safe(statusText)}</span><span>${length} 字</span></div></div><span class="canvas-prompt-resize right" data-resize-prompt="${safe(node.id)}" data-resize-edge="right" aria-hidden="true"></span></article>`;
@@ -2746,13 +2747,14 @@
     const title = card.querySelector('[data-node-title]');
     if (title && title !== document.activeElement) title.value = node.title;
     const preview = card.querySelector('[data-prompt-preview-text]');
-    if (preview) preview.textContent = String(node.prompt || '').trim() || '空白视频节点';
-    card.querySelector('.canvas-prompt-preview')?.classList.toggle('is-empty', !String(node.prompt || '').trim());
+    const cleanPrompt = cleanAutoStyleText(node.prompt || '');
+    if (preview) preview.textContent = String(cleanPrompt || '').trim() || '空白视频节点';
+    card.querySelector('.canvas-prompt-preview')?.classList.toggle('is-empty', !String(cleanPrompt || '').trim());
     const kind = card.querySelector('.canvas-node-meta span');
     const latestJob = latestJobForPrompt(node);
     if (kind) kind.textContent = `${latestJob ? episodeShotLabel(latestJob) : promptSequenceLabel(node)} · ${creatorStatusText(latestJob)}`;
     const meta = card.querySelectorAll('.canvas-node-meta span');
-    if (meta[1]) meta[1].textContent = `${String(node.prompt || '').length} 字`;
+    if (meta[1]) meta[1].textContent = `${cleanPrompt.length} 字`;
   }
 
   const canvasNodeMarkupCache = new WeakMap();
@@ -5088,8 +5090,123 @@
     const ownerChanged = String(composerPrompt.dataset.promptNodeId || '') !== String(selected.id || '');
     if (!ownerChanged && document.activeElement === composerPrompt) return;
     composerPrompt.dataset.promptNodeId = String(selected.id || '');
-    setComposerPromptText(selected.prompt);
+    // 提示词框只放用户可编辑的内容：历史注入的图片风格段落在这里剥掉（不写回节点数据）。
+    setComposerPromptText(cleanAutoStyleText(selected.prompt));
   }
+
+  // ── 视频自动附加风格（2026-12-18 R8）──────────────────────────────
+  // 分镜原文与「自动附加的风格」分开展示：输入框只放用户可编辑内容，
+  // 下方只读标签显示自动附加的项目视频风格，可查看全文、可关闭、可预览最终提交内容。
+  let videoAutoStyle = null;
+  function autoStyleInfo() {
+    return videoAutoStyle || { enabled: true, style_name: '', fragment: '', strip: [] };
+  }
+  function cleanAutoStyleText(value) {
+    let text = String(value || '');
+    const info = videoAutoStyle;
+    if (!info) return text;
+    for (const block of info.strip) {
+      if (block && block.length >= 8 && text.includes(block)) text = text.split(block).join('\n');
+    }
+    const quality = /^\s*(?:photorealistic cinematic still|cinematic still|film still|masterpiece|best quality|highly detailed|ultra detailed|8k|4k|uhd)(?:[\s,，、;；]+(?:photorealistic cinematic still|cinematic still|film still|masterpiece|best quality|highly detailed|ultra detailed|8k|4k|uhd))*[\s,，、;；]*$/i;
+    return text.split('\n')
+      .map((line) => (quality.test(line) ? '' : line))
+      .join('\n')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+  async function ensureVideoAutoStyle() {
+    if (videoAutoStyle) return videoAutoStyle;
+    try {
+      const data = await getJSON(`/api/project-asset-style?purpose=video&projectId=${encodeURIComponent(projectKey)}`, { cache: 'no-store' });
+      videoAutoStyle = {
+        enabled: data.auto_style_enabled !== false,
+        style_name: String(data.style_name || ''),
+        fragment: String(data.auto_style_fragment || ''),
+        strip: Array.isArray(data.strip_blocks) ? data.strip_blocks.filter(Boolean) : [],
+      };
+    } catch (_) {
+      videoAutoStyle = { enabled: true, style_name: '', fragment: '', strip: [] };
+    }
+    renderAutoStyleBar();
+    // 风格信息到位后重绘提示词卡片与输入框（把历史注入的图片风格从展示里去掉）。
+    try {
+      for (const node of promptNodes()) patchPromptNodeElement(node);
+      if (document.activeElement !== composerPrompt) syncComposerPrompt();
+    } catch (_) {}
+    return videoAutoStyle;
+  }
+  function renderAutoStyleBar() {
+    const bar = document.querySelector('#canvasAutoStyleBar');
+    if (!bar) return;
+    const info = autoStyleInfo();
+    if (!info.style_name) { bar.hidden = true; return; }
+    bar.hidden = false;
+    const name = document.querySelector('#canvasAutoStyleName');
+    if (name) name.textContent = info.style_name;
+    const chip = document.querySelector('#canvasAutoStyleChip');
+    if (chip) chip.classList.toggle('is-off', !info.enabled);
+    const toggle = document.querySelector('#canvasAutoStyleToggle');
+    if (toggle) toggle.checked = !!info.enabled;
+    const detail = document.querySelector('#canvasAutoStyleDetail');
+    if (detail && !detail.hidden) detail.textContent = info.fragment || '当前项目风格没有可附加的视频片段。';
+  }
+  function setVideoAutoStyleEnabled(next) {
+    const info = autoStyleInfo();
+    info.enabled = !!next;
+    videoAutoStyle = info;
+    renderAutoStyleBar();
+    fetch(`/api/projects/${encodeURIComponent(projectKey)}/creative-state`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_auto_style: !!next }),
+    }).catch(() => {});
+  }
+  async function previewFinalPrompt() {
+    const node = selectedPromptNode();
+    const prompt = cleanAutoStyleText(node?.prompt || composerPrompt?.value || '');
+    const dialog = document.querySelector('#canvasPreviewDialog');
+    const textEl = document.querySelector('#canvasPreviewText');
+    const charsEl = document.querySelector('#canvasPreviewChars');
+    const clipEl = document.querySelector('#canvasPreviewClip');
+    if (!dialog || !textEl) return;
+    dialog.hidden = false;
+    textEl.textContent = '正在生成预览…';
+    if (charsEl) charsEl.textContent = '';
+    if (clipEl) clipEl.textContent = '';
+    try {
+      const model = document.querySelector('#canvasComposerModel')?.value || '';
+      const data = await getJSON('/api/video/preview-prompt', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectKey, prompt, model_id: model }),
+      });
+      textEl.textContent = String(data.prompt_final || '');
+      if (charsEl) charsEl.textContent = `${Number(data.prompt_chars) || 0} 字`;
+      const clipped = Array.isArray(data.clipped) ? data.clipped : [];
+      if (clipEl) {
+        clipEl.textContent = clipped.length
+          ? '超长已裁剪：' + clipped.map((c) => (c.part === 'style_fragment' ? `自动风格 ${c.chars} 字` : `用户原文 ${c.chars} 字`)).join('、')
+          : '';
+      }
+    } catch (error) {
+      textEl.textContent = `预览失败：${error?.message || error}`;
+    }
+  }
+  document.querySelector('#canvasAutoStylePeek')?.addEventListener('click', () => {
+    const detail = document.querySelector('#canvasAutoStyleDetail');
+    if (!detail) return;
+    detail.hidden = !detail.hidden;
+    detail.textContent = autoStyleInfo().fragment || '当前项目风格没有可附加的视频片段。';
+  });
+  document.querySelector('#canvasAutoStyleToggle')?.addEventListener('change', (event) => {
+    setVideoAutoStyleEnabled(!!event.target.checked);
+  });
+  document.querySelector('#canvasPreviewFinal')?.addEventListener('click', () => { previewFinalPrompt(); });
+  document.querySelector('#canvasPreviewClose')?.addEventListener('click', () => {
+    const dialog = document.querySelector('#canvasPreviewDialog');
+    if (dialog) dialog.hidden = true;
+  });
+  ensureVideoAutoStyle();
 
   function positionMediaToolbar() {
     if (!mediaToolbar || mediaToolbar.hidden) return;

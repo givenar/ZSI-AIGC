@@ -296,6 +296,34 @@
 
           </div>
 
+          <div id="canvasAutoStyleBar" class="canvas-auto-style-bar" hidden>
+
+            <span id="canvasAutoStyleChip" class="canvas-auto-style-chip">自动附加：<b id="canvasAutoStyleName"></b>·视频风格</span>
+
+            <button type="button" id="canvasAutoStylePeek" class="canvas-auto-style-link">查看</button>
+
+            <label class="canvas-auto-style-toggle" title="关闭后视频不再自动附加项目风格片段，画面可能偏离项目风格"><input type="checkbox" id="canvasAutoStyleToggle"> 自动附加</label>
+
+            <button type="button" id="canvasPreviewFinal" class="canvas-auto-style-link">预览最终提交内容</button>
+
+          </div>
+
+          <div id="canvasAutoStyleDetail" class="canvas-auto-style-detail" hidden></div>
+
+          <div id="canvasPreviewDialog" class="canvas-preview-dialog" hidden>
+
+            <div class="canvas-preview-card">
+
+              <header><strong>最终提交内容</strong><button type="button" id="canvasPreviewClose" aria-label="关闭">×</button></header>
+
+              <pre id="canvasPreviewText"></pre>
+
+              <footer><span id="canvasPreviewChars"></span><span id="canvasPreviewClip"></span></footer>
+
+            </div>
+
+          </div>
+
           <div id="canvasComposerAdvanced" class="canvas-composer-advanced" hidden>
 
             <label data-model-param="negative_prompt"><span>反向提示词</span><textarea id="canvasNegativePrompt" maxlength="2000" placeholder="不希望出现的画面、动作、文字、水印或瑕疵"></textarea></label>

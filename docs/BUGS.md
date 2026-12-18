@@ -288,3 +288,25 @@
 - **复测**：6 份剧本评测（4 调参 + 2 验证），调参核心 90.9%/次要 81.8%/服饰陈设误入 0%；验证核心 80%/次要 62.5%/误入 9.1%（未达标，见 `docs/轮次报告-R7-道具判定.md`）；道具出图 3 风格 × 5 张，前缀校验 3/3 无人物词；截图项目只读预览给出「并入场景 3、并入服饰 1、保留 1」，未改动数据；冒烟 15/16（唯一失败为流水只取 50 条导致的测试自身问题）。
 - **遗留**：验证集未达标（泛化不足）；隐藏位置的一次性物件提取仍会漏；存量只预览 1 个项目未批量应用；预览页未做浏览器逐项点测。
 
+
+---
+
+## BUG-029｜P0｜视频｜视频提示词被自动追加英文图片风格标签，用户不可见不可控
+
+- **用户视角**：视频画布节点「第4集·分镜03·餐厅 内日」（仿真人、768P·9s·16:9）提示词里出现一长串自己没写过的英文 `photorealistic cinematic still … masterpiece, best quality, highly detailed`，后面还接中文「仿真人写实摄影风格…纯白无景背景」，右下角 936 字。
+- **证据**：`video_generations#80` 的 prompt 以 `photorealistic cinematic still, …` 开头，参考素材说明之后又重复一次英文前缀；`styles/presets.json` 的 `photoreal.image_prompt_prefix` 与该英文串逐字一致；`styleService.PURPOSE_FIELDS.video` 含 `image_prompt_prefix/image_prompt_suffix`；`videoPromptService.videoStylePrompt()` 同时拼接 `buildStylePrompt(proj,'video').prefix` 与 `assetStyleText(proj)`；`page_storyboard.html` 把该返回值写进 `inherited_prompt` 并持久化，画布导入即带入。
+- **根因**：视频提交仍复用图片风格前缀（`styled('video')`），并且 `videoStylePrompt` 自己又拼一次英文前缀 + 中文资产风格段，造成「图片风格 ×2 + 资产图口径」。此前的 `6381330`「视频提示词独立拼装」只加了中文清洗，未切断注入源，也没有视频专用片段，因此不是被后续提交覆盖，而是原始实现不完整。
+- **修复**：风格档案新增 `video_style_fragment`（视频专用、无图片标签）；`PURPOSE_FIELDS.video` 清空；`videoPromptService.composeVideoPrompt()` 成为视频唯一拼装入口（剥历史注入、只注入一次、按句裁剪）；能力表新增 `prompt_lang` / `style_fragment_max_chars`；`/project-asset-style?purpose=video` 只下发视频片段；新增 `/api/video/preview-prompt`；画布提示词框只放可编辑内容，自动附加以只读标签展示、可查看、可关闭（项目 `creative-state.video_auto_style`，默认开启），并提供「预览最终提交内容」。
+- **复测**：单元 10/10；远程 29/29（三风格 × 四种视频模式均只有一份对应片段、无图片向标签）；真实镜头修复后最终提示词 157 字，仅含用户原文 + 参考素材说明 + 一份「真人电影画面…」；画布浏览器验证：输入框无英文、标签「自动附加：仿真人·视频风格」、预览显示最终全文与字数。
+- **遗留**：历史节点里已存储的注入文本未批量改写数据库（只在展示与提交时剥离），用户重新编辑保存后才会落成干净版本。
+
+---
+
+## BUG-030｜P0｜视频｜参考图报 content[2].image_url: media metadata is invalid，任务失败
+
+- **用户视角**：同一镜头提交后立即失败，提示 `content[2].image_url: media metadata is invalid`。
+- **证据**：`video_generations#80` 的 `reference_image_urls` 为 `[ig_a97116ae.png, https://northaigc.cn/reference://ref_f31b71feb8a229487eee, ig_8b7da898.png]`；`na_references` 里 `ref_f31b71feb8a229487eee` 的真实地址是 `/static/library/images/ig_94806a39.png`（PNG 1254×1254）；H3 的 content[0] 是文本、图片从 1 开始，因此 content[2] = 参考图2 = 「林浩」。
+- **根因**：画布参考包用 `reference://ref_x` 表示站内引用，提交前 `absoluteMediaUrl` 只解析 `asset://`，把 `reference://` 拼成 `https://站点/reference://ref_x`；上游按 URL 取到的是网页而非图片，于是报 media metadata is invalid。同类问题还存在于 WebP/带 alpha/CMYK/超大/极端比例的参考图（上游不接受但服务端未预检）。
+- **修复**：`absoluteMediaUrl` 增加 `reference://` → `na_references.url` 解析（按项目限权）；新增 `referenceMediaService`：真实魔数/宽高/体积/可解码/非 HTML 校验，不合格自动转码「模型读取版」（JPEG sRGB、去 alpha/EXIF、缩放或补边不裁切，原图不动）；不合格且无法转码则拦截并指名 `@文件N（素材名）`；上游仍报该类错误时自动转码出错那张并重试 1 次；能力表补充参考图限制字段。
+- **复测**：故障注入 10/10（WebP/alpha/CMYK/超大/极端比例放行；损坏/HTML/HEIC/缺失拦截且不扣费）；真实镜头同一请求提交**成功出片**（MiniMax-H3 768P 9s，扣 97.5 积分）；失败不扣费/可重试保持一致。
+- **遗留**：占位/未就绪站位图的「节点上直接显示站位图未就绪并禁用提交」只做了服务端拦截文案，画布节点级禁用标签尚未实现；近 7 天 6 次同类错误中其余 5 次为历史测试项目，未逐条重放。

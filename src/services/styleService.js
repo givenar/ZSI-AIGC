@@ -49,6 +49,9 @@ function normalizeRemoteStyles(remote) {
       preview: String(s.preview || ''), examples: Array.isArray(s.examples) ? s.examples : [],
       tags: Array.isArray(s.tags) ? s.tags : [],
       asset_style_zh: String(s.asset_style_zh || base.asset_style_zh || ''),
+      // 视频专用风格片段（2026-12-18 R8）：只描述画面质感/光影/镜头风格，
+      // 与资产图/站位图/道具图的「定妆照、纯白背景、still」等图片向话术彻底分开。
+      video_style_fragment: String(s.video_style_fragment || base.video_style_fragment || ''),
       // 按资产类型拆分的风格片段（道具/场景不用人物定妆前缀）；后台没配时用本地档案兜底。
       asset_style_zh_prop: String(s.asset_style_zh_prop || base.asset_style_zh_prop || ''),
       asset_style_zh_scene: String(s.asset_style_zh_scene || base.asset_style_zh_scene || ''),
@@ -104,6 +107,7 @@ function listStyles() {
     tags: Array.isArray(s.tags) ? s.tags : [],
     recommended_models: Array.isArray(s.recommended_models) ? s.recommended_models : [],
     asset_style_zh: String(s.asset_style_zh || ''),
+    video_style_fragment: String(s.video_style_fragment || ''),
     image_prompt_prefix: String(s.image_prompt_prefix || ''),
     image_prompt_suffix: String(s.image_prompt_suffix || ''),
     negative_prompt: String(s.negative_prompt || ''),
@@ -166,7 +170,9 @@ const PURPOSE_FIELDS = {
   asset: ['image_prompt_prefix', 'image_prompt_suffix', 'negative_prompt'],
   storyboard: ['image_prompt_prefix', 'image_prompt_suffix', 'negative_prompt', 'storyboard_style_hint'],
   prompt: ['image_prompt_prefix', 'image_prompt_suffix', 'negative_prompt'],
-  video: ['image_prompt_prefix', 'image_prompt_suffix', 'negative_prompt'],
+  // 视频不使用图片类前缀/后缀（2026-12-18 R8）：视频风格只由 videoStyleFragment 注入一次，
+  // 避免「photorealistic cinematic still / masterpiece」这类图片标签进入视频提示词。
+  video: [],
 };
 
 /**
@@ -331,9 +337,40 @@ function composeAssetPrompt(project, assetType, userPrompt) {
   };
 }
 
+/**
+ * 视频专用风格片段（2026-12-18 R8）。
+ * 只含画面质感/光影/镜头语言，不得含角色定妆照、纯白背景、毛孔特写、三视图、
+ * still/静帧、masterpiece/best quality/highly detailed 等图片向词汇。
+ * 老项目快照没有该字段时按 key 取当前档案，再退回内置兜底，保证风格仍然贯穿。
+ */
+const VIDEO_FRAGMENT_FALLBACK = {
+  '3d_anime': '3D动画电影画面：圆润立体的造型与干净的模型质感，柔和通透的光影与体积感，明快饱满的配色，镜头运动连贯自然。',
+  'photoreal': '真人电影画面：真实的皮肤与布料质感、自然光影与景深、35mm胶片颗粒与电影调色，人物比例与实拍一致。',
+  '2d_anime': '2D日系动画画面：清晰线稿与平涂色块、明快配色、动画化运镜与前后景分层，保持赛璐璐质感。',
+};
+const VIDEO_FRAGMENT_BANNED = /定妆照|角色设定|三视图|纯白|无景背景|空白背景|毛孔|still|静帧|masterpiece|best quality|highly detailed|\b8k\b|\b4k\b/i;
+
+function sanitizeVideoStyleFragment(value) {
+  const parts = String(value || '').split(/[。；;\n]/).map((x) => x.trim()).filter(Boolean)
+    .filter((x) => !VIDEO_FRAGMENT_BANNED.test(x));
+  return parts.length ? parts.join('。').replace(/。+$/, '') + '。' : '';
+}
+
+function videoStyleFragment(project) {
+  const { style } = resolveStyle(project);
+  let frag = String(style.video_style_fragment || '').trim();
+  if (!frag && style.key) {
+    const fresh = getStyle(style.key);
+    if (fresh && !fresh.fallback) frag = String(fresh.video_style_fragment || '').trim();
+  }
+  if (!frag) frag = VIDEO_FRAGMENT_FALLBACK[String(style.key || '')] || '';
+  return sanitizeVideoStyleFragment(frag);
+}
+
 module.exports = {
   loadPresets, listStyles, getStyle, resolveStyle, buildStylePrompt,
   composePrompt, detectConflict, ratioSize, shotRange, assetStyleText,
   composeAssetPrompt, assetPrefixFor, assetSuffixFor,
+  videoStyleFragment, sanitizeVideoStyleFragment,
   get loadError() { return loadError; },
 };

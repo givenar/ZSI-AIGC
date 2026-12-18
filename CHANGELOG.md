@@ -2,6 +2,37 @@
 
 > 补建说明：本文件原不存在（服务器仓库没有 `docs/`、也没有 CHANGELOG）。以下从本次交付开始记录；更早的历史见服务器 `git log`。
 
+## 2026-12-18（R8）· 视频提示词自动追加英文图片风格 + 参考图 media metadata is invalid
+
+**分支**：`fix/video-prompt-refs`（基线 `911902b`）
+**备份**：`/opt/northaigc/backups/qa-r8-video-20261218-120504`（naApi、style/video 服务、画布前端、`styles/presets.json`、`prompts.json`、`data/db/*.db`）
+**报告**：`docs/轮次报告-R8-视频提示词与参考图.md`；缺陷：`docs/BUGS.md` BUG-029 / BUG-030
+
+### 修复（问题 A：视频提示词被注入图片风格）
+
+- `styles/presets.json`：三种风格新增 `video_style_fragment`（只描述画面质感/光影/镜头语言，不含定妆照、纯白背景、毛孔、三视图、still、masterpiece/best quality/highly detailed）。
+- `src/services/styleService.js`：`PURPOSE_FIELDS.video` 清空（视频不再取 `image_prompt_prefix/suffix`）；新增 `videoStyleFragment()`（快照缺字段时按 key 回退当前档案 → 内置兜底，并二次过滤图片向词汇）。
+- `src/services/videoPromptService.js`：重写为视频唯一拼装入口——`stripImageStyle()` 剥掉历史注入的英文前缀/中文资产风格段/质量标签；`composeVideoPrompt()` 只注入一次视频风格并按「用户原文 > 参考素材说明 > 风格片段」优先级裁剪（按句边界，不截半句）；`inspectVideoPrompt()` 增加图片向标签检查。
+- `src/routes/naApi.js`：`/video/routed-generate` 不再调用 `styled('video')`，改用 `composeVideoPrompt`；`/project-asset-style?purpose=video` 只返回视频片段并下发 `strip_blocks` / `auto_style_enabled`；新增 `POST /api/video/preview-prompt`（不提交、不扣费）。
+- 前端 `page_canvas.html` / `video-canvas.js` / `video-canvas.css`：提示词框只显示用户可编辑内容；下方只读标签「自动附加：仿真人·视频风格」，可查看全文；「自动附加」开关写入项目 `creative-state.video_auto_style`（默认开启）；新增「预览最终提交内容」弹窗（最终全文 + 字数 + 裁剪说明）。
+
+### 修复（问题 B：content[N].image_url: media metadata is invalid）
+
+- 根因：画布参考包里的 `reference://ref_x` 未被解析，被拼成 `https://站点/reference://ref_x`，上游取到 HTML → 报该错。
+- `src/routes/naApi.js`：`absoluteMediaUrl` 增加 `reference://` → `na_references.url` 解析（按项目限权）。
+- 新增 `src/services/referenceMediaService.js`：参考图统一预检与「模型读取版」转码（真实魔数/宽高/体积/可解码/非 HTML；WebP、带 alpha、CMYK、超大、极端比例、超体积 → JPEG sRGB 去 alpha/EXIF，必要时缩放或补边不裁切；原图不动）。
+- `/video/routed-generate`：提交前逐张预检，不合格直接拦截并指名 `@文件N（素材名）` + 原因 + 处理办法，不提交不扣费；`videoService` 对上游 `media metadata is invalid` 自动转码出错那一张并重试 1 次，仍失败则人话报错、可重试、失败不扣费。
+- 能力表 `na_video_model_capabilities` 新增 `prompt_lang`、`style_fragment_max_chars` 列；`constraints.image_limits`（格式/最短边/最长边/比例范围/体积）与 `limits.image_spec` 随接口下发。老行只补空值，不改已有配置。
+
+### 验证
+
+- 单元 `tests/unit/video_prompt_r8.cjs`：10/10 通过（独立拼装函数存在性、无图片标签、只注入一次、可关闭、中文资产风格段整行剔除、按句裁剪、`content[N]` 索引换算）。
+- 远程 `tests/e2e/video_prompt_r8.mjs`：29/29 通过（三风格、四种视频模式、预览字数、开关、拦截到 @文件N、不扣费、用户隔离）。
+- 参考图故障注入 `tests/e2e/r8_ref_faults.cjs`（服务器上跑）：10/10 通过（WebP/alpha/CMYK/超大/极端比例自动转码放行；损坏/HTML/HEIC/缺失文件拦截且不扣费）。
+- 真实镜头（project_dbb0f743c856881b15f5）：修复前 `content[2].image_url: media metadata is invalid`；修复后同一提示词与参考图提交**成功出片**（MiniMax-H3 768P 9s，扣 97.5 积分）。
+- 冒烟 `tests/e2e/smoke.mjs`：23 项中 22 通过，唯一失败仍是「积分流水=余额」（流水接口只返回最近 50 条，测试自身局限，R7 起既有）。
+
+
 ## 2026-12-17（R7 热修）· 资产页因前端 ReferenceError 白屏/资产计数为 0
 
 **现象**：项目「01」资产页显示「全部 0 / 人物 0 / 场景 0 / 道具 0」与「暂无资产」，但库里资产与图片都在。

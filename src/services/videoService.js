@@ -136,6 +136,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { randomUUID } = require('crypto');
 const videoClient = require('./videoClient');
+const referenceMediaService = require('./referenceMediaService');
 const taskService = require('./taskService');
 const { ipv4Request, formatNetError } = require('../utils/ipv4Http');
 const storageLayout = require('./storageLayout');
@@ -762,10 +763,49 @@ async function processVideoGeneration(db, log, videoGenId) {
       result = await videoClient.callVideoApi(db, log, callOpts);
     }
     const now2 = new Date().toISOString();
+    // 参考图元数据错误（media metadata is invalid）：对出错那一张转码成「模型读取版」后重试 1 次。
+    // content[N] 的 N=0 是文本，图片从 1 开始，因此 reference_urls 下标 = N-1。
+    let mediaRepair = null;
+    if (result.error && /media metadata is invalid/i.test(result.error)) {
+      const idx = referenceMediaService.refIndexFromError(result.error);
+      if (idx >= 0 && Array.isArray(callOpts.reference_urls) && callOpts.reference_urls[idx]) {
+        const repairUploadDir = path.join(process.cwd(), 'data', 'uploads');
+        try {
+          const prepared = await referenceMediaService.prepareImages(
+            [{ raw: callOpts.reference_urls[idx], alias: `文件${idx + 1}`, name: '' }],
+            { uploadDir: repairUploadDir, staticRoots: [repairUploadDir] },
+          );
+          const fixed = prepared.refs && prepared.refs[0];
+          if (prepared.ok && fixed) {
+            const abs = /^https?:/i.test(fixed.url)
+              ? fixed.url
+              : String(filesBaseUrl || '').replace(/\/$/, '') + fixed.url;
+            callOpts.reference_urls = callOpts.reference_urls.slice();
+            callOpts.reference_urls[idx] = abs;
+            try {
+              db.prepare('UPDATE video_generations SET reference_image_urls=? WHERE id=?')
+                .run(JSON.stringify(callOpts.reference_urls), videoGenId);
+            } catch (_) {}
+            if (row.task_id) {
+              taskService.updateTaskStatus(db, row.task_id, 'processing', 8, `参考图${idx + 1} 已转码，正在重试提交…`);
+            }
+            log.warn('参考图元数据错误，已转码并重试一次', {
+              id: videoGenId, ref_index: idx, reason: fixed.transcode_reason || '',
+            });
+            mediaRepair = { index: idx, reason: fixed.transcode_reason || '', fixed: fixed.url };
+            result = await videoClient.callVideoApi(db, log, callOpts);
+          }
+        } catch (e) {
+          log.warn('参考图转码重试失败', { id: videoGenId, ref_index: idx, error: e.message });
+        }
+      }
+    }
     if (result.error) {
       const friendlyError = isTransientProviderError(result.error)
         ? `云端繁忙（${result.error}），已自动重试仍未成功，请稍后重新生成`
-        : result.error;
+        : (mediaRepair
+          ? `参考图${mediaRepair.index + 1} 已自动转码后重试 1 次，上游仍返回：${result.error}`
+          : result.error);
       setVideoGenFailed(db, videoGenId, friendlyError, now2);
       if (row.task_id) taskService.updateTaskError(db, row.task_id, friendlyError);
       log.error('Video generation failed', { id: videoGenId, error: result.error });

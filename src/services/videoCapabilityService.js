@@ -39,6 +39,16 @@ function uniqueInts(list) {
     .sort((a, b) => a - b);
 }
 
+// R8：参考图默认限制（上游文档未逐项公示，按 H3 常见规格保守取值，后台可按通道覆盖）
+const DEFAULT_IMAGE_SPEC = {
+  formats: ['JPEG', 'PNG', 'WEBP'],
+  min_edge: 64,
+  max_edge: 4096,
+  ratio_min: 0.2,
+  ratio_max: 5,
+  max_bytes: 10 * 1024 * 1024,
+};
+
 function uniqueStrings(list) {
   return [...new Set((Array.isArray(list) ? list : []).map((v) => String(v || '').trim()).filter(Boolean))];
 }
@@ -71,6 +81,13 @@ function ensureSchema(db) {
     created_at TEXT,
     updated_at TEXT
   )`);
+  // R8：提示词语言与风格片段长度预算（老库按需补列，不改旧数据）
+  for (const [col, type] of [['prompt_lang', 'TEXT'], ['style_fragment_max_chars', 'INTEGER']]) {
+    try {
+      const cols = db.prepare('PRAGMA table_info(na_video_model_capabilities)').all().map((c) => c.name);
+      if (!cols.includes(col)) db.exec(`ALTER TABLE na_video_model_capabilities ADD COLUMN ${col} ${type}`);
+    } catch (_) {}
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS na_video_capability_meta (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -133,6 +150,12 @@ function specFromSettings(settings) {
     maxPromptChars: Number.isFinite(Number(s.prompt_max_chars)) ? Number(s.prompt_max_chars) : null,
     frames: s.frames === true,
     supportsAudio: s.supports_audio === true,
+    // R8：参考图限制（格式/边长/比例/体积）与提示词语言预算
+    imageSpec: s.image_limits && typeof s.image_limits === 'object' ? s.image_limits : null,
+    promptLang: ['zh', 'en', 'auto'].includes(String(s.prompt_lang || '').toLowerCase())
+      ? String(s.prompt_lang).toLowerCase() : '',
+    styleFragmentMaxChars: Number.isFinite(Number(s.style_fragment_max_chars))
+      ? Number(s.style_fragment_max_chars) : null,
   };
 }
 
@@ -193,8 +216,8 @@ function seed(db, options = {}) {
   const insert = db.prepare(`INSERT INTO na_video_model_capabilities
     (capability_key, model, provider, display_name, channel_id, modes, ratios, durations, resolutions,
      default_ratio, default_duration, default_resolution, limits, max_prompt_chars, supports_audio,
-     status, source, notes, created_at, updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+     status, source, notes, created_at, updated_at, prompt_lang, style_fragment_max_chars)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   let added = 0;
   for (const row of configs) {
     const model = configModel(row);
@@ -217,6 +240,17 @@ function seed(db, options = {}) {
         limits: { image: 9, video: 3, audio: 3 },
         defaultRatio: '', defaultDuration: 5, defaultResolution: '768P',
         maxPromptChars: 2000, frames: false, supportsAudio: true,
+        // R8：H3 参考图限制（保守取值；上游文档未逐项公示的字段按「待确认」保守处理）
+        imageSpec: {
+          formats: ['JPEG', 'PNG', 'WEBP'],
+          min_edge: 64, max_edge: 4096,
+          ratio_min: 0.2, ratio_max: 5,
+          max_bytes: 10 * 1024 * 1024,
+          notes: '待确认：按 H3 常见规格保守取值（JPEG/PNG/WEBP、短边≥64、长边≤4096、体积≤10MB）',
+        },
+        // 语言：H3 为国内模型，中文提示词实测可用，默认中文（英文仅在通道显式声明时启用）
+        promptLang: 'zh',
+        styleFragmentMaxChars: 300,
       };
       status = 'registered';
       source = 'builtin-spec';
@@ -251,13 +285,24 @@ function seed(db, options = {}) {
       key, model, String(row.provider || '').trim(), String(settings.display_name || row.name || model).trim(), row.id,
       JSON.stringify(modes), JSON.stringify(spec.ratios), JSON.stringify(spec.durations), JSON.stringify(spec.resolutions),
       spec.defaultRatio, spec.defaultDuration, spec.defaultResolution,
-      JSON.stringify({ image: spec.limits.image, video: spec.limits.video, audio: spec.limits.audio }),
+      JSON.stringify({
+        image: spec.limits.image, video: spec.limits.video, audio: spec.limits.audio,
+        ...(spec.imageSpec ? { image_spec: spec.imageSpec } : {}),
+      }),
       spec.maxPromptChars, spec.supportsAudio ? 1 : 0,
       status, source, notes, now, now,
+      spec.promptLang || '', spec.styleFragmentMaxChars != null ? spec.styleFragmentMaxChars : null,
     );
     added += 1;
     existing.set(key, { capability_key: key, model, status, source, updated_at: now });
   }
+  // 老库补齐：已登记但缺提示词语言/风格预算的行按 H3 默认值补齐（只补空值，不改已有配置）。
+  try {
+    db.prepare(`UPDATE na_video_model_capabilities
+      SET prompt_lang = COALESCE(NULLIF(prompt_lang,''), ?),
+          style_fragment_max_chars = COALESCE(style_fragment_max_chars, ?)
+      WHERE model LIKE '%MiniMax-H3%' OR model LIKE '%minimax-h3%'`).run('zh', 300);
+  } catch (_) {}
   if (added || options.forceVersion) bumpVersion(db);
   return { added, total: existing.size };
 }
@@ -316,6 +361,15 @@ function entryFromRegistry(row, configRow) {
     ...(limits.audio !== undefined && limits.audio !== null ? { max_reference_audios: Number(limits.audio) } : {}),
   };
   const channelProvider = String(row.provider || '').trim();
+  // R8：参考图限制与提示词语言/风格预算（老行无配置时用保守默认值）
+  const imageLimits = (limits.image_spec && typeof limits.image_spec === 'object')
+    ? limits.image_spec : { ...DEFAULT_IMAGE_SPEC };
+  const promptLang = ['zh', 'en', 'auto'].includes(String(row.prompt_lang || '').toLowerCase())
+    ? String(row.prompt_lang).toLowerCase() : 'zh';
+  const styleFragmentMaxChars = Number(row.style_fragment_max_chars) || 300;
+  constraints.image_limits = imageLimits;
+  constraints.prompt_lang = promptLang;
+  constraints.style_fragment_max_chars = styleFragmentMaxChars;
   // 兼容历史 id：旧接口在 provider 为空时兜底 'metaso'，画布节点里已经存了 metaso:xxx，
   // 这里保持同样的 id 口径，避免存量节点找不到模型。
   const provider = channelProvider || 'metaso';
@@ -350,6 +404,9 @@ function entryFromRegistry(row, configRow) {
       resolution: String(row.default_resolution || resolutions[0] || ''),
     },
     supports_audio: Number(row.supports_audio) === 1,
+    prompt_lang: promptLang,
+    style_fragment_max_chars: styleFragmentMaxChars,
+    image_limits: imageLimits,
   };
 }
 
