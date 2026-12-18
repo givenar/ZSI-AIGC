@@ -25,6 +25,10 @@ const DEFAULT_IMAGE_LIMITS = {
   max_bytes: 10 * 1024 * 1024,
 };
 
+// 解码像素上限：服务器只有 2GB 内存，过大的图直接判「过大不可用」，避免 OOM。
+const MAX_INPUT_PIXELS = 60 * 1000 * 1000;
+const MAX_READ_BYTES = 25 * 1024 * 1024;
+
 /** 真实魔数识别（不信扩展名与 Content-Type） */
 function magicFormat(buf) {
   if (!buf || buf.length < 12) return '';
@@ -90,7 +94,7 @@ async function probeImage(buffer) {
   if (!buffer || !buffer.length) return out;
   if (sharp) {
     try {
-      const meta = await sharp(buffer, { limitInputPixels: 268402689 }).metadata();
+      const meta = await sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
       out.width = Number(meta.width) || 0;
       out.height = Number(meta.height) || 0;
       out.hasAlpha = !!meta.hasAlpha;
@@ -162,7 +166,7 @@ async function toModelReadable(buffer, probe, limits, opts = {}) {
     h = Math.round(h * scale);
   }
   const target = clampRatio(w, h, L);
-  let img = sharp(buffer, { limitInputPixels: 268402689 })
+  let img = sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS })
     .rotate()
     .flatten({ background: '#ffffff' })
     .toColorspace('srgb')
@@ -206,7 +210,8 @@ async function prepareImages(items, opts = {}) {
     }
     let buf = null;
     try {
-      buf = await readBytes(raw, { staticRoots: opts.staticRoots, maxBytes: opts.maxBytes, timeoutMs: opts.timeoutMs });
+      const readCap = Math.min(MAX_READ_BYTES, Math.max(Number(L.max_bytes) * 3 || 0, 20 * 1024 * 1024));
+      buf = await readBytes(raw, { staticRoots: opts.staticRoots, maxBytes: readCap, timeoutMs: opts.timeoutMs });
     } catch (e) {
       issues.push({ ...base, reason: '参考图无法读取：' + (e.message || e), fix: '检查素材是否已生成成功，或替换素材' });
       records.push({ ...base, ok: false, reason: 'unreadable', error: e.message });
