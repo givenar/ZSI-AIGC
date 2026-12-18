@@ -20,7 +20,7 @@
 
 - 根因：画布参考包里的 `reference://ref_x` 未被解析，被拼成 `https://站点/reference://ref_x`，上游取到 HTML → 报该错。
 - `src/routes/naApi.js`：`absoluteMediaUrl` 增加 `reference://` → `na_references.url` 解析（按项目限权）。
-- 新增 `src/services/referenceMediaService.js`：参考图统一预检与「模型读取版」转码（真实魔数/宽高/体积/可解码/非 HTML；WebP、带 alpha、CMYK、超大、极端比例、超体积 → JPEG sRGB 去 alpha/EXIF，必要时缩放或补边不裁切；原图不动）。
+- `src/services/referenceMediaService.js`：参考图统一预检与「模型读取版」转码（真实魔数/宽高/体积/可解码/非 HTML；WebP、带 alpha、CMYK、超大、极端比例、超体积 → JPEG sRGB 去 alpha/EXIF，必要时缩放或补边不裁切；原图不动）；解码像素上限 60MP、下载体积上限 25MB（服务器 2GB 内存，避免大图 OOM）。
 - `/video/routed-generate`：提交前逐张预检，不合格直接拦截并指名 `@文件N（素材名）` + 原因 + 处理办法，不提交不扣费；`videoService` 对上游 `media metadata is invalid` 自动转码出错那一张并重试 1 次，仍失败则人话报错、可重试、失败不扣费。
 - 能力表 `na_video_model_capabilities` 新增 `prompt_lang`、`style_fragment_max_chars` 列；`constraints.image_limits`（格式/最短边/最长边/比例范围/体积）与 `limits.image_spec` 随接口下发。老行只补空值，不改已有配置。
 
