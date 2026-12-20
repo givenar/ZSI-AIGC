@@ -16,7 +16,7 @@ const SCREEN_TEXT_OPEN = /^[（(]\s*画面文字\s*[，,、]\s*(.+?)\s*[）)]\s*
 // 说话人名放宽到 24 字、括号标记放宽到 120 字：英文剧本的 NAME (V.O.) 与长音色标注也能读。
 const DIALOGUE_PAREN = /^(.{1,24}?)\s*[（(]\s*([^）)]{0,120})\s*[）)]\s*[：:]\s*["“「](.+?)["”」]\s*$/;
 const DIALOGUE_PLAIN = /^(.{1,12}?)\s*[：:]\s*["“「](.+?)["”」]\s*$/;
-// 独立提示行：NAME (V.O.) / NAME (O.S.) / 林浩（内心独白）——下一行才是台词正文。
+// 独立提示行：NAME (V.O.) / NAME (O.S.) / 角色名（内心独白）——下一行才是台词正文。
 const VOICE_CUE_RE = voiceLine.loadRules().cuePatterns || [];
 
 const CN_NUM = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
@@ -155,7 +155,7 @@ function parseScript(text) {
 
     const sc = ensureScene();
 
-    // 2.5) 声音行提示行：NAME (V.O.) / NAME (O.S.) / 林浩（内心独白）
+    // 2.5) 声音行提示行：NAME (V.O.) / NAME (O.S.) / 角色名（内心独白）
     //      命中后下一行（可带引号）整体作为该类型的声音行正文，绝不因为「没有画面」被丢弃。
     let cueHit = null;
     for (const cue of VOICE_CUE_RE) {
