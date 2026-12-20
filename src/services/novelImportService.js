@@ -179,8 +179,11 @@ async function summarizeEpisodeToScript(db, log, {
   }
 
   // 专业方法包（剧本环节）：后台可单独启停，停用即回滚到接入前提示词。
+  // R10：结构标记与顺序约束必须随调用下发，否则模型会把【闪回】【闪出】【画面文字】抹掉、
+  // 或把同一人物的声音行堆到文末（云端提示词未更新时也能生效，规则通用、不含具体剧本内容）。
+  const scriptStructureRule = '\n\n【结构标记必须保留】原文里的【闪回】【闪出】【画面文字】（以及 FLASHBACK / END FLASHBACK / CUT TO / SUPER / TITLE 等英文写法）必须原样保留成独立一行，不得删除、合并或改写；【画面文字】后面紧跟一行上屏文字（原文内容逐字保留）。\n【顺序】对白与画外音按原文出现顺序穿插在动作之间输出，不得把同一个人物的声音行集中到文末或开头。\n【不影响原有要求】画外音、内心独白、旁白仍必须保留，并在角色名后的括号标记里写明（如「角色（音色，旁白）："原文"」），不得因为上面的结构/顺序要求而省略。';
   const scriptSystemPrompt = skillPack.apply(db, 'script',
-    remoteConfig.getPrompt('script_write_system', promptContracts.SCRIPT_WRITE_SYSTEM));
+    remoteConfig.getPrompt('script_write_system', promptContracts.SCRIPT_WRITE_SYSTEM) + scriptStructureRule);
 
   // 透传流式进度（已生成字符数），供队列把「静默 5%」变成可见的实时进度。
   // silence_timeout 提到 120s：该通道首字延迟实测可达 77s，60s 会误判超时触发重试。

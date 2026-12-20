@@ -392,6 +392,12 @@ function collectScreenTextContent(lines, index) {
     const t = String(lines[j] || '').trim();
     if (!t) break;
     const el = classifyLine(t);
+    // 连续出现多个画面文字标记（如【画面文字】后面又跟一行（画面文字，白色字幕））：合并样式，继续找内容
+    if (el.kind === 'screen_text' && !(el.screenText && el.screenText.payload)) {
+      j += 1;
+      endIndex = j;
+      continue;
+    }
     if (el.kind === 'structural' || el.kind === 'scene_head' || el.kind === 'episode_head' || el.kind === 'cue' || el.kind === 'dialogue' || el.kind === 'screen_text' || el.kind === 'sfx') break;
     // ▲ 动作行不是上屏文字；画面文字后面没有内容时按「识别异常」处理
     if (el.kind === 'action' && /^[▲△]/.test(t)) break;

@@ -62,6 +62,8 @@ const DEFAULT_RULES = {
     { type: 'voice_over', sub_type: 'inner_monologue', marker: '内心独白', pattern: '内心独白|内心|心声|心里话|心理活动|脑海中|暗道|心想|暗自|默默(?:地想|想)|自言自语|monologue|inner[\\s-]?(?:voice|thought)|thinking|thought|muse|心の声|モノローグ|独白|속마음|독백|혼잣말', flags: 'i' },
     { type: 'voice_over', sub_type: 'narration', marker: '旁白', pattern: '旁白|解说|叙述|画外解说|narration|narrator|ナレーション|내레이션', flags: 'i' },
     { type: 'off_screen', sub_type: '', marker: '画外说话（O.S.）', pattern: '画外说话|画外人声|场外|off[\\s-]?screen', flags: 'i' },
+    // 「画外音」本身是 V.O. 的中文写法（模型常直接写「画外音」而不带 V.O.），子类型按文本再判
+    { type: 'voice_over', sub_type: '', marker: '画外音', pattern: '画外音|画外旁白|voice[\\s-]?over', flags: 'i' },
   ],
   // V.O. / O.S. 的变体写法（容忍大小写、空格、点号、斜杠、全半角）
   cuePatterns: [
