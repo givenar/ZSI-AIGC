@@ -62,6 +62,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const propJudge = require('../services/propJudgeService.js');
   // 声音行（对白/内心独白/旁白）识别与保留：全站唯一的识别入口，规则带版本号。
   const voiceLine = require('../services/voiceLineService.js');
+  const scriptElement = require('../services/scriptElementService');
   const scriptContract = require('../services/scriptContract.js');
 
   // ── 资产提取任务治理（2026-12-06）──────────────────────────────────────
@@ -2264,6 +2265,42 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (map[ep] != null) return String(map[ep] || '');
     return '';
   }
+  // 剧本声音行体检（只读）：正文/统计/列表来自同一份解析，默认按原文顺序。
+  // 识别异常（内容为空、内容等于标签、结构标记被当内容）单列并保留原始行，不静默吞掉。
+  router.get('/voice-lines/status', asyncRoute(async (req, res) => {
+    const projectId = pid(req);
+    const row = db.prepare('SELECT account_id FROM na_projects WHERE id=?').get(projectId);
+    if (!row) return res.status(404).json({ ok: false, error: '项目不存在或已被删除' });
+    if (String(row.account_id || '') !== String(requestContext.currentAccountId() || '')) {
+      return res.status(403).json({ ok: false, error: '当前账号无权访问该项目' });
+    }
+    const ep = String(req.query?.episode ?? '1');
+    const scriptDoc = S.getScript(projectId) || {};
+    const content = episodeTextOf(scriptDoc, ep) || String(scriptDoc.content || '');
+    const parsed = scriptContract.parseScript(content);
+    const errors = [];
+    const structural = [];
+    const screenTexts = [];
+    parsed.episodes.forEach((e) => (e.scenes || []).forEach((s) => (s.lines || []).forEach((l) => {
+      if (l.type === 'voice_error' || l.type === 'screen_text_error') {
+        errors.push({ kind: l.type, reason: l.reason || '', speaker: l.speaker || '', scene_number: s.number, raw: l.raw || '' });
+      } else if (l.type === 'structural') {
+        structural.push({ structural: l.structural || '', label: l.label || '', text: l.text || '', scene_number: s.number, order: l.order || 0 });
+      } else if (l.type === 'screen_text') {
+        screenTexts.push({ style: l.style || '', text: l.text || '', scene_number: s.number, order: l.order || 0 });
+      }
+    })));
+    res.json({
+      ok: true,
+      version: scriptElement.rulesVersion(),
+      episode: ep,
+      stats: parsed.stats,
+      voice_lines: scriptContract.listVoiceLines(parsed),
+      errors,
+      structural,
+      screen_texts: screenTexts,
+    });
+  }));
   router.post('/voice-lines/redetect', asyncRoute(async (req, res) => {
     const projectId = pid(req);
     const row = db.prepare('SELECT account_id FROM na_projects WHERE id=?').get(projectId);
@@ -9852,13 +9889,16 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // 只在读取/落库归一化时生成，不回写历史数据、不改变已有 dialogue 原文。
   function normalizeShotVoiceLines(row) {
     const raw = row && (row.voice_lines || row.voiceLines || row.voice_line || row.voiceLine);
-    const list = voiceLine.normalizeVoiceLines(raw);
+    // 内容校验：空内容、内容等于标签、只由标记/括号组成的条目一律不当作声音行（避免「标签即内容」）。
+    const list = voiceLine.normalizeVoiceLines(raw)
+      .filter((vl) => voiceLine.isValidVoiceContent(vl.text, { speaker: vl.speaker }).ok);
     if (list.length) return list;
     const out = [];
     const dialogue = String((row && row.dialogue) || '');
     for (const line of dialogue.split('\n')) {
       const cls = voiceLine.classifyScriptLine(line);
       if (cls && cls.kind === 'line' && cls.type && cls.type !== 'dialogue') {
+        if (!voiceLine.isValidVoiceContent(cls.text || '', { speaker: cls.speaker }).ok) continue;
         out.push({
           type: cls.type,
           sub_type: cls.sub_type || '',
@@ -9910,6 +9950,7 @@ ${shotList.join('\n')}`;
           }
         }
         if (!target) {
+          if (!voiceLine.isValidVoiceContent(text, { speaker: String(row?.speaker || '') }).ok) continue;
           unassigned.push({ type: String(row?.type || 'unclear'), speaker: String(row?.speaker || ''), text, source_marker: '未分配' });
           continue;
         }
@@ -10427,6 +10468,8 @@ ${String(text).slice(0, 30000)}`;
 - 【独白不是台词】画外音、旁白不得写进 dialogue；dialogue 只放角色对别人说出口、且人在画面内的台词。独白很长时按语义分句分散到相邻镜头，每条独白都必须留在某个镜头的 voice_lines 里。
 - 【为独白配画】只有独白、没有台词的镜头，画面要给人物反应、特写或环境空镜，并在 description 写明「为独白配画」。
 - 【独白时长】独白按中文约 3~4 字/秒、英文约 2~3 词/秒估算朗读时长；独白超过所在块时长时拆到相邻镜头或延长块，不得截断文本。
+- 【结构标记不是声音】【闪回】【闪出】【切至】【淡入】【淡出】【蒙太奇】以及 FLASHBACK / CUT TO / FADE IN / FADE OUT 等是结构/转场标记，禁止写进 voice_lines 或 dialogue；闪回段内的声音行按 sub_type "flashback_voice" 标注，并在 description 或 rhythm 写明「回忆段」。
+- 【画面文字不是台词】「画面文字 / 字幕 / 标题卡 / SUPER / TITLE / CAPTION」是插入画面，禁止写进 voice_lines 或 dialogue；把文字内容写进该镜 description（标注「画面文字：…」），sound 写「无对白，画外无口型」。
 - 动作戏按起势→蓄力→出手→冲击→反应→余波一招一式拆开，关键动作至少 3 镜，冲击接触点 1~1.5s。
 - 单镜 duration 只能是 1~3 秒的 0.5 倍数，禁止超过 3s；插入特写/反应 1~1.5s，常规 2~3s。台词≤12 字放一镜，>12 字拆成多镜（说话者→听者反应→说话者）。视频块总时长≤15s，不切断完整动作或台词。
 - 【视频块下限·强制】视频块（连续镜号的合并单元，即一个视频生成单元）总时长最低 4s，禁止输出不足 4s 的块；每块至少 2 个镜号，禁止一块只放一个镜头。

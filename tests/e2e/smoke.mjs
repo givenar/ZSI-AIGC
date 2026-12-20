@@ -94,5 +94,20 @@ ok('静态目录不可列举', !/Index of|Directory listing/i.test(d.text), 'sta
 const t = await anon.get('/static/..%2f..%2fconfigs%2fconfig.yaml');
 ok('路径穿越被拦', t.status >= 400 && !/base_url|providers:/.test(t.text), 'status=' + t.status);
 
+// R10：声音行体检（结构标记/画面文字不进声音行、不出现「标签即内容」）
+const r10script = '第1集《冒烟R10》\n【场景1：墓园 外 日】\n▲艾薇站在棺前。\n艾薇（VO）："I am Ivy."\n【闪回】\n▲雨夜。\n【闪出】\n【画面文字】\n【欢迎回来。】\n';
+await A.post(`/api/script?projectId=${pid}`, { projectId: pid, content: r10script });
+const vs10 = await A.get(`/api/voice-lines/status?projectId=${pid}&episode=1`);
+const st10 = vs10.json || {};
+const vl10 = st10.voice_lines || [];
+ok('R10 声音行体检可用', vs10.status === 200 && vs10.json?.ok === true, 'status=' + vs10.status);
+ok('R10 声音行内容不含标签/结构标记', vl10.length >= 1 && vl10.every((v) => v.text && !/^【|】$|闪回|闪出|画面文字/.test(v.text)), 'n=' + vl10.length);
+ok('R10 结构标记与画面文字被单独保存', (st10.structural || []).length === 2 && (st10.screen_texts || []).length === 1, 'structural=' + (st10.structural || []).length + ' screen=' + (st10.screen_texts || []).length);
+ok('R10 识别异常为 0', (st10.errors || []).length === 0, 'errors=' + (st10.errors || []).length);
+ok('R10 声音行保持原文顺序', vl10.every((v, i, arr) => i === 0 || Number(v.order) >= Number(arr[i - 1].order)));
+const { spawnSync } = await import('node:child_process');
+const ut10 = spawnSync(process.execPath, ['tests/unit/script_elements_r10.cjs'], { cwd: process.cwd(), encoding: 'utf8' });
+ok('R10 单元测试全通过', ut10.status === 0 && /FAIL 0/.test(String(ut10.stdout || '')), String(ut10.stdout || '').trim().split('\n').pop());
+
 console.log(`\nSMOKE ${PASS.length} pass / ${FAIL.length} fail | ${BASE}`);
 if (FAIL.length) { console.log('FAILED:\n' + FAIL.join('\n')); process.exit(1); }

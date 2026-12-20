@@ -209,28 +209,39 @@ async function summarizeEpisodeToScript(db, log, {
   normalized.script = voiced.text;
   if (voiced.fixed) log.info('[小说导入] 台词音色已补全', { episode: episodeNumber, count: voiced.fixed });
 
-  // 声音行兜底：模型仍可能把内心独白/旁白吞掉（尤其英文原文）。这里对原文再扫一遍标记，
-  // 把没保留的声音行逐字补回（不翻译、不改写、不改已有内容），保证「独白不会被静默丢弃」。
+  // 声音行兜底：模型仍可能把内心独白/旁白吞掉（尤其英文原文）。对原文再扫一遍标记，
+  // 只补回「内容校验通过」的真实声音行，并按原文场景位置插回（不按人物归堆、不编造标签内容）。
   let voiceAdded = 0;
   try {
     const voiceLine = require('./voiceLineService');
+    const scriptElements = require('./scriptElementService');
     const cov = voiceLine.coverageReport(plan.text, normalized.script);
-    const missing = (cov.missing || [])
-      .filter((m) => m.source_marker !== '自由间接引语候选')
-      .slice(0, 20);
-    if (missing.length) {
-      // 补回的行标注「未分配」：类型仍是声音行，但前端能明确看出这行还没归属到具体镜头/人物。
-      const markerOf = (m) => {
-        if (m.type === 'off_screen') return '画外说话';
-        if (m.sub_type === 'narration') return '旁白';
-        if (m.sub_type === 'remote_voice') return '画外音·电话';
-        if (m.sub_type === 'flashback_voice') return '画外音·回忆';
-        return '内心独白';
-      };
-      const add = missing.map((m) => `${m.speaker || '角色'}（${markerOf(m)}，未分配）："${m.text}"`);
-      normalized.script = `${normalized.script.replace(/\s+$/u, '')}\n${add.join('\n')}\n`;
-      voiceAdded = add.length;
-      log.warnw?.('[小说导入] 已补回被漏掉的声音行', { episode: episodeNumber, added: voiceAdded, missing: cov.missing.length });
+    const markerOf = (m) => {
+      if (m.type === 'off_screen') return '画外说话';
+      if (m.sub_type === 'narration') return '旁白';
+      if (m.sub_type === 'remote_voice') return '画外音·电话';
+      if (m.sub_type === 'flashback_voice') return '画外音·回忆';
+      return '内心独白';
+    };
+    const valid = [];
+    let skipped = 0;
+    for (const m of (cov.missing || [])) {
+      if (m.source_marker === '自由间接引语候选') continue;
+      const check = scriptElements.validateVoiceContent(m.text, { speaker: m.speaker });
+      if (!check.ok) { skipped += 1; continue; } // 内容为空/只是标签/结构标记：不补，也不编造
+      valid.push({ ...m, text: check.text });
+    }
+    if (valid.length) {
+      const items = valid.slice(0, 20).map((m) => ({
+        scene_index: scriptElements.sourceSceneIndexOf(plan.text, m.line_no) || 1,
+        line_no: m.line_no || 0,
+        line: `${m.speaker || '角色'}（${markerOf(m)}，未分配）："${m.text}"`,
+      }));
+      normalized.script = scriptElements.insertMissingVoiceLines(normalized.script, items);
+      voiceAdded = items.length;
+      log.warnw?.('[小说导入] 已补回被漏掉的声音行', { episode: episodeNumber, added: voiceAdded, skipped, missing: cov.missing.length });
+    } else if (skipped) {
+      log.warnw?.('[小说导入] 声音行兜底跳过无效内容', { episode: episodeNumber, skipped });
     }
   } catch (e) {
     log.warn('[小说导入] 声音行兜底失败', { episode: episodeNumber, error: e.message });

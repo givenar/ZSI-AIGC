@@ -119,6 +119,7 @@
         <textarea id="scriptContent" class="full-textarea" readonly
           placeholder="点击上方「导入」粘贴完整剧本，或点击「编辑」直接修改……"
           style="flex:1;border-radius:0;border:none;resize:none;padding:14px 16px;min-height:0"></textarea>
+        <div id="voiceLineIssues" role="status" style="display:none;padding:8px 16px;border-top:1px solid var(--line);font-size:12px;line-height:1.7;max-height:140px;overflow:auto"></div>
 
       </div>
 
@@ -1382,8 +1383,33 @@
     return (text || '').replace(/\s/g, '').length;
   }
 
-  function updateCharCount() {
-    const n = countChars(scriptEl.value);
+  // 声音行体检（只读）：正文里的声音行、结构标记、画面文字与「识别异常」同源来自服务端解析。
+  // 识别异常会显示原始行与原因，不静默吞掉，也不伪造「已识别」。
+  async function refreshVoiceLineStatus(ep) {
+    const box = document.getElementById('voiceLineIssues');
+    const pid = resolveProjectId();
+    if (!box || !pid) return;
+    try {
+      const r = await fetch('/api/voice-lines/status?projectId=' + encodeURIComponent(pid)
+        + '&episode=' + encodeURIComponent(ep || currentEpisode), { cache: 'no-store' });
+      const d = await r.json();
+      if (!d || !d.ok) return;
+      const s = d.stats || {};
+      const parts = [];
+      if (s.voiceLines) parts.push('声音行 ' + s.voiceLines + ' 条');
+      if (s.structural) parts.push('结构标记 ' + s.structural + ' 个');
+      if (s.screenTexts) parts.push('画面文字 ' + s.screenTexts + ' 条');
+      const errors = Array.isArray(d.errors) ? d.errors : [];
+      if (errors.length) parts.push('识别异常 ' + errors.length + ' 条');
+      if (!parts.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+      const errHtml = errors.slice(0, 10).map((e) => '<div style="color:#fca5a5">· '
+        + escHtml(String(e.raw || '').slice(0, 90)) + '（' + escHtml(e.reason || '识别异常') + '）</div>').join('');
+      box.style.display = '';
+      box.innerHTML = '<span style="color:var(--text-dim)">' + escHtml(parts.join(' · ')) + '</span>' + errHtml;
+    } catch (_) {}
+  }
+
+  function updateCharCount() {    const n = countChars(scriptEl.value);
     // 声音行统计：括号标记里带内心独白/旁白/画外音的行数，提醒用户独白没有被丢掉。
     const voiceCount = (scriptEl.value.match(/[（(][^）)\n]*(?:内心独白|心声|旁白|画外音|V\.?O\.?|O\.?S\.?)[^）)\n]*[）)]\s*[：:]/gi) || []).length;
     // 补回但还没归属到镜头/人物的声音行，括号里带「未分配」，单独提示，避免用户忽略。
@@ -1430,6 +1456,7 @@
     scriptEl.value = episodeContents[n] ?? '';
     updateCharCount();
     updateStoryboardDraftButton();
+    void refreshVoiceLineStatus(n);
   }
 
   function updateStoryboardDraftButton() {

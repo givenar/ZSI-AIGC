@@ -1492,6 +1492,11 @@ dialog [hidden]{display:none!important}
           if (sm && !f.shot_type) f.shot_type = sm[1].trim().replace(/（固定镜头）/gu, '').trim();
           continue;
         }
+        // 结构标记与画面文字：保留为画面提示，既不是台词也不是声音行。
+        if (/^[【\[]?\s*(画面文字|字幕|插入字幕|标题卡|闪回|闪出|切至|淡入|淡出|蒙太奇|SUPER|TITLE|FLASHBACK|CUT TO|FADE (?:IN|OUT))/i.test(bs)) {
+          f.actionParts.push(bs);
+          continue;
+        }
         // 声音行（画外音 V.O./画外说话 O.S.）：回灌成 voice_lines，避免编辑后被当成台词或丢失。
         const vm = bs.match(/^(内心独白|画外音[·・]?[^（(：:]*|画外说话|心声)(?:（[^）]*）)?[：:]\s*([\s\S]*)$/u);
         if (vm) {

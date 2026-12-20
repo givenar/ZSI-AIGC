@@ -19,8 +19,9 @@
  */
 
 const fs = require('fs');
+const elements = require('./scriptElementService');
 
-const RULES_VERSION = 'voice-lines-2.0.0';
+const RULES_VERSION = 'voice-lines-2.1.0';
 const RULES_PATH = process.env.NA_VOICE_RULES || '/opt/northaigc/config/voice-line-rules.json';
 
 const VOICE_TYPES = ['dialogue', 'voice_over', 'off_screen'];
@@ -198,6 +199,19 @@ function inferSubTypeFromText(text) {
   return 'unclear';
 }
 
+/** Markdown 粗体内容是否像「想法/独白」（而不是角色名、小标题） */
+function looksLikeThought(text) {
+  const s = String(text || '');
+  if (!s) return false;
+  if (/(内心|心声|心想|暗道|脑海里|独白|thought|thinking|wonder|imagine|monologue|realize|remember)/i.test(s)) return true;
+  return /(^|[^\w])(I|my|me|we|our)([^\w]|$)/.test(s) || /(我|俺|咱)/.test(s);
+}
+
+/** 内容是否为有效声音行文本（供上游兜底/前端复用） */
+function isValidVoiceContent(text, opts = {}) {
+  return elements.validateVoiceContent(text, opts);
+}
+
 /** 类型/子类型 → 可回写的标记文本 */
 function markerForType(type, subType) {
   if (!type || type === 'dialogue') return '';
@@ -236,6 +250,9 @@ function detectVoiceLines(text, opts = {}) {
   const push = (item) => {
     const body = compact(item.text);
     if (!body || body.length < 1) return;
+    // 内容校验：不能是标签本身、不能为空、不能只由标记/括号组成、不能是结构标记或画面文字。
+    const check = elements.validateVoiceContent(body, { speaker: item.speaker, cueLine: item.cue_line || '' });
+    if (!check.ok) return;
     const key = `${item.type}|${item.sub_type || ''}|${item.speaker || ''}|${body}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -243,7 +260,7 @@ function detectVoiceLines(text, opts = {}) {
       type: item.type || 'voice_over',
       sub_type: String(item.sub_type || ''),
       speaker: String(item.speaker || '').trim(),
-      text: item.text,
+      text: check.text,
       source_marker: String(item.source_marker || markerForType(item.type, item.sub_type)),
       line_no: item.line_no || 0,
       source_excerpt: compact(item.source_excerpt || item.text).slice(0, 120),
@@ -262,22 +279,57 @@ function detectVoiceLines(text, opts = {}) {
     const line = lines[i].trim();
     if (!line) continue;
 
-    let hit = false;
-    for (const cue of cueRes) {
-      const m = line.match(cue.re);
-      if (!m) continue;
-      hit = true;
-      let j = i + 1;
-      while (j < lines.length && !lines[j].trim()) j += 1;
-      if (j >= lines.length) break;
-      const body = lines[j].trim().replace(/^["“「『']|["”」』']$/g, '').trim();
-      // 角色 V.O. 未写子类型时，按第一人称/心理动词推断，判不出标 unclear
-      const sub = cue.sub_type || (cue.type === 'voice_over' ? inferSubTypeFromText(body) : '');
-      push({ type: cue.type, sub_type: sub, speaker: m[1] || '', text: body, source_marker: cue.marker || m[2] || markerForType(cue.type, sub), line_no: j + 1 });
-      break;
-    }
-    if (hit) continue;
+    // 先做元素分类：结构标记（闪回/闪出/切至/淡入淡出/蒙太奇…）、画面文字/字幕/标题卡、
+    // 音效、集头场次头都是独立元素，永远不生成声音行。
+    const el = elements.classifyLine(line);
+    if (el.kind === 'structural' || el.kind === 'screen_text' || el.kind === 'sfx'
+      || el.kind === 'episode_head' || el.kind === 'scene_head' || el.kind === 'blank'
+      || el.kind === 'hr') continue;
 
+    // 「角色名（标记）：内容」写法（同一行带内容）
+    if (el.kind === 'dialogue' && el.dialogue) {
+      const cls = detectTypeFromMeta(el.dialogue.meta, el.dialogue.text);
+      if (!cls.type) continue;
+      const v = elements.validateVoiceContent(el.dialogue.text, { cueLine: line, speaker: el.dialogue.speaker });
+      if (!v.ok) continue;
+      const sub = cls.sub_type || (cls.type === 'voice_over' ? inferSubTypeFromText(v.text) : '');
+      push({ type: cls.type, sub_type: sub, speaker: el.dialogue.speaker, text: v.text, source_marker: cls.marker, line_no: i + 1 });
+      continue;
+    }
+
+    // 独立提示行：NAME (V.O.) / 艾薇（VO）——内容在下一行起，直到空行/下一个提示行/场景标题/结构标记。
+    if (el.kind === 'cue') {
+      let cueType = null;
+      for (const cue of cueRes) {
+        const m = line.match(cue.re);
+        if (m) {
+          if (cue.type === 'dialogue') break;
+          const subCue = cue.sub_type || '';
+          cueType = {
+            type: cue.type, sub_type: subCue,
+            speaker: (el.cue.speaker || m[1] || '').trim(),
+            marker: cue.marker || markerForType(cue.type, subCue),
+          };
+          break;
+        }
+      }
+      if (!cueType) {
+        const cls = detectTypeFromMeta(el.cue.meta, '');
+        if (cls.type && cls.type !== 'dialogue') {
+          cueType = { type: cls.type, sub_type: cls.sub_type, speaker: el.cue.speaker, marker: cls.marker };
+        }
+      }
+      if (!cueType) continue; // 普通角色提示行（对白），不是声音行
+
+      const pair = elements.collectCueContent(lines, i, '');
+      const v = elements.validateVoiceContent(pair.content, { cueLine: line, speaker: cueType.speaker });
+      if (!v.ok) continue; // 内容无效：交给剧本解析标「识别异常」，不在这里编造
+      const sub = cueType.sub_type || (cueType.type === 'voice_over' ? inferSubTypeFromText(v.text) : '');
+      push({ type: cueType.type, sub_type: sub, speaker: cueType.speaker, text: v.text, source_marker: cueType.marker, line_no: pair.endIndex + 1 });
+      continue;
+    }
+
+    let hit = false;
     for (const inl of inlineRes) {
       const m = line.match(inl.re);
       if (!m) continue;
@@ -313,6 +365,11 @@ function detectVoiceLines(text, opts = {}) {
       while ((m = re.exec(src)) !== null) {
         const body = String(m[1] || m[2] || '').trim();
         if (compact(body).length < 2) continue;
+        // 标签型内容（角色提示行、结构标记、画面文字、场景/集标题、人物表等）不是内心独白。
+        if (elements.isNonVoiceLabel(body)) continue;
+        // Markdown 粗体 **…** 在剧本里常用于角色名/小标题，只有像「想法」时才当独白。
+        const bold = /^\s*\*\*/.test(m[0] || '');
+        if (bold && !looksLikeThought(body)) continue;
         push({ type: 'voice_over', sub_type: 'inner_monologue', speaker: guessSpeaker(body), text: body, source_marker: ep.marker || '斜体/星号' });
       }
     } catch (e) { /* 忽略非法规则 */ }
@@ -344,6 +401,7 @@ function detectVoiceLines(text, opts = {}) {
       const sentence = src.slice(s, e).trim();
       if (!sentence || sentence.length > 300) continue;
       if (/["“「『]/.test(sentence)) continue;
+      if (elements.isNonVoiceLabel(sentence)) continue;
       const lineNo = src.slice(0, start).split('\n').length;
       push({ type: 'voice_over', sub_type: subType, speaker: guessSpeaker(sentence), text: sentence, source_marker: cfg.marker || '心理动词', line_no: lineNo });
     }
@@ -351,6 +409,14 @@ function detectVoiceLines(text, opts = {}) {
   scanThought(rules.thoughtVerbsEn, 'inner_monologue');
   scanThought(rules.thoughtVerbsZh, 'inner_monologue');
   scanThought(rules.freeIndirect, 'unclear');
+
+  // 同一段被多条规则命中（例如整段提示行 + 段落内 thought 动词）时，只保留更长的那条，避免重复。
+  const deduped = items.filter((it) => {
+    const t = compact(it.text);
+    return !items.some((other) => other !== it && compact(other.text).length > t.length && compact(other.text).includes(t));
+  });
+  items.length = 0;
+  items.push(...deduped);
 
   const byType = {};
   const bySubType = {};
@@ -464,11 +530,29 @@ function coverageReport(sourceText, preserved) {
   const hay = Array.isArray(preserved) ? preserved.join('\n') : String(preserved || '');
   const norm = (s) => compact(s).replace(/[，。！？；：、,.!?;:"“”「」『』'’\s]/g, '');
   const hayNorm = norm(hay);
+  // 段落级匹配：整段命中算保留；否则按句子统计覆盖比例（模型常把一段独白拆成多条旁白）。
+  const sentenceUnits = (text) => String(text || '')
+    .split(/(?<=[。！？!?；;])|(?<=\.)\s+|\n+/)
+    .map((s) => norm(s)).filter((s) => s.length >= 4);
+  const clauseUnits = (text) => String(text || '')
+    .split(/(?<=[。！？!?；;，,])|(?<=\.)\s+|\n+/)
+    .map((s) => norm(s)).filter((s) => s.length >= 6);
   const missing = [];
   for (const it of src.items) {
     const t = norm(it.text);
     if (!t) continue;
-    if (!hayNorm.includes(t)) missing.push(it);
+    if (hayNorm.includes(t)) continue;
+    const units = sentenceUnits(it.text);
+    if (units.length) {
+      const hit = units.filter((u) => hayNorm.includes(u)).length;
+      if (hit / units.length >= 0.5) continue;
+    }
+    const clauses = clauseUnits(it.text);
+    if (clauses.length) {
+      const hit = clauses.filter((u) => hayNorm.includes(u)).length;
+      if (hit / clauses.length >= 0.6) continue;
+    }
+    missing.push(it);
   }
   const kept = src.count - missing.length;
   return {
@@ -494,6 +578,8 @@ module.exports = {
   classifyMeta,
   classifyScriptLine,
   inferSubTypeFromText,
+  isValidVoiceContent,
+  looksLikeThought,
   estimateSeconds,
   normalizeVoiceLines,
   voiceLinePromptText,
