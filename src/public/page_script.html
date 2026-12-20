@@ -1386,8 +1386,10 @@
     const n = countChars(scriptEl.value);
     // 声音行统计：括号标记里带内心独白/旁白/画外音的行数，提醒用户独白没有被丢掉。
     const voiceCount = (scriptEl.value.match(/[（(][^）)\n]*(?:内心独白|心声|旁白|画外音|V\.?O\.?|O\.?S\.?)[^）)\n]*[）)]\s*[：:]/gi) || []).length;
+    // 补回但还没归属到镜头/人物的声音行，括号里带「未分配」，单独提示，避免用户忽略。
+    const unassigned = (scriptEl.value.match(/[（(][^）)\n]*未分配[^）)\n]*[）)]\s*[：:]/g) || []).length;
     document.getElementById('charCountLabel').textContent = (n ? n.toLocaleString() + ' 字' : '')
-      + (voiceCount ? (n ? ' · ' : '') + '声音行 ' + voiceCount + ' 条' : '');
+      + (voiceCount ? (n ? ' · ' : '') + '声音行 ' + voiceCount + ' 条' + (unassigned ? '（未分配 ' + unassigned + '）' : '') : '');
     // 同步更新当前集的 tab 标签
     const activeTab = document.querySelector(`.ep-tab[data-ep="${currentEpisode}"]`);
     if (activeTab) activeTab.textContent = tabLabel(currentEpisode);
