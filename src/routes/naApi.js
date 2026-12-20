@@ -60,6 +60,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const variantFace = require('../services/variantFaceService.js');
   // 道具判定（分类 + 打分 + 阈值；配置在库，规则只有类别与特征，不写具体物品名）
   const propJudge = require('../services/propJudgeService.js');
+  // 声音行（对白/内心独白/旁白）识别与保留：全站唯一的识别入口，规则带版本号。
+  const voiceLine = require('../services/voiceLineService.js');
+  const scriptContract = require('../services/scriptContract.js');
 
   // ── 资产提取任务治理（2026-12-06）──────────────────────────────────────
   // PM2 重启会打断进程内所有正在跑的资产提取任务。
@@ -1354,7 +1357,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return String(text || '').split('\n').filter((line) => {
       const t = line.trim();
       if (!t) return true;
-      if (/^(台词|对白|画外音|旁白|VO|OS|歌词|唱词|字幕)\s*[：:]/i.test(t)) return false;
+      if (/^(台词|对白|画外音|旁白|VO|OS|歌词|唱词|字幕|内心独白|心声|NARRATION|INNER(?: VOICE)?|THOUGHT)\s*[：:]/i.test(t)) return false;
+      // 声音行提示行（NAME (V.O.) / NAME (O.S.) / NAME (thinking)）本身不是叙述，剔除。
+      if (/^[A-Za-z][A-Za-z .'\-]{0,30}\s*\(\s*(V\.?O\.?|O\.?S\.?|O\.?C\.?|THINKING|INTERNAL|INNER VOICE|THOUGHT)[^)]*\)\s*$/i.test(t)) return false;
       // 说话人描述可能很长（声线/情感/动作），不能只认 24 字以内的前缀。
       if (/^[^：:]{1,60}[：:]\s*["“「『]/.test(t)) return false;
       // 无引号台词行：角色名 + 说话动词 + 冒号，整行剥离，避免台词里的名字混进资产统计。
@@ -2222,6 +2227,125 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (r && r.blocked_empty_overwrite) return res.status(409).json(r);
     res.json(r);
   });
+
+  // ---------- 声音行（内心独白/旁白）：重新识别 ----------
+  // 只从原文补识别，先以「建议新增」返回；用户确认后才写入，写入前留备份可回退。
+  const VOICE_BACKUP_DIR = process.env.NA_VOICE_BACKUP_DIR || '/opt/northaigc/data/voice-line-backups';
+  function voiceBackupWrite(projectId, episode, prevContent, added) {
+    try {
+      fs.mkdirSync(VOICE_BACKUP_DIR, { recursive: true });
+      const id = `vl_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      fs.writeFileSync(path.join(VOICE_BACKUP_DIR, `${id}.json`), JSON.stringify({
+        id, project_id: projectId, episode: String(episode), created_at: new Date().toISOString(),
+        prev_content: prevContent, added,
+      }), 'utf8');
+      return id;
+    } catch (e) {
+      log?.warnw?.('声音行备份写入失败', { error: e.message });
+      return '';
+    }
+  }
+  function voiceBackupRead(projectId, id) {
+    const safe = String(id || '').replace(/[^A-Za-z0-9_\-]/g, '');
+    if (!safe) return null;
+    const file = path.join(VOICE_BACKUP_DIR, `${safe}.json`);
+    try {
+      if (!fs.existsSync(file)) return null;
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (String(data.project_id) !== String(projectId)) return null;
+      return data;
+    } catch (_) { return null; }
+  }
+  const normVoice = (s) => String(s || '')
+    .replace(/[\s\u3000]+/g, '')
+    .replace(/[，。！？；：、,.!?;:"“”「」『』'’—\-]/g, '');
+  function episodeTextOf(doc, ep) {
+    const map = doc.script_episodes || {};
+    if (map[ep] != null) return String(map[ep] || '');
+    return '';
+  }
+  router.post('/voice-lines/redetect', asyncRoute(async (req, res) => {
+    const projectId = pid(req);
+    const row = db.prepare('SELECT account_id FROM na_projects WHERE id=?').get(projectId);
+    if (!row) return res.status(404).json({ ok: false, error: '项目不存在或已被删除' });
+    if (String(row.account_id || '') !== String(requestContext.currentAccountId() || '')) {
+      return res.status(403).json({ ok: false, error: '当前账号无权访问该项目' });
+    }
+    const ep = String(req.body?.episode ?? '1');
+    const novel = S.getNovel(projectId) || {};
+    const scriptDoc = S.getScript(projectId) || {};
+    const source = String(novel.text || scriptDoc.content || '');
+    const scriptText = episodeTextOf(scriptDoc, ep) || String(scriptDoc.content || '');
+    const detected = voiceLine.detectVoiceLines(source);
+    const keptNorm = normVoice(scriptText);
+    const suggestions = [];
+    for (const item of detected.items) {
+      const n = normVoice(item.text);
+      if (n && keptNorm.includes(n)) continue;
+      // 旁白/画外音在剧本里常以「旁白（…）："…"」出现，逐字比对已覆盖；这里只出未保留的。
+      suggestions.push({
+        type: item.type, speaker: item.speaker, text: item.text,
+        source_marker: item.source_marker, line_no: item.line_no,
+        seconds: voiceLine.estimateSeconds(item.text),
+      });
+    }
+    res.json({
+      ok: true, version: detected.version, episode: ep,
+      stats: { expected: detected.count, by_type: detected.byType, missing: suggestions.length },
+      suggestions: suggestions.slice(0, 200),
+      note: '仅建议，尚未写入；确认后调用 /api/voice-lines/apply，写入前会自动备份可回退。',
+    });
+  }));
+  router.post('/voice-lines/apply', asyncRoute(async (req, res) => {
+    const projectId = pid(req);
+    const row = db.prepare('SELECT account_id FROM na_projects WHERE id=?').get(projectId);
+    if (!row) return res.status(404).json({ ok: false, error: '项目不存在或已被删除' });
+    if (String(row.account_id || '') !== String(requestContext.currentAccountId() || '')) {
+      return res.status(403).json({ ok: false, error: '当前账号无权写入该项目' });
+    }
+    const ep = String(req.body?.episode ?? '1');
+    const lines = voiceLine.normalizeVoiceLines(req.body?.lines || []);
+    if (!lines.length) return fail(res, '没有要写入的声音行');
+    const scriptDoc = S.getScript(projectId) || {};
+    const content = String(scriptDoc.content || '');
+    if (!content.trim()) return fail(res, '剧本为空，请先生成剧本');
+    const markerOf = (vl) => {
+      if (vl.type === 'narration') return '旁白';
+      if (vl.type === 'voice_over') return '画外音';
+      if (vl.type === 'off_screen') return '画外说话';
+      return '内心独白';
+    };
+    const addLines = lines.map((vl) => `${vl.speaker || '旁白'}（${markerOf(vl)}）："${vl.text}"`);
+    // 插到指定集正文末尾（下一个集头之前），保持原有内容一字不动。
+    const srcLines = content.split('\n');
+    const headRe = /^第\s*([0-9一二三四五六七八九十百零〇]+)\s*集/;
+    let epStart = -1;
+    let insertAt = srcLines.length;
+    for (let i = 0; i < srcLines.length; i += 1) {
+      const m = srcLines[i].trim().match(headRe);
+      if (!m) continue;
+      const n = scriptContract.cnToNum(m[1]) || 0;
+      if (epStart < 0 && String(n) === ep) { epStart = i; continue; }
+      if (epStart >= 0) { insertAt = i; break; }
+    }
+    if (epStart < 0) {
+      // 没有集头（单集剧本）：直接追加到末尾
+      insertAt = srcLines.length;
+    }
+    const nextContent = [...srcLines.slice(0, insertAt), ...addLines, ...srcLines.slice(insertAt)].join('\n');
+    const backupId = voiceBackupWrite(projectId, ep, content, addLines);
+    const saved = S.saveScript(projectId, nextContent);
+    if (!saved || saved.ok === false) return fail(res, saved?.error || '保存失败', 500);
+    res.json({ ok: true, added: addLines.length, backup_id: backupId, script_version: saved.script_version });
+  }));
+  router.post('/voice-lines/rollback', asyncRoute(async (req, res) => {
+    const projectId = pid(req);
+    const backup = voiceBackupRead(projectId, req.body?.backup_id);
+    if (!backup) return fail(res, '找不到可回退的备份（可能已过期或已被回退）', 404);
+    const saved = S.saveScript(projectId, String(backup.prev_content || ''), null, { allowEmpty: true });
+    if (!saved || saved.ok === false) return fail(res, saved?.error || '回退失败', 500);
+    res.json({ ok: true, restored: true, script_version: saved.script_version });
+  }));
 
   // ---------- 提取资产 ----------
   // 轮询可能因切集/关页中断，导致底层图已生成完成、资产却仍停在 generating 且无图。
@@ -9724,6 +9848,85 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     renumberAll(scenes);
     return scenes;
   }
+  // 声音行归一化：清洗模型输出的 voice_lines；旧数据没有该字段时，从 dialogue 的括号标记补齐。
+  // 只在读取/落库归一化时生成，不回写历史数据、不改变已有 dialogue 原文。
+  function normalizeShotVoiceLines(row) {
+    const raw = row && (row.voice_lines || row.voiceLines || row.voice_line || row.voiceLine);
+    const list = voiceLine.normalizeVoiceLines(raw);
+    if (list.length) return list;
+    const out = [];
+    const dialogue = String((row && row.dialogue) || '');
+    for (const line of dialogue.split('\n')) {
+      const cls = voiceLine.classifyScriptLine(line);
+      if (cls && cls.kind === 'line' && cls.type && cls.type !== 'dialogue') {
+        out.push({
+          type: cls.type,
+          speaker: cls.speaker || '',
+          text: cls.text || '',
+          source_marker: cls.marker || '',
+          shot_number: row && row.shot_number != null ? row.shot_number : null,
+          seconds: voiceLine.estimateSeconds(cls.text || ''),
+        });
+      }
+    }
+    return out;
+  }
+  // 覆盖度自检后的补分配：把漏掉的声音行按语义分配到已有镜头；仍无法归属的存为「未分配」，
+  // 由前端提示用户处理，绝不静默丢弃（原文一字不改）。
+  async function repairVoiceLines(scenes, missing, ep) {
+    const unassigned = [];
+    if (!Array.isArray(missing) || !missing.length) return { repaired: 0, unassigned };
+    const brief = missing.slice(0, 40)
+      .map((m, i) => `${i + 1}. [${m.type}${m.speaker ? '·' + m.speaker : ''}] ${m.text}`).join('\n');
+    const shotList = [];
+    (scenes || []).forEach((s) => (s.shots || []).forEach((sh) => {
+      shotList.push(`镜号${sh.source_shot_number || sh.shot_number || ''}：${String(sh.action || '').slice(0, 50)}`);
+    }));
+    const prompt = `下面这些声音行（内心独白/旁白/画外音）在分镜结果里没有找到。请把每条分配给最合适的一个镜头，只输出 JSON 数组，元素形如 {"shot_number":镜号数字,"type":"inner_monologue|voice_over|off_screen|narration|unclear","speaker":"","text":"原文逐字","source_marker":"补分配"}。text 必须逐字照抄原文，禁止改写或翻译；确实无法归属时 shot_number 写 0。
+
+【声音行】
+${brief}
+
+【镜头列表】
+${shotList.join('\n')}`;
+    try {
+      const out = await aiClient.generateText(db, log, 'text', prompt, '只输出 JSON 数组，不要解释。', { max_tokens: 2000, temperature: 0.2 });
+      const parseMeta = {};
+      const parsed = safeJson.safeParseAIJSON(String(out || ''), [], log, parseMeta);
+      const arr = Array.isArray(parsed) ? parsed : safeJson.extractFirstArray(parsed);
+      let repaired = 0;
+      for (const row of (Array.isArray(arr) ? arr : [])) {
+        const num = Number(row?.shot_number);
+        const text = String(row?.text || '').trim();
+        if (!text) continue;
+        let target = null;
+        if (num) {
+          for (const s of scenes) {
+            for (const sh of (s.shots || [])) {
+              if (Number(sh.source_shot_number || sh.shot_number) === num) { target = sh; break; }
+            }
+            if (target) break;
+          }
+        }
+        if (!target) {
+          unassigned.push({ type: String(row?.type || 'unclear'), speaker: String(row?.speaker || ''), text, source_marker: '未分配' });
+          continue;
+        }
+        target.voice_lines = (target.voice_lines || []).concat(voiceLine.normalizeVoiceLines([{
+          type: row?.type, speaker: row?.speaker, text, source_marker: row?.source_marker || '补分配',
+        }]));
+        repaired += 1;
+      }
+      if (!repaired && !unassigned.length) {
+        for (const m of missing) unassigned.push({ type: m.type, speaker: m.speaker, text: m.text, source_marker: m.source_marker || '未分配' });
+      }
+      return { repaired, unassigned };
+    } catch (e) {
+      log.warnw?.('声音行补分配失败，转未分配', { episode: ep, error: e.message });
+      for (const m of missing) unassigned.push({ type: m.type, speaker: m.speaker, text: m.text, source_marker: m.source_marker || '未分配' });
+      return { repaired: 0, unassigned };
+    }
+  }
   function normalizeStoryboardScenes(rows) {
     if (!Array.isArray(rows)) return [];
     const stamp = Date.now();
@@ -9751,6 +9954,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         shot_type: String(row.shot_type || inferShotType(action)),
         action,
         ...directorFields(row),
+        // 声音行：内心独白/画外音/画外说话等与对白分列保存，任何类型都不得丢弃。
+        // 旧数据没有该字段时从 dialogue 的括号标记里补齐（只在读取时生成，不写库）。
+        voice_lines: normalizeShotVoiceLines(row),
         // 剧本对白的说话人/声线/情感，随台词一起透传到前端展示。
         speaker: String(row.speaker || ''),
         voice: String(row.voice || ''),
@@ -9963,7 +10169,19 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 历史数据里 inherited_prompt 存的是资产图风格段（定妆照/纯白无景背景），
     // 读出来先清洗，保证分镜 → 视频画布的前置提示词不再带资产图话术。
     doc.inherited_prompt = videoPromptService.sanitizeVideoPrompt(doc.inherited_prompt || '');
-    res.json({ ok: true, ...doc, episodes: normalizeStoryboardEpisodes(doc.episodes, assetsByCategory(projectId)) });
+    // 声音行覆盖度：按集取最近一次分镜生成写入的记录（na_jobs，只读，不改已有分镜数据）。
+    const coverage = {};
+    try {
+      const rows = db.prepare("SELECT response FROM na_jobs WHERE project_id=? AND kind='voice_line_coverage' AND account_id=? ORDER BY created_at DESC LIMIT 50")
+        .all(projectId, requestContext.currentAccountId());
+      for (const r of rows) {
+        let resp = {};
+        try { resp = typeof r.response === 'string' ? JSON.parse(r.response) : (r.response || {}); } catch (_) {}
+        const epKey = String(resp.episode || '');
+        if (epKey && !coverage[epKey] && resp.coverage) coverage[epKey] = resp.coverage;
+      }
+    } catch (_) {}
+    res.json({ ok: true, ...doc, voice_line_coverage: coverage, episodes: normalizeStoryboardEpisodes(doc.episodes, assetsByCategory(projectId)) });
   });
   // 轻量更新前置提示词（不改分镜正文、不递增版本）
   router.post('/storyboard/inherited-prompt', (req, res) => {
@@ -10133,7 +10351,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
 1 基础信息：scene_location（场景/地点，如「青云宗·祭天台 / 室外」）、time_of_day（日/夜+时段，如「白日·清晨」）。
 2 画面内容：description（可见的人物、动作、道具、环境，写 3~5 句）、performance（表情与肢体：眼神、面部肌肉、手部、站姿、重心变化）、composition（构图：主体左/中/右或三分线、前景中景背景、留白、虚化）。
 3 镜头语言：shot_type（大远景/远景/全景/中景/中近景/近景/特写/大特写）、camera_angle（平视/俯视/仰视/斜角/过肩/POV）、camera_movement（固定/推/拉/摇/移/跟/升/降/环绕/手持/甩镜/急推），相邻镜头景别不重复。【近景固定拍摄】近景/特写/大特写一律固定机位，camera_movement 写「固定」，不得推拉摇移；运镜只在中景以上的建立/跟随镜头里按动机使用。
-4 声音：sound（环境音+动作音）、narration（旁白，无则写空字符串 ""）、dialogue（台词原文整行，含说话人、语气、情绪；无则写空字符串 ""）。【空台词不写】旁白/台词为空时输出 ""，禁止写「无」「无台词」「无旁白」占位。
+4 声音：sound（环境音+动作音）、narration（旁白，无则写空字符串 ""）、dialogue（台词原文整行，含说话人、语气、情绪；无则写空字符串 ""）、voice_lines（声音行数组：内心独白/画外音/旁白/画外说话，每项 {"type","speaker","text","source_marker"}，没有写 []）。【空台词不写】旁白/台词为空时输出 ""，禁止写「无」「无台词」「无旁白」占位。【独白不丢】剧本里的内心独白/画外音必须原样进 voice_lines，text 逐字保留原文语言，不得翻译或概括，也不得塞进 dialogue。
 5 时间：duration（见下）、rhythm（快切/常速/长镜头/静默留白/加速累积/骤停/余波留白，仅作内部元数据，不写进展示文本）。
 6 站位规划（每镜必填，供站位图直接使用）：station_num（集内站位号，从1开始；同一场景、同一机位、人物站位不变的连续镜头用同一个号，换场地/换机位/主要人物进出场/大幅位移就加1）、camera_position（机位方位与高度，如「场景南侧，平视1.5米，距主表演区约4米」）、axis（轴线：谁在画面左、谁在右，机位在轴线的哪一侧，禁止镜像）、blocking（人物在画面左/中/右、前/中/后景、朝向、相互距离约几步，以及关键道具的位置）。同一站位的 camera_position、axis、blocking 必须前后完全一致，不得随镜头变化；每个站位至少 2 个镜头。
 
@@ -10156,7 +10374,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
 - 【每块镜数·强制】每个视频块内至少 2 个镜号：禁止一个块只放一个镜头；内容太少时与相邻镜头合并成块，不要单独成块。
 - 场景总时长 = 各镜头时长之和，输出前核对一致。
 
-【输出字段】shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、duration、rhythm、station_num、camera_position、axis、blocking。
+【输出字段】shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、voice_lines、duration、rhythm、station_num、camera_position、axis、blocking。
 对白行形如「角色名（声线，情感）："台词"」时，dialogue 必须逐字照抄整行原文，一字不改；没有台词、旁白写空字符串 ""，禁止写「无」。
 
 【生成后自检，不通过就重写】
@@ -10199,15 +10417,19 @@ ${String(text).slice(0, 30000)}`;
 - scene_name / characters / props 只能使用资产表登记的原文名称；剧本有但资产表没有的实体不要写进这三个字段，但台词仍必须逐字照抄。资产表已提供，禁止以任何理由停止生成。
 - 【scene_name 只写场景名】scene_name 只能填一个资产表登记的场景名称（如「山神庙」「山神庙檐下」「山神庙（崩塌）」），禁止在 scene_name 里写括号内的画面描述、氛围词、机位、光线或任何额外说明；这些细节一律写进 description。
 - 按剧本顺序逐条覆盖每条 ▲ 动作行和每句台词，不得省略、合并丢失或跳过；镜头数量由内容量决定，不设上限。
-- 每镜必须写全 21 个字段：shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、duration、rhythm、station_num、camera_position、axis、blocking。description 与 performance 合计 3~5 句可见细节，不写抽象氛围词。
+- 每镜必须写全 22 个字段：shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、voice_lines、duration、rhythm、station_num、camera_position、axis、blocking。description 与 performance 合计 3~5 句可见细节，不写抽象氛围词。
 - 景别有节奏变化，相邻镜头不重复；必须有建立镜头、反应镜头、插入特写，对话/对峙用过肩或 POV。
 - 【近景固定拍摄】景别为近景、特写、大特写时一律固定机位，camera_movement 写「固定」，不得推拉摇移；运镜只在中景以上的建立/跟随镜头里按动机使用。
 - 【空台词不写】narration（旁白）、dialogue（台词）为空时一律输出空字符串 ""，禁止写「无」「无台词」「无旁白」等占位文字；有台词时整行照抄。
+- 【声音行·强制】剧本里带「内心独白 / 心声 / V.O. / O.S. / 画外音 / 旁白」标记的行，必须落到 voice_lines 数组：{"type":"inner_monologue|voice_over|off_screen|narration|unclear","speaker":"归属角色","text":"原文逐字","source_marker":"识别依据"}；没有声音行输出 []。text 保持原文语言逐字照抄，禁止翻译、改写、概括；判不准类型写 "unclear"（按内心独白保留），不得丢弃。
+- 【独白不是台词】内心独白、旁白不得写进 dialogue；dialogue 只放角色对别人说出口的台词。独白很长时按语义分句分散到相邻镜头，每条独白都必须留在某个镜头的 voice_lines 里。
+- 【为独白配画】只有独白、没有台词的镜头，画面要给人物反应、特写或环境空镜，并在 description 写明「为独白配画」。
+- 【独白时长】独白按中文约 3~4 字/秒、英文约 2~3 词/秒估算朗读时长；独白超过所在块时长时拆到相邻镜头或延长块，不得截断文本。
 - 动作戏按起势→蓄力→出手→冲击→反应→余波一招一式拆开，关键动作至少 3 镜，冲击接触点 1~1.5s。
 - 单镜 duration 只能是 1~3 秒的 0.5 倍数，禁止超过 3s；插入特写/反应 1~1.5s，常规 2~3s。台词≤12 字放一镜，>12 字拆成多镜（说话者→听者反应→说话者）。视频块总时长≤15s，不切断完整动作或台词。
 - 【视频块下限·强制】视频块（连续镜号的合并单元，即一个视频生成单元）总时长最低 4s，禁止输出不足 4s 的块；每块至少 2 个镜号，禁止一块只放一个镜头。
 - 【站位规划·强制】每镜必须写 station_num、camera_position、axis、blocking：同一站位号内机位、轴线、人物走位完全一致；换场地/换机位/主要人物进出场/大幅位移才换站位号；站位号在每集内从 1 连续编号，不得跳号、不得重复；每个站位至少 2 个镜头。站位描述只写位置与朝向，不写情绪和剧情评价。
-- 生成后自检：▲ 与台词无遗漏、字段齐全、单镜 1~3s、块 4~15s 且每块≥2 镜、相邻景别不重复、近景固定机位、每镜有声音、站位号连续且同站位机位/轴线/走位一致、动作戏已拆细、有反应镜头和插入特写、场景总时长等于各镜之和。不合格就改到合格再输出。
+- 生成后自检：▲ 与台词无遗漏、声音行（内心独白/画外音/旁白）无遗漏且未进 dialogue、字段齐全、单镜 1~3s、块 4~15s 且每块≥2 镜、相邻景别不重复、近景固定机位、每镜有声音、站位号连续且同站位机位/轴线/走位一致、动作戏已拆细、有反应镜头和插入特写、场景总时长等于各镜之和。不合格就改到合格再输出。
 - 严格只输出 JSON 数组，不要 Markdown、不要解释。`;
       let prompt;
       if (sbTemplate) {
@@ -10274,18 +10496,50 @@ ${String(text).slice(0, 30000)}`;
         return fixShot(row, i);
       });
       const scenes = enrichScenesWithAssets(normalizeStoryboardScenes(withDurations), assetsByCategory(projectId));
+      // 声音行覆盖度自检：原文里识别到的独白/旁白，必须都能在结果里找到；漏掉的自动补一轮分配，
+      // 仍无法归属的记为「未分配声音行」展示给用户，绝不静默丢失。
+      let voiceCoverage = null;
+      try {
+        const preserved = [];
+        scenes.forEach((s) => (s.shots || []).forEach((sh) => {
+          if (sh.dialogue) preserved.push(sh.dialogue);
+          if (sh.narration) preserved.push(sh.narration);
+          for (const vl of (sh.voice_lines || [])) preserved.push(vl.text);
+        }));
+        const cov = voiceLine.coverageReport(text, preserved);
+        voiceCoverage = { version: cov.version, expected: cov.expected, kept: cov.kept, recall: cov.recall, unassigned: [] };
+        if (cov.missing.length) {
+          const repaired = await repairVoiceLines(scenes, cov.missing, ep);
+          voiceCoverage.repaired = repaired.repaired;
+          voiceCoverage.unassigned = repaired.unassigned;
+          const still = (repaired.unassigned || []).length;
+          log.warnw?.('分镜声音行覆盖不足，已补分配', { episode: ep, missing: cov.missing.length, repaired: repaired.repaired, unassigned: still });
+        }
+      } catch (e) {
+        log.warnw?.('声音行覆盖自检失败', { episode: ep, error: e.message });
+      }
       // 防止把“只有镜号、没有画面/台词”的空分镜存进去，否则页面会显示为空白且难以察觉。
       const hasContent = scenes.some((s) => (Array.isArray(s.shots) ? s.shots : [])
-        .some((sh) => String(sh?.action || '').trim() || String(sh?.dialogue || '').trim()));
+        .some((sh) => String(sh?.action || '').trim() || String(sh?.dialogue || '').trim()
+          || String(sh?.narration || '').trim() || (Array.isArray(sh?.voice_lines) && sh.voice_lines.length > 0)));
       if (!hasContent) throw new Error('模型返回的分镜内容为空，请重试（可检查后台 storyboard_generate 提示词模板）');
       if (projectId) {
         const doc = S.getStoryboard(projectId);
         doc.episodes[ep] = scenes;
         doc.episode_rev[ep] = Number(doc.episode_rev[ep] || 0) + 1;
         S.saveStoryboard(projectId, doc);
+        // 覆盖度结果单独存一条 job（na_storyboards 没有这个列，且不改历史表结构）。
+        if (voiceCoverage) {
+          try {
+            S.createJob({
+              project_id: projectId, kind: 'voice_line_coverage', status: 'done',
+              request: { episode: ep }, response: { episode: ep, coverage: voiceCoverage },
+            });
+          } catch (_) { /* 覆盖度记录失败不影响分镜本体 */ }
+        }
       }
       const selfCheck = storyboardDurationSelfCheck(scenes, text);
-      S.updateJob(job.id, { status: 'done', response: { count: scenes.length, result: scenes, c: JSON.stringify(scenes), selfCheck } });
+      S.updateJob(job.id, { status: 'done', response: { count: scenes.length, result: scenes, c: JSON.stringify(scenes), selfCheck, voiceCoverage } });
     } catch (e) {
       log.errorw('分镜生成失败', { episode: ep, error: e.message });
       S.updateJob(job.id, { status: 'failed', error: e.message || '生成失败' });

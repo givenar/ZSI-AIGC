@@ -106,6 +106,7 @@
           <span id="charCountLabel" class="hint" style="font-size:12px"></span>
           <button class="ghost-btn" id="importScriptBtn" style="padding:8px 12px;font-size:13px" title="粘贴剧本并选择要导入的集数">导入</button>
           <button class="ghost-btn" id="organizeBtn" style="padding:8px 12px;font-size:13px" title="将混在一起的多集内容按「第X集」标记自动拆分到各集">整理分集</button>
+          <button class="ghost-btn" id="redetectVoiceLinesBtn" style="padding:8px 12px;font-size:13px" title="从原文补识别内心独白/旁白：只给建议，确认后才写入，可回退">重新识别独白</button>
           <button class="ghost-btn" id="editLockBtn" style="padding:8px 12px;font-size:13px">编辑</button>
         </div>
       </div>
@@ -990,6 +991,35 @@
     showToast(`已整理为 ${r.count} 集并保存`);
   };
 
+  // ── 重新识别独白：从原文补识别 → 弹窗列出建议 → 用户确认后写入（服务端先备份，可回退）──
+  document.getElementById('redetectVoiceLinesBtn').onclick = async () => {
+    const projectId = document.querySelector('meta[name="workflow-project-id"]')?.content || '';
+    if (!projectId || projectId === '__PROJECT_ID__') { showToast('缺少项目编号，请从项目列表进入'); return; }
+    episodeContents[currentEpisode] = scriptEl.value;
+    try {
+      const res = await fetch('/api/voice-lines/redetect', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, episode: currentEpisode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || '识别失败');
+      const list = data.suggestions || [];
+      if (!list.length) { showToast('原文里识别到的声音行都已保留，没有需要补的'); return; }
+      const label = { inner_monologue: '内心独白', voice_over: '画外音', off_screen: '画外说话', narration: '旁白', unclear: '未确定' };
+      const preview = list.slice(0, 12).map((s, i) => `${i + 1}. [${label[s.type] || '未确定'}] ${s.text}`).join('\n');
+      const more = list.length > 12 ? `\n…另有 ${list.length - 12} 条` : '';
+      if (!confirm(`原文里发现 ${list.length} 条未保留的声音行（第${currentEpisode}集）：\n\n${preview}${more}\n\n确认写入本集剧本吗？写入前会自动备份，可回退。`)) return;
+      const save = await fetch('/api/voice-lines/apply', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, episode: currentEpisode, lines: list }),
+      });
+      const saved = await save.json().catch(() => ({}));
+      if (!save.ok || saved.ok === false) throw new Error(saved.error || '写入失败');
+      showToast(`已补写 ${saved.added} 条声音行，正在刷新…`);
+      setTimeout(() => location.reload(), 900);
+    } catch (e) { showToast(e.message || '识别失败', 6000); }
+  };
+
   // ── 编辑锁：默认只读，点「编辑」才能改，避免误触直接改动已导入的剧本 ──
   let editUnlocked = false;
   const editLockBtn = document.getElementById('editLockBtn');
@@ -1354,7 +1384,10 @@
 
   function updateCharCount() {
     const n = countChars(scriptEl.value);
-    document.getElementById('charCountLabel').textContent = n ? n.toLocaleString() + ' 字' : '';
+    // 声音行统计：括号标记里带内心独白/旁白/画外音的行数，提醒用户独白没有被丢掉。
+    const voiceCount = (scriptEl.value.match(/[（(][^）)\n]*(?:内心独白|心声|旁白|画外音|V\.?O\.?|O\.?S\.?)[^）)\n]*[）)]\s*[：:]/gi) || []).length;
+    document.getElementById('charCountLabel').textContent = (n ? n.toLocaleString() + ' 字' : '')
+      + (voiceCount ? (n ? ' · ' : '') + '声音行 ' + voiceCount + ' 条' : '');
     // 同步更新当前集的 tab 标签
     const activeTab = document.querySelector(`.ep-tab[data-ep="${currentEpisode}"]`);
     if (activeTab) activeTab.textContent = tabLabel(currentEpisode);

@@ -209,6 +209,26 @@ async function summarizeEpisodeToScript(db, log, {
   normalized.script = voiced.text;
   if (voiced.fixed) log.info('[小说导入] 台词音色已补全', { episode: episodeNumber, count: voiced.fixed });
 
+  // 声音行兜底：模型仍可能把内心独白/旁白吞掉（尤其英文原文）。这里对原文再扫一遍标记，
+  // 把没保留的声音行逐字补回（不翻译、不改写、不改已有内容），保证「独白不会被静默丢弃」。
+  let voiceAdded = 0;
+  try {
+    const voiceLine = require('./voiceLineService');
+    const cov = voiceLine.coverageReport(plan.text, normalized.script);
+    const missing = (cov.missing || [])
+      .filter((m) => m.source_marker !== '自由间接引语候选')
+      .slice(0, 20);
+    if (missing.length) {
+      // 补回的行标注「未分配」：类型仍是声音行，但前端能明确看出这行还没归属到具体镜头/人物。
+      const add = missing.map((m) => `${m.speaker || '角色'}（${m.type === 'narration' ? '旁白' : '内心独白'}，未分配）："${m.text}"`);
+      normalized.script = `${normalized.script.replace(/\s+$/u, '')}\n${add.join('\n')}\n`;
+      voiceAdded = add.length;
+      log.warnw?.('[小说导入] 已补回被漏掉的声音行', { episode: episodeNumber, added: voiceAdded, missing: cov.missing.length });
+    }
+  } catch (e) {
+    log.warn('[小说导入] 声音行兜底失败', { episode: episodeNumber, error: e.message });
+  }
+
   const parsed = scriptContract.parseScript(normalized.script);
   if (!parsed.stats.scenes) {
     log.warn('[小说导入] 生成结果没有场景头，可能不符合契约', {
@@ -224,6 +244,7 @@ async function summarizeEpisodeToScript(db, log, {
     truncatedEpisodes: normalized.truncatedEpisodes,
     fixed: normalized.fixed,
     reason: normalized.reason || '',
+    voiceAdded,
   };
 }
 
@@ -345,6 +366,7 @@ async function importNovel(db, log, {
     let error = '';
     let stats = null;
     let fixInfo = null;
+    let voiceAddedCount = 0;
 
     if (aiSummarize) {
       report({
@@ -362,6 +384,7 @@ async function importNovel(db, log, {
         });
         script = gen.script;
         stats = gen.stats;
+        voiceAddedCount = gen.voiceAdded || 0;
         // 以模型实际写在集头里的标题为准，保证预览表与剧本正文一致
         if (gen.title) plan.title = gen.title;
         fixInfo = (gen.fixed || gen.metaStripped)
@@ -395,6 +418,7 @@ async function importNovel(db, log, {
       failed,
       error,
       fix: fixInfo,
+      voice_added: voiceAddedCount,
       contract: {
         ok: stats.scenes > 0,
         episodes: stats.episodes,

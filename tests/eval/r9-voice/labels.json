@@ -1,0 +1,84 @@
+{
+  "version": "labels-1.0.0",
+  "note": "人工标注基准：独立于识别规则完成，text 必须与原文逐字一致；split=validation 的 3 份只在最终评测跑一次。",
+  "samples": [
+    {
+      "file": "en_screenplay.txt",
+      "split": "train",
+      "items": [
+        { "type": "voice_over", "text": "I never told her about the letter." },
+        { "type": "off_screen", "text": "You are late again." },
+        { "type": "inner_monologue", "text": "He is lying. He always looks left when he lies." },
+        { "type": "narration", "text": "Outside, the rain kept falling on the empty street." }
+      ]
+    },
+    {
+      "file": "en_novel.txt",
+      "split": "validation",
+      "items": [
+        { "type": "inner_monologue", "text": "She had promised herself never to return." },
+        { "type": "inner_monologue", "text": "She told herself the noise was only the wind." },
+        { "type": "inner_monologue", "text": "She wondered whether the old woman remembered the fire." }
+      ]
+    },
+    {
+      "file": "en_mixed.txt",
+      "split": "train",
+      "items": [
+        { "type": "voice_over", "text": "Three years ago this building had a name." },
+        { "type": "inner_monologue", "text": "She remembered the smell of wet concrete." },
+        { "type": "inner_monologue", "text": "No one comes up here anymore." },
+        { "type": "inner_monologue", "text": "If I turn around now, I will stay." }
+      ]
+    },
+    {
+      "file": "zh_script.txt",
+      "split": "train",
+      "items": [
+        { "type": "inner_monologue", "text": "这封信我看了三年，还是不敢拆。" },
+        { "type": "narration", "text": "那一夜，楼道的灯坏了三盏。" },
+        { "type": "off_screen", "text": "别开灯。" }
+      ]
+    },
+    {
+      "file": "zh_novel.txt",
+      "split": "train",
+      "items": [
+        { "type": "inner_monologue", "text": "他心想，这单跑完就回家。" },
+        { "type": "inner_monologue", "text": "老周摇下车窗，暗道：谁会在这种天出来。" },
+        { "type": "inner_monologue", "text": "也许她早就走了。" },
+        { "type": "inner_monologue", "text": "老周应了一声，心里却还在想那只手套是谁的。" }
+      ]
+    },
+    {
+      "file": "zh_mixed.txt",
+      "split": "validation",
+      "items": [
+        { "type": "inner_monologue", "text": "她走的那天，也是这个点。" },
+        { "type": "narration", "text": "面汤的热气把玻璃糊住了。" },
+        { "type": "inner_monologue", "text": "雨停了。陈默站在路灯下，心想，明天该把椅子搬回去了。" }
+      ]
+    },
+    {
+      "file": "ja_script.txt",
+      "split": "train",
+      "items": [
+        { "type": "inner_monologue", "text": "この部屋には、まだ彼の匂いが残っている。" },
+        { "type": "narration", "text": "雨は夜通し降り続けた。" }
+      ]
+    },
+    {
+      "file": "ko_script.txt",
+      "split": "train",
+      "items": [
+        { "type": "inner_monologue", "text": "그 사람은 오늘도 오지 않았다." },
+        { "type": "narration", "text": "창밖에는 눈이 내리고 있었다." }
+      ]
+    },
+    {
+      "file": "control_no_monologue.txt",
+      "split": "validation",
+      "items": []
+    }
+  ]
+}

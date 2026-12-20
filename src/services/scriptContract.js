@@ -6,13 +6,18 @@
  * 生成侧（小说→剧本）只输出 A 型，解析侧对 B 型宽松兼容，保证旧数据能读。
  */
 
+const voiceLine = require('./voiceLineService');
+
 const EPISODE_HEAD = /^第\s*([0-9]+|[零一二三四五六七八九十百千]+)\s*集\s*[《:：]?\s*(.*?)\s*[》]?\s*$/;
 const SCENE_HEAD = /^【\s*场景\s*([0-9]+)?\s*[：:]\s*(.+?)\s*】\s*$/;
 const SCENE_HEAD_LOOSE = /^【\s*(.+?)\s*】\s*$/;
 const SCREEN_TEXT_OPEN = /^[（(]\s*画面文字\s*[，,、]\s*(.+?)\s*[）)]\s*$/;
 // 台词：角色名（三项以内）："台词"   允许全角/半角括号与引号，允许无括号
-const DIALOGUE_PAREN = /^(.{1,16}?)\s*[（(]\s*([^）)]{0,80})\s*[）)]\s*[：:]\s*["“](.+?)["”]\s*$/;
-const DIALOGUE_PLAIN = /^(.{1,12}?)\s*[：:]\s*["“](.+?)["”]\s*$/;
+// 说话人名放宽到 24 字、括号标记放宽到 120 字：英文剧本的 NAME (V.O.) 与长音色标注也能读。
+const DIALOGUE_PAREN = /^(.{1,24}?)\s*[（(]\s*([^）)]{0,120})\s*[）)]\s*[：:]\s*["“「](.+?)["”」]\s*$/;
+const DIALOGUE_PLAIN = /^(.{1,12}?)\s*[：:]\s*["“「](.+?)["”」]\s*$/;
+// 独立提示行：NAME (V.O.) / NAME (O.S.) / 林浩（内心独白）——下一行才是台词正文。
+const VOICE_CUE_RE = voiceLine.loadRules().cuePatterns || [];
 
 const CN_NUM = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 
@@ -92,6 +97,7 @@ function parseScript(text) {
   let ep = null;
   let scene = null;
   let pendingScreenText = null; // 已读到「（画面文字，…）」等待下一行的上屏内容
+  let pendingVoiceCue = null;   // 已读到「NAME (V.O.)」这类提示行，等待下一行的声音正文
 
   const ensureEpisode = () => {
     if (!ep) {
@@ -126,6 +132,7 @@ function parseScript(text) {
       episodes.push(ep);
       scene = null;
       pendingScreenText = null;
+      pendingVoiceCue = null;
       continue;
     }
 
@@ -139,6 +146,7 @@ function parseScript(text) {
       scene = newScene(mSc && mSc[1] ? cnToNum(mSc[1]) : e.scenes.length + 1, meta, line);
       e.scenes.push(scene);
       pendingScreenText = null;
+      pendingVoiceCue = null;
       continue;
     }
 
@@ -146,6 +154,37 @@ function parseScript(text) {
     if (/^\s*人物表\s*[：:]/.test(line)) continue;
 
     const sc = ensureScene();
+
+    // 2.5) 声音行提示行：NAME (V.O.) / NAME (O.S.) / 林浩（内心独白）
+    //      命中后下一行（可带引号）整体作为该类型的声音行正文，绝不因为「没有画面」被丢弃。
+    let cueHit = null;
+    for (const cue of VOICE_CUE_RE) {
+      let re;
+      try { re = new RegExp(cue.pattern, cue.flags || ''); } catch (e) { continue; }
+      const m = line.match(re);
+      if (m) { cueHit = { type: cue.type, speaker: (m[1] || '').trim(), marker: cue.marker || voiceLine.markerForType(cue.type) }; break; }
+    }
+    if (cueHit) { pendingVoiceCue = cueHit; continue; }
+    if (pendingVoiceCue) {
+      const body = line.replace(/^["“「『']|["”』』']$/g, '').trim();
+      if (body) {
+        sc.lines.push({
+          type: 'dialogue',
+          voice_type: pendingVoiceCue.type,
+          source_marker: pendingVoiceCue.marker,
+          speaker: pendingVoiceCue.speaker,
+          voice: '',
+          emotion: '',
+          manner: '',
+          raw_meta: '',
+          text: body,
+          raw,
+        });
+        pendingVoiceCue = null;
+        continue;
+      }
+      pendingVoiceCue = null;
+    }
 
     // 3) 上屏文字块
     const mScreen = line.match(SCREEN_TEXT_OPEN);
@@ -179,8 +218,11 @@ function parseScript(text) {
     // 5) 台词
     const mDlgParen = line.match(DIALOGUE_PAREN);
     if (mDlgParen) {
+      const meta = voiceLine.classifyMeta(mDlgParen[2]);
       sc.lines.push({
         type: 'dialogue',
+        voice_type: meta.type || 'dialogue',
+        source_marker: meta.marker || '',
         speaker: mDlgParen[1].trim(),
         ...parseDialogueMeta(mDlgParen[2]),
         text: mDlgParen[3].trim(),
@@ -192,6 +234,8 @@ function parseScript(text) {
     if (mDlgPlain) {
       sc.lines.push({
         type: 'dialogue',
+        voice_type: 'dialogue',
+        source_marker: '',
         speaker: mDlgPlain[1].trim(),
         voice: '',
         emotion: '',
@@ -238,19 +282,26 @@ function scriptStats(episodes) {
   let lines = 0;
   let dialogues = 0;
   let visibleChars = 0;
+  const voices = {};
   for (const e of episodes) {
     scenes += e.scenes.length;
     for (const s of e.scenes) {
       lines += s.lines.length;
       for (const l of s.lines) {
-        if (l.type === 'dialogue') dialogues += 1;
+        if (l.type === 'dialogue') {
+          dialogues += 1;
+          const vt = l.voice_type || 'dialogue';
+          voices[vt] = (voices[vt] || 0) + 1;
+        }
         if (l.type === 'action' || l.type === 'dialogue' || l.type === 'screen_text') {
           visibleChars += String(l.text || '').length;
         }
       }
     }
   }
-  return { episodes: episodes.length, scenes, lines, dialogues, visibleChars };
+  const voiceLines = (voices.inner_monologue || 0) + (voices.voice_over || 0)
+    + (voices.off_screen || 0) + (voices.narration || 0) + (voices.unclear || 0);
+  return { episodes: episodes.length, scenes, lines, dialogues, voiceLines, voices, visibleChars };
 }
 
 /**
@@ -263,7 +314,12 @@ function sceneToText(scene) {
   for (const l of scene.lines) {
     if (l.type === 'action') out.push(`▲${l.text}`);
     else if (l.type === 'dialogue') {
-      const meta = l.raw_meta || [l.voice, l.emotion, l.manner].filter(Boolean).join('，');
+      let meta = l.raw_meta || [l.voice, l.emotion, l.manner].filter(Boolean).join('，');
+      // 声音行（内心独白/旁白/画外音）回写时必须带上标记，否则再次解析会退化成普通对白。
+      if (l.voice_type && l.voice_type !== 'dialogue') {
+        const cls = voiceLine.classifyMeta(meta);
+        if (!cls.type) meta = [meta, l.source_marker || voiceLine.markerForType(l.voice_type)].filter(Boolean).join('，');
+      }
       out.push(meta ? `${l.speaker}（${meta}）："${l.text}"` : `${l.speaker}："${l.text}"`);
     } else if (l.type === 'screen_text') out.push(`（画面文字，${l.style}）\n"${l.text}"`);
     else if (l.type === 'note') out.push(`（${l.text}）`);

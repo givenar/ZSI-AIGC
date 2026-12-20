@@ -168,6 +168,8 @@ dialog [hidden]{display:none!important}
           title="到视频画布确认替换本集内容">替换本集画布</button>
         <button type="button" class="ghost-btn" id="replaceStoryboardCanvasBtn"
           title="选择多个集数后到视频画布确认替换">批量替换</button>
+        <button type="button" class="ghost-btn" id="redetectVoiceLinesBtn"
+          title="从原文补识别内心独白/旁白：只给建议，确认后才写入，可回退">重新识别独白</button>
       </div>
     </div>
     <div class="editor" style="grid-template-rows:1fr">
@@ -177,6 +179,7 @@ dialog [hidden]{display:none!important}
           <div style="display:flex;align-items:center;gap:8px">
             <span class="tag" id="currentSceneName">未选择</span>
             <span class="tag" id="dialogueCharCount" style="display:none;color:#86efac;background:rgba(134,239,172,.1);border-color:rgba(134,239,172,.25)"></span>
+            <span class="tag" id="voiceLineCount" style="display:none;color:#93c5fd;background:rgba(147,197,253,.1);border-color:rgba(147,197,253,.25)"></span>
           </div>
         </div>
         <!-- 内容容器：正常 / 对比 两种状态互斥 -->
@@ -489,6 +492,17 @@ dialog [hidden]{display:none!important}
   <label style="display:block;margin-top:12px">或粘贴内容<textarea id="shotImportRaw" class="full-textarea" style="display:block;width:100%;height:38vh;box-sizing:border-box" spellcheck="false"></textarea></label>
   <p id="shotImportError" role="status" style="color:#f87171;white-space:pre-wrap"></p>
   <div style="display:flex;gap:12px;justify-content:flex-end"><button type="button" class="ghost-btn" id="shotImportCancel">取消</button><button type="button" class="primary-btn" id="shotImportSubmit">检查并预览</button></div>
+</dialog>
+
+<dialog id="voiceLineDialog" style="background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:14px;width:min(680px,92vw);max-height:85vh;padding:22px;box-sizing:border-box">
+  <h2 style="margin-top:0">重新识别独白</h2>
+  <p class="hint">从原文补识别内心独白/旁白。勾选后写入本集剧本；写入前会自动备份，可回退。默认全选，取消勾选可跳过。</p>
+  <div id="voiceLineList" style="max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:13px;line-height:1.7"></div>
+  <p id="voiceLineMsg" role="status" style="color:#fca5a5;white-space:pre-wrap;margin:8px 0 0"></p>
+  <div style="display:flex;gap:12px;justify-content:flex-end;margin-top:12px">
+    <button type="button" class="ghost-btn" id="voiceLineCancel">关闭</button>
+    <button type="button" class="primary-btn" id="voiceLineApply">写入选中项</button>
+  </div>
 </dialog>
 
 <dialog id="replaceStoryboardCanvasDialog" aria-labelledby="replaceStoryboardCanvasTitle"
@@ -1242,6 +1256,7 @@ dialog [hidden]{display:none!important}
         voice: String(row.voice || ''),
         emotion: String(row.emotion || ''),
         dialogue: String(row.dialogue || ''),
+        voice_lines: Array.isArray(row.voice_lines) ? row.voice_lines : [],
         duration: resolvePageShotDuration(row.duration, action, row.dialogue, row),
       };
     };
@@ -1285,6 +1300,7 @@ dialog [hidden]{display:none!important}
             voice: String(shot?.voice || ''),
             emotion: String(shot?.emotion || ''),
             dialogue: String(shot?.dialogue || ''),
+            voice_lines: Array.isArray(shot?.voice_lines) ? shot.voice_lines : [],
             duration: resolvePageShotDuration(shot?.duration, action, shot?.dialogue, shot),
           };
         });
@@ -1371,6 +1387,18 @@ dialog [hidden]{display:none!important}
     lines.push('声音：' + (shot.sound || '无'));
     const narration = String(shot.narration || '').trim();
     if (narration && narration !== '无') lines.push('旁白：' + narration);
+    // 声音行：内心独白/画外音/画外说话必须进视频提示词，并明确是画外音（角色不出声、嘴不动），
+    // 否则视频模型会当成台词让角色开口，导致口型与声音错位。
+    const voiceLines = Array.isArray(shot.voice_lines) ? shot.voice_lines : [];
+    for (const vl of voiceLines) {
+      const vt = String(vl && vl.type || '').toLowerCase();
+      const vtext = String(vl && vl.text || '').trim();
+      if (!vtext) continue;
+      if (vt === 'narration') continue; // 旁白已单独一行
+      if (vt === 'voice_over') lines.push('画外音（V.O.，角色不出声、嘴不动）：' + vtext);
+      else if (vt === 'off_screen') lines.push('画外说话（O.S.，人在画外，画面内人物嘴不动）：' + vtext);
+      else lines.push('内心独白（画外音，角色不出声、嘴不动）：' + vtext);
+    }
     // 台词整行照抄剧本原文（含说话人（声线，情感）："台词"），不额外拆出说话人标注行。
     const dialogue = String(shot.dialogue || '').trim();
     if (dialogue && dialogue !== '无') lines.push('台词：' + dialogue);
@@ -1434,7 +1462,7 @@ dialog [hidden]{display:none!important}
       const f = {
         scene_location: '', time_of_day: '', shot_type: '', camera_angle: '', camera_movement: '',
         composition: '', performance: '', sound: '', narration: '', rhythm: '',
-        actionParts: [], dialogueParts: [], dur: null,
+        actionParts: [], dialogueParts: [], voiceParts: [], dur: null,
       };
       const cleanField = (v, key) => {
         let s = v === '无' ? '' : v;
@@ -1458,6 +1486,14 @@ dialog [hidden]{display:none!important}
           if (tm && f.dur == null) f.dur = parseFloat(tm[1]);
           const sm = bs.match(/景别(?:变化|类型)?[：:]\s*([^｜|]+)/);
           if (sm && !f.shot_type) f.shot_type = sm[1].trim().replace(/（固定镜头）/gu, '').trim();
+          continue;
+        }
+        // 声音行（内心独白/画外音/画外说话）：回灌成 voice_lines，避免编辑后被当成台词或丢失。
+        const vm = bs.match(/^(内心独白|画外音|画外说话|心声)(?:（[^）]*）)?[：:]\s*([\s\S]*)$/u);
+        if (vm) {
+          const vt = vm[1] === '画外音' ? 'voice_over' : (vm[1] === '画外说话' ? 'off_screen' : 'inner_monologue');
+          const vtext = vm[2].trim();
+          if (vtext) f.voiceParts.push({ type: vt, speaker: '', text: vtext, source_marker: vm[1] });
           continue;
         }
         if (take('场景[/／]?地点', 'scene_location') || take('时间', 'time_of_day')
@@ -1486,6 +1522,7 @@ dialog [hidden]{display:none!important}
         camera_angle: f.camera_angle, camera_movement: f.camera_movement,
         composition: f.composition, performance: f.performance,
         sound: f.sound, narration: f.narration, rhythm: f.rhythm,
+        voice_lines: f.voiceParts,
         duration: f.dur == null ? estimateShotSeconds(action, dialogue, f) : clampShotSeconds(f.dur),
       });
     }
@@ -1538,6 +1575,24 @@ dialog [hidden]{display:none!important}
     } else {
       el.style.display = 'none';
     }
+  }
+
+  function updateVoiceLineCount(sceneList) {
+    const el = document.getElementById('voiceLineCount');
+    if (!el) return;
+    let mono = 0;
+    (sceneList || []).forEach((sc) => (sc.shots || []).forEach((sh) => {
+      (Array.isArray(sh.voice_lines) ? sh.voice_lines : []).forEach((vl) => {
+        if (vl && String(vl.text || '').trim() && String(vl.type || '') !== 'narration') mono += 1;
+      });
+    }));
+    const cov = (window.__voiceLineCoverage || {})[String(currentEpisode)] || {};
+    const unassigned = Array.isArray(cov.unassigned) ? cov.unassigned.length : 0;
+    if (!mono && !unassigned) { el.style.display = 'none'; return; }
+    el.textContent = '独白 ' + mono + ' 条' + (unassigned ? '（未分配 ' + unassigned + '）' : '（已全部分配）');
+    el.title = unassigned ? '有声音行未能归属到镜头，请点击「重新识别独白」查看建议并手工分配' : '';
+    el.style.color = unassigned ? '#fca5a5' : '#93c5fd';
+    el.style.display = '';
   }
 
   // ── 自动保存 ────────────────────────────────────────────────────
@@ -1645,6 +1700,57 @@ dialog [hidden]{display:none!important}
       shotImportDialog.showModal();
     } catch (error) { showToast(error.message); }
   };
+
+  // ── 重新识别独白：只从原文补识别，先给建议；确认后写入，写入前服务端自动备份，可回退 ──
+  const voiceLineDialog = document.getElementById('voiceLineDialog');
+  let voiceLineSuggestCache = [];
+  const VOICE_TYPE_LABEL = { inner_monologue: '内心独白', voice_over: '画外音', off_screen: '画外说话', narration: '旁白', unclear: '未确定（按内心独白处理）' };
+  if (voiceLineDialog) {
+    document.getElementById('voiceLineCancel').onclick = () => { try { voiceLineDialog.close(); } catch (_) {} };
+    document.getElementById('redetectVoiceLinesBtn').onclick = async () => {
+      const listEl = document.getElementById('voiceLineList');
+      document.getElementById('voiceLineMsg').textContent = '';
+      listEl.innerHTML = '正在从原文识别…';
+      try {
+        const res = await fetch('/api/voice-lines/redetect', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ project_id: workflowProjectId, episode: currentEpisode }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) throw new Error(data.error || '识别失败');
+        voiceLineSuggestCache = data.suggestions || [];
+        if (!voiceLineSuggestCache.length) {
+          listEl.innerHTML = '<div style="color:#86efac">原文里识别到的声音行都已保留，没有需要补的。</div>';
+        } else {
+          listEl.innerHTML = voiceLineSuggestCache.map((s, i) => `<label style="display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px dashed rgba(255,255,255,.08)">`
+            + `<input type="checkbox" checked data-idx="${i}" style="margin-top:4px">`
+            + `<span><b style="color:#93c5fd">${VOICE_TYPE_LABEL[s.type] || '未确定'}</b>${s.speaker ? ' · ' + escHtml(s.speaker) : ''}`
+            + ` <span style="color:var(--muted)">（${escHtml(s.source_marker || '')}${s.seconds ? '，约 ' + s.seconds + 's' : ''}）</span><br>${escHtml(s.text)}</span></label>`).join('');
+        }
+        voiceLineDialog.showModal();
+      } catch (e) {
+        listEl.innerHTML = '';
+        showToast(e.message || '识别失败');
+      }
+    };
+    document.getElementById('voiceLineApply').onclick = async () => {
+      const msgEl = document.getElementById('voiceLineMsg');
+      const picked = [...document.querySelectorAll('#voiceLineList input[type="checkbox"]:checked')]
+        .map((el) => voiceLineSuggestCache[Number(el.dataset.idx)]).filter(Boolean);
+      if (!picked.length) { msgEl.textContent = '没有勾选任何条目'; return; }
+      try {
+        const res = await fetch('/api/voice-lines/apply', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ project_id: workflowProjectId, episode: currentEpisode, lines: picked }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) throw new Error(data.error || '写入失败');
+        msgEl.textContent = `已写入 ${data.added} 条（备份号 ${data.backup_id || '无'}），请到剧本页核对。`;
+        showToast(`已补写 ${data.added} 条声音行`);
+        setTimeout(() => { try { voiceLineDialog.close(); } catch (_) {} }, 900);
+      } catch (e) { msgEl.textContent = e.message || '写入失败'; }
+    };
+  }
 
   let shotImportPreview = null;
   const resetShotImportPreview = () => {
@@ -2516,6 +2622,7 @@ dialog [hidden]{display:none!important}
   function renderScenes() {
     sceneListEl.innerHTML = '';
     sceneCountEl.textContent = '已分镜 ' + scenes.length + ' 条';
+    updateVoiceLineCount(scenes);
     const totalSec = scenes.reduce((s, sc) => s + effectiveSceneDuration(sc), 0);
     const durEl = document.getElementById('episodeDuration');
     if (!scenes.length) {
@@ -3329,6 +3436,8 @@ dialog [hidden]{display:none!important}
         savedEpisodeFingerprints.clear();
         Object.entries(episodesData).forEach(([ep, rows]) => savedEpisodeFingerprints.set(ep, JSON.stringify(rows)));
         episodeRev = sb.episode_rev || {};
+        // 声音行覆盖度（服务端分镜生成后写入）：未分配条数用于页面提醒，不写回任何数据。
+        window.__voiceLineCoverage = sb.voice_line_coverage || {};
         episodeNums = [...new Set([
           ...Object.keys(episodesData).map(Number),
           ...Object.keys(sd.script_episodes || {}).map(Number),

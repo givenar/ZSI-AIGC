@@ -185,3 +185,33 @@ DELETE FROM global_settings WHERE key='canvas_graph';
 - 图片/视频/音频节点**不真正执行**（`media_execution=false`），只做编排与校验；真实执行需把 `naApi` 的多模态能力抽成 service（见待决策 D-9）。
 - 无限画布前端（拖拽编排）未做；当前通过 REST / MCP / 模板实例化操作图。
 - FFmpeg 云合成与字幕未包含在本次范围（服务器无 ffmpeg）。
+
+## 2026-12-20（R9）· 英文剧本的内心独白/画外音在转换后全部丢失
+
+**分支**：`fix/voice-lines`（基线 `4699fe3`）
+**备份**：`/opt/northaigc/backups/qa-r9-voice-20261220-220751`（naApi、storyboards、scriptContract、promptContracts、novelImportService、voiceTag、剧本/分镜页、`prompts.json`、`data/db/*.db`）
+**报告**：`docs/轮次报告-R9-声音行.md`；缺陷：`docs/BUGS.md` BUG-031
+
+### 根因
+
+- 转剧本提示词明令删除心理活动与内心旁白（`script_write_system` 的「严禁写心理活动 / 不添加内心旁白 / 不要出现括号内心OS」），英文输入还被改写成中文叙述；
+- 分镜数据结构只有 `narration` 与 `dialogue`，内心独白无处安放；
+- 台词解析只认中文 `角色名（…）："台词"`，不认 `NAME (V.O.) / (O.S.) / (thinking) / (CONT'D) / NARRATOR`、斜体/星号思想与 "she thought" 写法；
+- 解析不出来就静默跳过，没有覆盖度自检，也没有"未分配"兜底；前端没有独白展示位，视频提示词只拼旁白/台词。
+
+### 修复
+
+- 新增 `src/services/voiceLineService.js`：声音行类型（dialogue / inner_monologue / voice_over / off_screen / narration / unclear）、多语言识别规则（带版本 `voice-lines-1.0.0`，可被 `config/voice-line-rules.json` 扩展）、时长估算、覆盖度自检、提示词口径（画外音、嘴不动）。规则是模式数据，不含任何项目/人名/台词。
+- `scriptContract.js`：识别 `NAME (V.O.)` 等提示行与括号标记类型；声音行回写保留标记，再解析不退化；统计新增 `voiceLines`。
+- `naApi.js`：分镜 HARD_RULES 强制 `voice_lines`（原文逐字、不得进 dialogue、纯独白配反应/空镜、按字数估时长）；读取时兼容旧数据（从 dialogue 括号标记补齐，不写库）；生成后覆盖度自检 + 漏项自动补分配 + 「未分配」记录；`stripDialogueForAssets` 补认英文提示行与新标记（不影响声音行数据）；新增 `/api/voice-lines/redetect|apply|rollback`。
+- `novelImportService.js`：转剧本后再扫原文，把漏掉的独白/旁白逐字补回并标「未分配」，结果返回 `voice_added`。
+- 提示词：`script_write_system` 改为「内心独白/旁白必须保留为声音行」+「输出语言与原文一致，不翻译不改写」；`storyboard_generate` 输出字段补 `voice_lines`。
+- 前端：分镜页视频提示词新增「内心独白/画外音/画外说话（角色不出声、嘴不动）」、独白统计标签、「重新识别独白」建议弹窗；剧本页新增「重新识别独白」与声音行计数。
+
+### 验证
+
+- 单元 `tests/unit/voice_lines_r9.cjs`（9 份样本，3 份验证集）：召回 **100%**（25/25）、类型准确 **100%**、改写 0、误判 0；剧本解析/回写、覆盖度自检、规则无写死内容均通过。
+- 端到端（真实转换）：3 份英文样本转剧本后 `missing=0`；`en_screenplay` 分镜 19 块 70 镜，原文 4 条独白全部保留（含 1 条按语义拆分），视频提示词含「嘴不动」口径。
+- 存量「重新识别独白」：识别 3 条 → 写入（返回备份号）→ 回退后逐字一致。
+- 真实视频抽样：MiniMax-H3 480P 4s（扣 46.5 积分），提示词含内心独白，抽帧人物嘴唇闭合、无说话口型。
+- 冒烟：新增 3 项独白用例通过；唯一失败仍为既有的「积分流水=余额」（最近 50 条限制）。
