@@ -9861,6 +9861,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       if (cls && cls.kind === 'line' && cls.type && cls.type !== 'dialogue') {
         out.push({
           type: cls.type,
+          sub_type: cls.sub_type || '',
           speaker: cls.speaker || '',
           text: cls.text || '',
           source_marker: cls.marker || '',
@@ -10421,8 +10422,9 @@ ${String(text).slice(0, 30000)}`;
 - 景别有节奏变化，相邻镜头不重复；必须有建立镜头、反应镜头、插入特写，对话/对峙用过肩或 POV。
 - 【近景固定拍摄】景别为近景、特写、大特写时一律固定机位，camera_movement 写「固定」，不得推拉摇移；运镜只在中景以上的建立/跟随镜头里按动机使用。
 - 【空台词不写】narration（旁白）、dialogue（台词）为空时一律输出空字符串 ""，禁止写「无」「无台词」「无旁白」等占位文字；有台词时整行照抄。
-- 【声音行·强制】剧本里带「内心独白 / 心声 / V.O. / O.S. / 画外音 / 旁白」标记的行，必须落到 voice_lines 数组：{"type":"inner_monologue|voice_over|off_screen|narration|unclear","speaker":"归属角色","text":"原文逐字","source_marker":"识别依据"}；没有声音行输出 []。text 保持原文语言逐字照抄，禁止翻译、改写、概括；判不准类型写 "unclear"（按内心独白保留），不得丢弃。
-- 【独白不是台词】内心独白、旁白不得写进 dialogue；dialogue 只放角色对别人说出口的台词。独白很长时按语义分句分散到相邻镜头，每条独白都必须留在某个镜头的 voice_lines 里。
+- 【声音行·强制】剧本里带画外音（V.O./VO，声音不属于画面空间、场景里的角色听不到）或画外说话（O.S./O.C.，人在场景内但不在镜头里、角色能听到）标记的行，必须落到 voice_lines 数组：{"type":"dialogue|voice_over|off_screen","sub_type":"inner_monologue|narration|remote_voice|flashback_voice|unclear","speaker":"归属角色","text":"原文逐字","source_marker":"识别依据"}；没有声音行输出 []。text 保持原文语言逐字照抄，禁止翻译、改写、概括；判不准类型写 "unclear"（按画外音保留），不得丢弃。
+- 【V.O. 与 O.S. 不能混】V.O.=画外音（内心独白/旁白/电话广播等远端声音/回忆声），场景里的角色听不到，不进 dialogue；O.S.=画外说话，人在场景里但不在画面内，剧中人能听到。中文剧本里的 OS 含义不固定，判不准写 voice_over + unclear 并保留。
+- 【独白不是台词】画外音、旁白不得写进 dialogue；dialogue 只放角色对别人说出口、且人在画面内的台词。独白很长时按语义分句分散到相邻镜头，每条独白都必须留在某个镜头的 voice_lines 里。
 - 【为独白配画】只有独白、没有台词的镜头，画面要给人物反应、特写或环境空镜，并在 description 写明「为独白配画」。
 - 【独白时长】独白按中文约 3~4 字/秒、英文约 2~3 词/秒估算朗读时长；独白超过所在块时长时拆到相邻镜头或延长块，不得截断文本。
 - 动作戏按起势→蓄力→出手→冲击→反应→余波一招一式拆开，关键动作至少 3 镜，冲击接触点 1~1.5s。

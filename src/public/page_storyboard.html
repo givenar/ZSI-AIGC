@@ -1387,17 +1387,21 @@ dialog [hidden]{display:none!important}
     lines.push('声音：' + (shot.sound || '无'));
     const narration = String(shot.narration || '').trim();
     if (narration && narration !== '无') lines.push('旁白：' + narration);
-    // 声音行：内心独白/画外音/画外说话必须进视频提示词，并明确是画外音（角色不出声、嘴不动），
+    // 声音行：画外音（V.O.）与画外说话（O.S.）必须进视频提示词，并写清"角色不出声、嘴不动"，
     // 否则视频模型会当成台词让角色开口，导致口型与声音错位。
     const voiceLines = Array.isArray(shot.voice_lines) ? shot.voice_lines : [];
     for (const vl of voiceLines) {
       const vt = String(vl && vl.type || '').toLowerCase();
+      const vs = String(vl && vl.sub_type || '').toLowerCase();
       const vtext = String(vl && vl.text || '').trim();
       if (!vtext) continue;
-      if (vt === 'narration') continue; // 旁白已单独一行
-      if (vt === 'voice_over') lines.push('画外音（V.O.，角色不出声、嘴不动）：' + vtext);
-      else if (vt === 'off_screen') lines.push('画外说话（O.S.，人在画外，画面内人物嘴不动）：' + vtext);
-      else lines.push('内心独白（画外音，角色不出声、嘴不动）：' + vtext);
+      if (vt === 'off_screen') lines.push('画外说话（O.S.，人在场景内但在画面外，剧中人能听到，画面内人物嘴不动）：' + vtext);
+      else if (vt === 'dialogue') continue; // 对白走下面的台词行
+      else if (vs === 'narration' || vt === 'narration') { /* 旁白已由 narration 行输出 */ if (!narration) lines.push('旁白（画外音 V.O.，叙述者不出镜、人物嘴不动）：' + vtext); }
+      else if (vs === 'remote_voice') lines.push('画外音·远端（V.O.，电话/广播/录音里的声音，不在画面空间内，人物嘴不动）：' + vtext);
+      else if (vs === 'flashback_voice') lines.push('画外音·回忆声（V.O.，回忆/闪回/梦境中的声音，人物嘴不动）：' + vtext);
+      else if (vs === 'inner_monologue' || vt === 'inner_monologue') lines.push('内心独白（画外音 V.O.，角色不出声、嘴不动）：' + vtext);
+      else lines.push('画外音（V.O.，不属于画面空间、角色听不到，嘴不动）：' + vtext);
     }
     // 台词整行照抄剧本原文（含说话人（声线，情感）："台词"），不额外拆出说话人标注行。
     const dialogue = String(shot.dialogue || '').trim();
@@ -1488,12 +1492,20 @@ dialog [hidden]{display:none!important}
           if (sm && !f.shot_type) f.shot_type = sm[1].trim().replace(/（固定镜头）/gu, '').trim();
           continue;
         }
-        // 声音行（内心独白/画外音/画外说话）：回灌成 voice_lines，避免编辑后被当成台词或丢失。
-        const vm = bs.match(/^(内心独白|画外音|画外说话|心声)(?:（[^）]*）)?[：:]\s*([\s\S]*)$/u);
+        // 声音行（画外音 V.O./画外说话 O.S.）：回灌成 voice_lines，避免编辑后被当成台词或丢失。
+        const vm = bs.match(/^(内心独白|画外音[·・]?[^（(：:]*|画外说话|心声)(?:（[^）]*）)?[：:]\s*([\s\S]*)$/u);
         if (vm) {
-          const vt = vm[1] === '画外音' ? 'voice_over' : (vm[1] === '画外说话' ? 'off_screen' : 'inner_monologue');
+          const kind = vm[1];
           const vtext = vm[2].trim();
-          if (vtext) f.voiceParts.push({ type: vt, speaker: '', text: vtext, source_marker: vm[1] });
+          if (vtext) {
+            let type = 'voice_over';
+            let sub = 'unclear';
+            if (kind.startsWith('画外说话')) type = 'off_screen';
+            else if (kind.includes('内心') || kind.includes('心声')) sub = 'inner_monologue';
+            else if (kind.includes('远端')) sub = 'remote_voice';
+            else if (kind.includes('回忆')) sub = 'flashback_voice';
+            f.voiceParts.push({ type, sub_type: type === 'voice_over' ? sub : '', speaker: '', text: vtext, source_marker: kind });
+          }
           continue;
         }
         if (take('场景[/／]?地点', 'scene_location') || take('时间', 'time_of_day')
@@ -1583,7 +1595,13 @@ dialog [hidden]{display:none!important}
     let mono = 0;
     (sceneList || []).forEach((sc) => (sc.shots || []).forEach((sh) => {
       (Array.isArray(sh.voice_lines) ? sh.voice_lines : []).forEach((vl) => {
-        if (vl && String(vl.text || '').trim() && String(vl.type || '') !== 'narration') mono += 1;
+        if (!vl || !String(vl.text || '').trim()) return;
+        const vt = String(vl.type || '').toLowerCase();
+        const vs = String(vl.sub_type || '').toLowerCase();
+        // 独白口径：画外音里除「叙述旁白」以外的都算（内心独白/未定/远端/回忆）；旁白与画外说话单独统计。
+        if (vt === 'off_screen' || vt === 'dialogue' || vt === 'narration') return;
+        if (vt === 'voice_over' && vs === 'narration') return;
+        mono += 1;
       });
     }));
     const cov = (window.__voiceLineCoverage || {})[String(currentEpisode)] || {};

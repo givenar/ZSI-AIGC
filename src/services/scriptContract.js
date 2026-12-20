@@ -162,15 +162,25 @@ function parseScript(text) {
       let re;
       try { re = new RegExp(cue.pattern, cue.flags || ''); } catch (e) { continue; }
       const m = line.match(re);
-      if (m) { cueHit = { type: cue.type, speaker: (m[1] || '').trim(), marker: cue.marker || voiceLine.markerForType(cue.type) }; break; }
+      if (m) {
+        cueHit = {
+          type: cue.type, sub_type: cue.sub_type || '',
+          speaker: (m[1] || '').trim(),
+          marker: cue.marker || voiceLine.markerForType(cue.type, cue.sub_type),
+        };
+        break;
+      }
     }
     if (cueHit) { pendingVoiceCue = cueHit; continue; }
     if (pendingVoiceCue) {
       const body = line.replace(/^["“「『']|["”』』']$/g, '').trim();
       if (body) {
+        const sub = pendingVoiceCue.sub_type
+          || (pendingVoiceCue.type === 'voice_over' ? voiceLine.inferSubTypeFromText(body) : '');
         sc.lines.push({
           type: 'dialogue',
           voice_type: pendingVoiceCue.type,
+          voice_sub_type: sub,
           source_marker: pendingVoiceCue.marker,
           speaker: pendingVoiceCue.speaker,
           voice: '',
@@ -215,13 +225,15 @@ function parseScript(text) {
       continue;
     }
 
-    // 5) 台词
+    // 5) 台词（含画外音 V.O. / 画外说话 O.S.：类型与子类型分开存，旧数据兼容）
     const mDlgParen = line.match(DIALOGUE_PAREN);
     if (mDlgParen) {
-      const meta = voiceLine.classifyMeta(mDlgParen[2]);
+      const meta = voiceLine.classifyMeta(mDlgParen[2], mDlgParen[3]);
+      const sub = meta.sub_type || (meta.type === 'voice_over' ? voiceLine.inferSubTypeFromText(mDlgParen[3]) : '');
       sc.lines.push({
         type: 'dialogue',
         voice_type: meta.type || 'dialogue',
+        voice_sub_type: sub,
         source_marker: meta.marker || '',
         speaker: mDlgParen[1].trim(),
         ...parseDialogueMeta(mDlgParen[2]),
@@ -235,6 +247,7 @@ function parseScript(text) {
       sc.lines.push({
         type: 'dialogue',
         voice_type: 'dialogue',
+        voice_sub_type: '',
         source_marker: '',
         speaker: mDlgPlain[1].trim(),
         voice: '',
@@ -290,8 +303,10 @@ function scriptStats(episodes) {
       for (const l of s.lines) {
         if (l.type === 'dialogue') {
           dialogues += 1;
-          const vt = l.voice_type || 'dialogue';
-          voices[vt] = (voices[vt] || 0) + 1;
+          // 统计键：画外音按子类型（内心独白/旁白/远端/回忆/未定）分桶，其余按类型；
+          // 旧数据只有 voice_type（inner_monologue/narration）时也能直接归桶。
+          const key = l.voice_sub_type || (l.voice_type && l.voice_type !== 'dialogue' ? l.voice_type : 'dialogue');
+          voices[key] = (voices[key] || 0) + 1;
         }
         if (l.type === 'action' || l.type === 'dialogue' || l.type === 'screen_text') {
           visibleChars += String(l.text || '').length;
@@ -299,8 +314,8 @@ function scriptStats(episodes) {
       }
     }
   }
-  const voiceLines = (voices.inner_monologue || 0) + (voices.voice_over || 0)
-    + (voices.off_screen || 0) + (voices.narration || 0) + (voices.unclear || 0);
+  const voiceLines = (voices.inner_monologue || 0) + (voices.voice_over || 0) + (voices.off_screen || 0)
+    + (voices.narration || 0) + (voices.remote_voice || 0) + (voices.flashback_voice || 0) + (voices.unclear || 0);
   return { episodes: episodes.length, scenes, lines, dialogues, voiceLines, voices, visibleChars };
 }
 
@@ -315,10 +330,12 @@ function sceneToText(scene) {
     if (l.type === 'action') out.push(`▲${l.text}`);
     else if (l.type === 'dialogue') {
       let meta = l.raw_meta || [l.voice, l.emotion, l.manner].filter(Boolean).join('，');
-      // 声音行（内心独白/旁白/画外音）回写时必须带上标记，否则再次解析会退化成普通对白。
+      // 声音行（画外音 V.O./画外说话 O.S.）回写时必须带上标记，否则再次解析会退化成普通对白。
       if (l.voice_type && l.voice_type !== 'dialogue') {
-        const cls = voiceLine.classifyMeta(meta);
-        if (!cls.type) meta = [meta, l.source_marker || voiceLine.markerForType(l.voice_type)].filter(Boolean).join('，');
+        const cls = voiceLine.classifyMeta(meta, l.text);
+        if (!cls.type) {
+          meta = [meta, l.source_marker || voiceLine.markerForType(l.voice_type, l.voice_sub_type)].filter(Boolean).join('，');
+        }
       }
       out.push(meta ? `${l.speaker}（${meta}）："${l.text}"` : `${l.speaker}："${l.text}"`);
     } else if (l.type === 'screen_text') out.push(`（画面文字，${l.style}）\n"${l.text}"`);

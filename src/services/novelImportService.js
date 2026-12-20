@@ -220,7 +220,14 @@ async function summarizeEpisodeToScript(db, log, {
       .slice(0, 20);
     if (missing.length) {
       // 补回的行标注「未分配」：类型仍是声音行，但前端能明确看出这行还没归属到具体镜头/人物。
-      const add = missing.map((m) => `${m.speaker || '角色'}（${m.type === 'narration' ? '旁白' : '内心独白'}，未分配）："${m.text}"`);
+      const markerOf = (m) => {
+        if (m.type === 'off_screen') return '画外说话';
+        if (m.sub_type === 'narration') return '旁白';
+        if (m.sub_type === 'remote_voice') return '画外音·电话';
+        if (m.sub_type === 'flashback_voice') return '画外音·回忆';
+        return '内心独白';
+      };
+      const add = missing.map((m) => `${m.speaker || '角色'}（${markerOf(m)}，未分配）："${m.text}"`);
       normalized.script = `${normalized.script.replace(/\s+$/u, '')}\n${add.join('\n')}\n`;
       voiceAdded = add.length;
       log.warnw?.('[小说导入] 已补回被漏掉的声音行', { episode: episodeNumber, added: voiceAdded, missing: cov.missing.length });

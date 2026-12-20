@@ -215,3 +215,13 @@ DELETE FROM global_settings WHERE key='canvas_graph';
 - 存量「重新识别独白」：识别 3 条 → 写入（返回备份号）→ 回退后逐字一致。
 - 真实视频抽样：MiniMax-H3 480P 4s（扣 46.5 积分），提示词含内心独白，抽帧人物嘴唇闭合、无说话口型。
 - 冒烟：新增 3 项独白用例通过；唯一失败仍为既有的「积分流水=余额」（最近 50 条限制）。
+
+## 2026-12-20（R9 补充）· V.O. 画外音术语与类型体系修订（voice-lines-2.0.0）
+
+- 术语入配置与文档：V.O./VO=画外音（不属于画面空间，角色听不到，含内心独白/叙述旁白/远端声音/回忆声）；O.S./O.C.=画外说话（人在场景内、不在镜头内，剧中人听得到）；中文剧本 OS 含义不定，判不出标 unclear 并保留。配置：`/opt/northaigc/config/voice-line-rules.json`，文档：`docs/术语-V.O.-画外音.md`。
+- 类型调整：`dialogue` / `voice_over`（子类型 inner_monologue、narration、remote_voice、flashback_voice、unclear）/ `off_screen`；旧 `inner_monologue`、`narration` 平级类型读取时自动映射，不改历史数据。
+- 识别：V.O. 变体（V.O./V.O/VO/V/O/(VO)/（VO）/(voice over)/(voiceover)/(voice-over)/V.O. (CONT'D)/NAME (V.O., whispering)/NAME (CONT'D) (V.O.)）全部识别；只认角色名后的括号扩展或独立括号标记；O.S. 按语言区分。
+- 提示词：转剧本与分镜 HARD_RULES 改用新口径（V.O. 与 O.S. 不能混、独白不得进 dialogue、子类型写清）。
+- 前端分镜视频提示词按类型/子类型分别输出（画外音/旁白/远端/回忆/画外说话，统一「嘴不动」）。
+- 评测：10 份样本（新增 variants_vo.txt），32 条标注，召回 100%、类型+子类型 100%、误判 0、改写 0；真实转换复测 3 份样本 missing 全 0。
+- 冒烟 22/23（唯一失败仍是既有「积分流水=余额」最近 50 条限制）。

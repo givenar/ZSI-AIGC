@@ -2,63 +2,83 @@
 /**
  * 声音行（voice line）识别与保留服务
  *
- * 目标：把「对白 / 内心独白 / 旁白（画外音） / 画外说话 / 叙述」当作同一类数据的不同类型来处理，
- * 任何语言、任何剧本/小说写法都不得把内心独白静默丢弃。
+ * 术语（voice-lines-2.0.0）：
+ * - dialogue 对白：角色在场景里说出口、场景里的人能听到，且人在画面内。
+ * - voice_over 画外音（V.O. / VO）：声音不属于画面中的物理空间，观众能听到、场景里的角色听不到。
+ *   子类型 sub_type：inner_monologue 内心独白 / narration 叙述旁白 / remote_voice 电话广播录音等远端声音 /
+ *   flashback_voice 回忆闪回梦境中的声音 / unclear 无法判断。
+ * - off_screen 画外说话（O.S. / O.C.）：说话人在场景里但不在镜头内，场景里的人能听到。
+ * - 中文剧本里的「OS」常被用来表示画外音/内心独白，与英文 O.S. 含义不同：中文语境下无法确定时标 unclear 并保留。
  *
  * 设计要点：
  * 1. 规则是「模式 + 示例」的数据，不针对任何具体剧本、台词或人名；
  * 2. 规则带版本号，可被 /opt/northaigc/config/voice-line-rules.json 覆盖扩展（新增语言/写法不用改代码）；
  * 3. 识别结果保留 source_marker（识别依据）与原文位置，便于核对与排查；
  * 4. 文本一律保持原文语言、原样保存，不做翻译、改写、总结；
- * 5. 默认不丢：无法区分时标 unclear，并按内心独白保留。
+ * 5. 默认不丢：无法区分时标 unclear，并按画外音保留；旧数据（inner_monologue / narration 平级类型）兼容读取。
  */
 
 const fs = require('fs');
 
-const RULES_VERSION = 'voice-lines-1.0.0';
+const RULES_VERSION = 'voice-lines-2.0.0';
 const RULES_PATH = process.env.NA_VOICE_RULES || '/opt/northaigc/config/voice-line-rules.json';
 
-const VOICE_TYPES = ['dialogue', 'inner_monologue', 'voice_over', 'off_screen', 'narration', 'unclear'];
+const VOICE_TYPES = ['dialogue', 'voice_over', 'off_screen'];
+const VOICE_SUBTYPES = ['inner_monologue', 'narration', 'remote_voice', 'flashback_voice', 'unclear'];
 
-/** 类型标记（放在台词括号/行首标记里时用于判定声音行类型）
- * 顺序即优先级：画外说话要排在画外音前面，否则「画外说话」会被「画外音」先吃掉。
- */
-const TYPE_MARKERS = [
-  { type: 'inner_monologue', re: /内心独白|内心|心声|心里话|心理活动|脑海中|暗道|心想|暗自|默默(?:地想|想)|自言自语|monologue|inner[\s-]?(?:voice|thought)|thinking|thought|muse|心の声|モノローグ|独白|속마음|독백|혼잣말/i },
-  { type: 'narration', re: /旁白|解说|叙述|画外解说|narration|narrator|ナレーション|내레이션/i },
-  { type: 'off_screen', re: /画外说话|画外人声|场外|off[\s-]?screen|\bOS\b|\bO\.?S\.?\b|\bO\.?C\.?\b/i },
-  { type: 'voice_over', re: /画外音|voice[\s-]?over|voiceover|\bVO\b|\bV\.?O\.?\b/i },
-];
-
-/** 声音行类型的中文展示名 */
+/** 类型展示名（前端/提示词共用） */
 const TYPE_LABELS = {
   dialogue: '对白',
+  voice_over: '画外音（V.O.）',
+  off_screen: '画外说话（O.S.）',
+};
+const SUBTYPE_LABELS = {
   inner_monologue: '内心独白',
-  voice_over: '画外音',
-  off_screen: '画外说话',
   narration: '旁白',
-  unclear: '未确定（按内心独白处理）',
+  remote_voice: '远端声音',
+  flashback_voice: '回忆/闪回声',
+  unclear: '未确定（按画外音保留）',
 };
 
+/** 术语表：写入配置库与文档，带版本号，便于全站统一口径 */
+const GLOSSARY = {
+  version: RULES_VERSION,
+  VO: 'Voice Over 画外音：声音不属于画面物理空间，观众听到、场景里的角色听不到；包含内心独白、叙述旁白、电话/广播/录音等远端声音、回忆闪回梦境中的声音。',
+  OS_EN: 'O.S. / O.C.（英文剧本）：说话人在场景里但不在镜头内，场景里的人能听到；不等于内心独白，也不等于 V.O.。',
+  OS_ZH: '中文剧本的 OS：常用来表示画外音/内心独白，与英文 O.S. 含义不同；依据文本语言、项目设置、上下文（有无其他角色回应）判定，无法确定时标 unclear 并保留。',
+  types: VOICE_TYPES,
+  sub_types: VOICE_SUBTYPES,
+};
+
+/** 规则数据（可被外部配置扩展） */
 const DEFAULT_RULES = {
   version: RULES_VERSION,
-  // 剧本行：说话人（括号标记）："台词" —— 括号里出现标记词即判定为该类声音行
-  scriptMeta: TYPE_MARKERS.map((m) => ({ type: m.type, pattern: m.re.source, flags: m.re.flags })),
-  // 独立提示行：NAME (V.O.) / NAME (O.S.) / NAME (thinking) —— 下一行是台词
-  cuePatterns: [
-    { type: 'voice_over', pattern: "^\\s*([A-Za-z][A-Za-z .'\\-]{0,30})\\s*\\(\\s*(V\\.?O\\.?|VOICE ?OVER|NARRATOR)\\s*\\)\\s*$", flags: 'i', marker: 'V.O.' },
-    { type: 'off_screen', pattern: "^\\s*([A-Za-z][A-Za-z .'\\-]{0,30})\\s*\\(\\s*(O\\.?S\\.?|O\\.?C\\.?|OFF ?SCREEN)\\s*\\)\\s*$", flags: 'i', marker: 'O.S.' },
-    { type: 'inner_monologue', pattern: "^\\s*([A-Za-z][A-Za-z .'\\-]{0,30})\\s*\\(\\s*(THINKING|INTERNAL|INNER VOICE|THOUGHT)\\s*\\)\\s*$", flags: 'i', marker: '(thinking)' },
-    { type: 'inner_monologue', pattern: '^\\s*([^\\s（(]{1,16}?)\\s*[（(]\\s*(内心独白|心声|心想|暗道|OS|心の声|モノローグ|속마음)\\s*[）)]\\s*$', flags: '', marker: '（内心独白）' },
-    { type: 'narration', pattern: '^\\s*(NARRATOR|NARRATION|旁白|解说)\\s*$', flags: 'i', marker: '旁白' },
-    // 好莱坞剧本常见：角色名单独一行（全大写），下一行起是台词；(CONT'D) 表示台词续写。
-    { type: 'dialogue', pattern: "^\\s*([A-Z][A-Z'.-]{1,20}(?:\\s+[A-Z][A-Z'.-]{1,20}){0,3})\\s*(\\(\\s*CONT'?D\\s*\\))?\\s*$", flags: '', marker: '剧本角色提示' },
+  glossary: GLOSSARY,
+  // 剧本行/括号标记：「模式 + 目标类型」，顺序即优先级。
+  scriptMeta: [
+    { type: 'voice_over', sub_type: 'flashback_voice', marker: '回忆/闪回', pattern: '回忆|闪回|梦境|梦中的声音|画外回忆|flashback|memory|dream|echo', flags: 'i' },
+    { type: 'voice_over', sub_type: 'remote_voice', marker: '远端声音', pattern: '电话|听筒|手机里|广播|电台|录音|对讲|无线电|视频通话|免提|phone|telephone|radio|recording|intercom|voicemail|speakerphone', flags: 'i' },
+    { type: 'voice_over', sub_type: 'inner_monologue', marker: '内心独白', pattern: '内心独白|内心|心声|心里话|心理活动|脑海中|暗道|心想|暗自|默默(?:地想|想)|自言自语|monologue|inner[\\s-]?(?:voice|thought)|thinking|thought|muse|心の声|モノローグ|独白|속마음|독백|혼잣말', flags: 'i' },
+    { type: 'voice_over', sub_type: 'narration', marker: '旁白', pattern: '旁白|解说|叙述|画外解说|narration|narrator|ナレーション|내레이션', flags: 'i' },
+    { type: 'off_screen', sub_type: '', marker: '画外说话（O.S.）', pattern: '画外说话|画外人声|场外|off[\\s-]?screen', flags: 'i' },
   ],
-  // 行内声音标记：旁白：xxx / 画外音：xxx / INNER: xxx
+  // V.O. / O.S. 的变体写法（容忍大小写、空格、点号、斜杠、全半角）
+  cuePatterns: [
+    { type: 'voice_over', sub_type: '', pattern: "^\\s*([A-Za-z][A-Za-z .'\\-]{0,30}(?:\\s*\\([^)]*\\))?)\\s*\\(([^)]*\\bV\\s*[.\\/／]?\\s*O\\.?\\b[^)]*)\\)\\s*$", flags: 'i', marker: 'V.O.' },
+    { type: 'voice_over', sub_type: '', pattern: "^\\s*([A-Za-z][A-Za-z .'\\-]{0,30}(?:\\s*\\([^)]*\\))?)\\s*\\(([^)]*voice[\\s-]?over[^)]*)\\)\\s*$", flags: 'i', marker: 'voice over' },
+    { type: 'off_screen', sub_type: '', pattern: "^\\s*([A-Za-z][A-Za-z .'\\-]{0,30}(?:\\s*\\([^)]*\\))?)\\s*\\(([^)]*\\bO\\s*[.\\/／]\\s*[SC]\\.?\\b[^)]*)\\)\\s*$", flags: 'i', marker: 'O.S.' },
+    { type: 'voice_over', sub_type: 'inner_monologue', pattern: "^\\s*([A-Za-z][A-Za-z .'\\-]{0,30})\\s*\\(\\s*(THINKING|INTERNAL|INNER VOICE|THOUGHT)\\s*\\)\\s*$", flags: 'i', marker: '(thinking)' },
+    { type: 'voice_over', sub_type: 'inner_monologue', pattern: '^\\s*([^\\s（(]{1,16}?)\\s*[（(]\\s*(内心独白|心声|心想|暗道|心の声|モノローグ|속마음)\\s*[）)]\\s*$', flags: '', marker: '（内心独白）' },
+    { type: 'voice_over', sub_type: 'narration', pattern: '^\\s*(NARRATOR|NARRATION|旁白|解说)\\s*$', flags: 'i', marker: '旁白' },
+    // 好莱坞剧本常见：角色名单独一行（全大写），下一行起是台词；(CONT'D) 表示台词续写。
+    { type: 'dialogue', sub_type: '', pattern: "^\\s*([A-Z][A-Z'.-]{1,20}(?:\\s+[A-Z][A-Z'.-]{1,20}){0,3})\\s*(\\(\\s*CONT'?D\\s*\\))?\\s*$", flags: '', marker: '剧本角色提示' },
+  ],
+  // 行内声音标记：旁白：xxx / 画外音(V.O.)：xxx / INNER: xxx
   inlineMarkers: [
-    { type: 'narration', pattern: '^\\s*(?:旁白|解说|画外解说|NARRATION|NARRATOR)\\s*[：:]\\s*(.+)$', flags: 'i', marker: '旁白：' },
-    { type: 'voice_over', pattern: '^\\s*(?:画外音|VO|V\\.O\\.|VOICE ?OVER)\\s*[：:]\\s*(.+)$', flags: 'i', marker: '画外音：' },
-    { type: 'inner_monologue', pattern: '^\\s*(?:内心独白|心声|OS|INNER(?: VOICE)?|THOUGHT)\\s*[：:]\\s*(.+)$', flags: 'i', marker: '内心独白：' },
+    { type: 'voice_over', sub_type: 'narration', pattern: '^\\s*(?:旁白|解说|画外解说|NARRATION|NARRATOR)\\s*[：:]\\s*(.+)$', flags: 'i', marker: '旁白：' },
+    { type: 'voice_over', sub_type: 'inner_monologue', pattern: '^\\s*(?:内心独白|心声|INNER(?: VOICE)?|THOUGHT)\\s*[：:]\\s*(.+)$', flags: 'i', marker: '内心独白：' },
+    { type: 'voice_over', sub_type: '', pattern: '^\\s*(?:画外音|VO|V\\.?O\\.?|VOICE[\\s-]?OVER)\\s*[：:]\\s*(.+)$', flags: 'i', marker: '画外音：' },
+    { type: 'voice_over', sub_type: '', pattern: '^\\s*(?:OS)\\s*[：:]\\s*(.+)$', flags: 'i', marker: 'OS：' },
   ],
   // 斜体 / 星号 / 下划线包裹的思想（小说写法）：整行强调 + 行内强调两种
   emphasisThought: {
@@ -73,14 +93,13 @@ const DEFAULT_RULES = {
     flags: 'gi',
     marker: 'thought 动词',
   },
-  // 中文思想动词（心想 / 暗道 / 脑海里 …）
+  // 中文/日韩思想动词（心想 / 暗道 / 脑海里 …）
   thoughtVerbsZh: {
     pattern: '(心想|心中想|心里想|心里[^。！？\\n]{0,6}想|暗想|暗道|暗自想|默默想|脑海里|脑子里|心里嘀咕|自言自语道?|心の声|モノローグ|속마음)',
     flags: 'g',
     marker: '心理动词',
   },
-  // 不带引号的自由间接引语（保守）：整段无引号，且出现「仿佛/似乎 + 心理动词」时不猜；
-  // 仅在段首出现明显的心理视角词时，整段按内心独白候选保留，交由模型/用户确认。
+  // 自由间接引语（保守）：只标候选，交由模型/用户确认，绝不丢弃
   freeIndirect: {
     pattern: '^\\s*(?:他|她|我|They|He|She|I)\\s*(?:只)?(?:觉得|感到|意识到|明白|知道|记得|想起)\\b',
     flags: 'gm',
@@ -93,22 +112,21 @@ let _rulesCache = null;
 /** 合并默认规则与外部配置文件（外部文件可覆盖/追加，用于扩展语言与写法） */
 function loadRules() {
   if (_rulesCache) return _rulesCache;
-  let rules = JSON.parse(JSON.stringify(DEFAULT_RULES));
+  const rules = JSON.parse(JSON.stringify(DEFAULT_RULES));
   try {
     if (fs.existsSync(RULES_PATH)) {
       const ext = JSON.parse(fs.readFileSync(RULES_PATH, 'utf8'));
       if (ext && typeof ext === 'object') {
-        // 允许整体覆盖 version，以及按 key 追加（数组）或替换（对象）
         if (ext.version) rules.version = String(ext.version);
         for (const key of Object.keys(ext)) {
           if (key === 'version') continue;
           if (Array.isArray(ext[key]) && Array.isArray(rules[key])) rules[key] = rules[key].concat(ext[key]);
+          else if (key === 'glossary' && ext.glossary && typeof ext.glossary === 'object') rules.glossary = { ...rules.glossary, ...ext.glossary };
           else rules[key] = ext[key];
         }
       }
     }
   } catch (e) {
-    // 配置写坏时退回默认规则，绝不让识别整体失效
     rules.load_error = String(e.message || e);
   }
   _rulesCache = rules;
@@ -123,26 +141,72 @@ function compact(s) {
   return String(s == null ? '' : s).replace(/[\s\u3000]+/g, ' ').trim();
 }
 
-function detectTypeFromMeta(meta) {
-  const text = String(meta || '');
-  if (!text) return { type: '', marker: '' };
-  for (const item of loadRules().scriptMeta || []) {
-    let re;
-    try { re = new RegExp(item.pattern, item.flags || 'i'); } catch (e) { continue; }
-    const m = text.match(re);
-    if (m) return { type: item.type, marker: m[0] };
-  }
-  return { type: '', marker: '' };
+function hasCjk(text) {
+  return /[\u3040-\u30ff\u4e00-\u9fa5\uac00-\ud7af]/.test(String(text || ''));
 }
 
-function markerForType(type) {
-  return {
-    inner_monologue: '内心独白',
-    voice_over: '画外音（V.O.）',
-    off_screen: '画外说话（O.S.）',
-    narration: '旁白',
-    unclear: '未确定',
-  }[type] || '';
+/** 把标记文本里的 V.O./VO/V/O/O.S./O.C./voice over 统一成可判定的 token */
+function normalizeMarkerToken(text) {
+  let s = String(text || '').toUpperCase();
+  s = s.replace(/[．。]/g, '.');
+  s = s.replace(/\bV\s*[.\/／]\s*O\.?(?![A-Z])/g, 'VO');
+  s = s.replace(/\bV\s+O(?![A-Z])/g, 'VO');
+  s = s.replace(/\bO\s*[.\/／]\s*S\.?(?![A-Z])/g, 'OS');
+  s = s.replace(/\bO\s*[.\/／]\s*C\.?(?![A-Z])/g, 'OC');
+  s = s.replace(/VOICE[\s\-_/]*OVER/g, 'VO');
+  return s;
+}
+
+/** 从括号标记/来源标记里判定类型与子类型
+ * @param {string} meta 括号里的标记文本
+ * @param {string} contextText 台词/上下文（用于判断中文语境的 OS 与第一人称）
+ */
+function detectTypeFromMeta(meta, contextText) {
+  const raw = String(meta || '');
+  if (!raw) return { type: '', sub_type: '', marker: '' };
+  const tokenized = normalizeMarkerToken(raw);
+  const rules = loadRules();
+  const context = String(contextText || '');
+
+  // 1) 明确的中文/英文语义标记（回忆、远端、内心、旁白、画外说话）
+  for (const item of rules.scriptMeta || []) {
+    let re;
+    try { re = new RegExp(item.pattern, item.flags || 'i'); } catch (e) { continue; }
+    const m = raw.match(re);
+    if (m) return { type: item.type, sub_type: item.sub_type || '', marker: m[0] };
+  }
+
+  // 2) 只有 V.O./VO 标记：按文本语言与第一人称推断子类型，判不出标 unclear
+  if (/\bVO\b/.test(tokenized)) {
+    const sub = inferSubTypeFromText(`${raw} ${context}`);
+    return { type: 'voice_over', sub_type: sub, marker: 'V.O.' };
+  }
+  // 3) O.S./O.C.：英文语境是画外说话；中文语境常被当作画外音/内心独白，标 unclear 保留
+  if (/\bOS\b|\bOC\b/.test(tokenized)) {
+    if (hasCjk(`${raw} ${context}`)) return { type: 'voice_over', sub_type: 'unclear', marker: 'OS（中文语境）' };
+    return { type: 'off_screen', sub_type: '', marker: 'O.S.' };
+  }
+  return { type: '', sub_type: '', marker: '' };
+}
+
+/** 只凭文本无法区分时：第一人称/心理动词 → 内心独白；否则 unclear（默认按画外音保留） */
+function inferSubTypeFromText(text) {
+  const s = String(text || '');
+  if (/(内心独白|心声|心想|暗道|thought|thinking|monologue|inner)/i.test(s)) return 'inner_monologue';
+  if (/(旁白|解说|narration|narrator)/i.test(s)) return 'narration';
+  if (/\b(I|my|me|we|our)\b/.test(s) || /(我|俺|咱)/.test(s)) return 'inner_monologue';
+  return 'unclear';
+}
+
+/** 类型/子类型 → 可回写的标记文本 */
+function markerForType(type, subType) {
+  if (!type || type === 'dialogue') return '';
+  if (type === 'off_screen') return '画外说话（O.S.）';
+  if (subType === 'inner_monologue') return '内心独白（V.O.）';
+  if (subType === 'narration') return '旁白（V.O.）';
+  if (subType === 'remote_voice') return '画外音·远端（V.O.）';
+  if (subType === 'flashback_voice') return '画外音·回忆（V.O.）';
+  return '画外音（V.O.，含义不确定）';
 }
 
 /** 推断说话人：中文「心想/暗道」取句首人名；英文 thought 动词取主语 */
@@ -162,7 +226,7 @@ function splitSentences(text) {
 
 /**
  * 从任意文本（小说原文 / 剧本 / 混合格式）识别声音行
- * @returns {{version, count, byType, items:Array}}
+ * @returns {{version, count, byType, bySubType, items:Array}}
  */
 function detectVoiceLines(text, opts = {}) {
   const rules = loadRules();
@@ -172,32 +236,30 @@ function detectVoiceLines(text, opts = {}) {
   const push = (item) => {
     const body = compact(item.text);
     if (!body || body.length < 1) return;
-    const key = `${item.type}|${item.speaker || ''}|${body}`;
+    const key = `${item.type}|${item.sub_type || ''}|${item.speaker || ''}|${body}`;
     if (seen.has(key)) return;
     seen.add(key);
     items.push({
-      type: item.type || 'unclear',
+      type: item.type || 'voice_over',
+      sub_type: String(item.sub_type || ''),
       speaker: String(item.speaker || '').trim(),
       text: item.text,
-      source_marker: String(item.source_marker || markerForType(item.type)),
+      source_marker: String(item.source_marker || markerForType(item.type, item.sub_type)),
       line_no: item.line_no || 0,
       source_excerpt: compact(item.source_excerpt || item.text).slice(0, 120),
     });
   };
 
   const lines = src.split('\n');
-  // 1) 独立提示行（NAME (V.O.) 等）：下一行是台词
   const cueRes = (rules.cuePatterns || []).map((r) => {
     try { return { ...r, re: new RegExp(r.pattern, r.flags || '') }; } catch (e) { return null; }
   }).filter(Boolean);
-  // 2) 行内标记（旁白：xxx / INNER: xxx）
   const inlineRes = (rules.inlineMarkers || []).map((r) => {
     try { return { ...r, re: new RegExp(r.pattern, r.flags || 'i') }; } catch (e) { return null; }
   }).filter(Boolean);
 
   for (let i = 0; i < lines.length; i += 1) {
-    const raw = lines[i];
-    const line = raw.trim();
+    const line = lines[i].trim();
     if (!line) continue;
 
     let hit = false;
@@ -205,12 +267,13 @@ function detectVoiceLines(text, opts = {}) {
       const m = line.match(cue.re);
       if (!m) continue;
       hit = true;
-      // 找到下一个非空行作为台词正文
       let j = i + 1;
       while (j < lines.length && !lines[j].trim()) j += 1;
       if (j >= lines.length) break;
       const body = lines[j].trim().replace(/^["“「『']|["”」』']$/g, '').trim();
-      push({ type: cue.type, speaker: m[1] || '', text: body, source_marker: cue.marker || m[2] || markerForType(cue.type), line_no: j + 1 });
+      // 角色 V.O. 未写子类型时，按第一人称/心理动词推断，判不出标 unclear
+      const sub = cue.sub_type || (cue.type === 'voice_over' ? inferSubTypeFromText(body) : '');
+      push({ type: cue.type, sub_type: sub, speaker: m[1] || '', text: body, source_marker: cue.marker || m[2] || markerForType(cue.type, sub), line_no: j + 1 });
       break;
     }
     if (hit) continue;
@@ -220,21 +283,26 @@ function detectVoiceLines(text, opts = {}) {
       if (!m) continue;
       hit = true;
       const body = String(m[1] || '').trim().replace(/^["“「『']|["”」』']$/g, '').trim();
-      push({ type: inl.type, speaker: '', text: body, source_marker: inl.marker || markerForType(inl.type), line_no: i + 1 });
+      const sub = inl.sub_type || (inl.type === 'voice_over' ? inferSubTypeFromText(body) : '');
+      push({ type: inl.type, sub_type: sub, speaker: '', text: body, source_marker: inl.marker || markerForType(inl.type, sub), line_no: i + 1 });
       break;
     }
     if (hit) continue;
 
-    // 3) 「角色名（标记）："台词"」——沿用剧本格式
+    // 「角色名（标记）："台词"」——沿用剧本格式
     const mScript = line.match(/^([^：:]{1,32}?)\s*[（(]([^）)]{0,120})[）)]\s*[：:]\s*["“「『'](.+?)["”」』']\s*$/);
     if (mScript) {
-      const cls = detectTypeFromMeta(mScript[2]);
-      if (cls.type) push({ type: cls.type, speaker: mScript[1].trim(), text: mScript[3], source_marker: cls.marker, line_no: i + 1 });
+      const cls = detectTypeFromMeta(mScript[2], mScript[3]);
+      if (cls.type) {
+        // 括号里只有 V.O. 时，用台词文本再判一次子类型
+        const sub = cls.sub_type || (cls.type === 'voice_over' ? inferSubTypeFromText(mScript[3]) : '');
+        push({ type: cls.type, sub_type: sub, speaker: mScript[1].trim(), text: mScript[3], source_marker: cls.marker, line_no: i + 1 });
+      }
       continue;
     }
   }
 
-  // 4) 斜体 / 星号包裹的思想（整行与行内两种写法）
+  // 斜体 / 星号包裹的思想（整行与行内两种写法）
   const emph = rules.emphasisThought || {};
   const emphPatterns = Array.isArray(emph.patterns) ? emph.patterns : (emph.pattern ? [emph] : []);
   for (const ep of emphPatterns) {
@@ -245,13 +313,13 @@ function detectVoiceLines(text, opts = {}) {
       while ((m = re.exec(src)) !== null) {
         const body = String(m[1] || m[2] || '').trim();
         if (compact(body).length < 2) continue;
-        push({ type: 'inner_monologue', speaker: guessSpeaker(body), text: body, source_marker: ep.marker || '斜体/星号' });
+        push({ type: 'voice_over', sub_type: 'inner_monologue', speaker: guessSpeaker(body), text: body, source_marker: ep.marker || '斜体/星号' });
       }
     } catch (e) { /* 忽略非法规则 */ }
   }
 
-  // 5) 英文思想动词 / 中文心理动词：定位所在句子，整句作为内心独白
-  const scanThought = (cfg, type) => {
+  // 英文/中文思想动词：定位所在句子，整句作为内心独白
+  const scanThought = (cfg, subType) => {
     if (!cfg || !cfg.pattern) return;
     let re;
     try { re = new RegExp(cfg.pattern, cfg.flags || 'g'); } catch (e) { return; }
@@ -263,23 +331,21 @@ function detectVoiceLines(text, opts = {}) {
       while (s > 0) {
         const prev = src[s - 1];
         if (/[。！？!?；;\n]/.test(prev)) break;
-        // 英文句号后跟空格视为句末，避免把整段英文当成一句
         if (prev === '.' && /\s/.test(src[s] || '')) break;
         s -= 1;
       }
       let e = end;
       while (e < src.length) {
         const ch = src[e];
-        if (/[。！？!?；;\n]/.test(ch)) { e += 1; break; } // 句末标点一并保留，保证文本逐字一致
+        if (/[。！？!?；;\n]/.test(ch)) { e += 1; break; }
         if (ch === '.' && /^$|\s/.test(src[e + 1] || '')) { e += 1; break; }
         e += 1;
       }
       const sentence = src.slice(s, e).trim();
       if (!sentence || sentence.length > 300) continue;
-      // 带引号的句子属于对白，交给剧本行处理，不再标为独白
       if (/["“「『]/.test(sentence)) continue;
       const lineNo = src.slice(0, start).split('\n').length;
-      push({ type, speaker: guessSpeaker(sentence), text: sentence, source_marker: cfg.marker || '心理动词', line_no: lineNo });
+      push({ type: 'voice_over', sub_type: subType, speaker: guessSpeaker(sentence), text: sentence, source_marker: cfg.marker || '心理动词', line_no: lineNo });
     }
   };
   scanThought(rules.thoughtVerbsEn, 'inner_monologue');
@@ -287,14 +353,15 @@ function detectVoiceLines(text, opts = {}) {
   scanThought(rules.freeIndirect, 'unclear');
 
   const byType = {};
-  for (const it of items) byType[it.type] = (byType[it.type] || 0) + 1;
-  return { version: rules.version || RULES_VERSION, count: items.length, byType, items };
+  const bySubType = {};
+  for (const it of items) {
+    byType[it.type] = (byType[it.type] || 0) + 1;
+    if (it.type === 'voice_over') bySubType[it.sub_type || 'unclear'] = (bySubType[it.sub_type || 'unclear'] || 0) + 1;
+  }
+  return { version: rules.version || RULES_VERSION, count: items.length, byType, bySubType, items };
 }
 
-/**
- * 判定单行剧本行的声音行类型（供 scriptContract 复用）
- * @param {string} meta 括号里的标记（音色，情绪，说话方式…）
- */
+/** 判定单行剧本行的声音行类型（供 scriptContract 复用） */
 function classifyMeta(meta) {
   return detectTypeFromMeta(meta);
 }
@@ -308,12 +375,19 @@ function classifyScriptLine(line) {
     let re;
     try { re = new RegExp(cue.pattern, cue.flags || ''); } catch (e) { continue; }
     const m = s.match(re);
-    if (m) return { kind: 'cue', type: cue.type, speaker: (m[1] || '').trim(), marker: cue.marker || markerForType(cue.type) };
+    if (m) {
+      return {
+        kind: 'cue', type: cue.type, sub_type: cue.sub_type || '',
+        speaker: (m[1] || '').trim(), marker: cue.marker || markerForType(cue.type, cue.sub_type),
+      };
+    }
   }
   const m = s.match(/^([^：:]{1,32}?)\s*[（(]([^）)]{0,120})[）)]\s*[：:]\s*["“「『'](.+?)["”」』']\s*$/);
   if (!m) return null;
-  const cls = detectTypeFromMeta(m[2]);
-  return { kind: 'line', type: cls.type, speaker: m[1].trim(), text: m[3], marker: cls.marker };
+  const cls = detectTypeFromMeta(m[2], m[3]);
+  if (!cls.type) return { kind: 'line', type: '', sub_type: '', speaker: m[1].trim(), text: m[3], marker: '' };
+  const sub = cls.sub_type || (cls.type === 'voice_over' ? inferSubTypeFromText(m[3]) : '');
+  return { kind: 'line', type: cls.type, sub_type: sub, speaker: m[1].trim(), text: m[3], marker: cls.marker };
 }
 
 /** 估算朗读时长（秒）：英文约 2~3 词/秒，中日韩约 3~4 字/秒 */
@@ -339,15 +413,24 @@ function normalizeVoiceLines(list) {
     const text = String(raw.text != null ? raw.text : (raw.content || '')).trim();
     if (!text) continue;
     let type = String(raw.type || raw.voice_type || '').toLowerCase();
+    let sub = String(raw.sub_type || raw.subType || raw.voice_sub_type || '').toLowerCase();
+    // 旧数据兼容：inner_monologue / narration 曾是平级类型，读成 voice_over 的子类型
+    if (type === 'inner_monologue') { type = 'voice_over'; sub = sub || 'inner_monologue'; }
+    else if (type === 'narration') { type = 'voice_over'; sub = sub || 'narration'; }
+    else if (type === 'unclear') { type = 'voice_over'; sub = sub || 'unclear'; }
     if (!VOICE_TYPES.includes(type)) {
-      const cls = detectTypeFromMeta(`${type} ${raw.source_marker || ''}`);
-      type = cls.type || (type === 'dialogue' ? 'dialogue' : 'unclear');
+      const cls = detectTypeFromMeta(`${type} ${raw.source_marker || ''} ${sub}`);
+      type = cls.type || 'voice_over';
+      sub = sub || cls.sub_type || '';
     }
+    if (type === 'voice_over' && !VOICE_SUBTYPES.includes(sub)) sub = 'unclear';
+    if (type !== 'voice_over') sub = '';
     out.push({
       type,
+      sub_type: sub,
       speaker: String(raw.speaker || '').trim(),
       text,
-      source_marker: String(raw.source_marker || markerForType(type)),
+      source_marker: String(raw.source_marker || markerForType(type, sub)),
       shot_number: raw.shot_number != null ? raw.shot_number : null,
       seconds: Number(raw.seconds || 0) || estimateSeconds(text),
     });
@@ -355,18 +438,20 @@ function normalizeVoiceLines(list) {
   return out;
 }
 
-/** 声音行在视频提示词里的写法：明确画外音、角色不出声、嘴不动 */
+/** 声音行在视频提示词里的写法：明确画外音/画外说话，避免驱动口型 */
 function voiceLinePromptText(vl) {
   const t = String(vl && vl.text || '').trim();
   if (!t) return '';
-  const type = String(vl.type || '').toLowerCase();
+  const type = String(vl.type || 'voice_over').toLowerCase();
+  const sub = String(vl.sub_type || '').toLowerCase();
   const who = String(vl.speaker || '').trim();
   if (type === 'dialogue') return `台词：${who ? who + '：' : ''}"${t}"`;
-  if (type === 'narration') return `旁白（画外音，叙述者不出镜、角色嘴不动）："${t}"`;
-  if (type === 'voice_over') return `${who ? who + '的' : ''}画外音（V.O.，角色不出声、嘴不动）："${t}"`;
-  if (type === 'off_screen') return `${who ? who + '的' : ''}画外说话（O.S.，人在画外，画面内人物嘴不动）："${t}"`;
-  // inner_monologue / unclear
-  return `${who ? who + '的' : ''}内心独白（画外音，角色不出声、嘴不动，只给表情与环境）："${t}"`;
+  if (type === 'off_screen') return `${who ? who + '的' : ''}画外说话（O.S.，人在场景内但不在画面里，画面内人物嘴不动、可听见）："${t}"`;
+  if (sub === 'inner_monologue') return `${who ? who + '的' : ''}内心独白（画外音 V.O.，角色不出声、嘴不动，只给表情与环境）："${t}"`;
+  if (sub === 'narration') return '旁白（画外音 V.O.，叙述者不出镜、画面内人物嘴不动）：' + `"${t}"`;
+  if (sub === 'remote_voice') return `${who ? who + '的' : ''}画外音·远端声音（V.O.，来自电话/广播/录音，不在画面空间内，画面内人物嘴不动）："${t}"`;
+  if (sub === 'flashback_voice') return `${who ? who + '的' : ''}画外音·回忆声（V.O.，回忆/闪回/梦境中的声音，不属于当前画面空间，人物嘴不动）："${t}"`;
+  return `${who ? who + '的' : ''}画外音（V.O.，不属于画面空间，角色听不到，嘴不动）："${t}"`;
 }
 
 /**
@@ -399,12 +484,16 @@ module.exports = {
   RULES_VERSION,
   RULES_PATH,
   VOICE_TYPES,
+  VOICE_SUBTYPES,
   TYPE_LABELS,
+  SUBTYPE_LABELS,
+  GLOSSARY,
   loadRules,
   rulesVersion,
   detectVoiceLines,
   classifyMeta,
   classifyScriptLine,
+  inferSubTypeFromText,
   estimateSeconds,
   normalizeVoiceLines,
   voiceLinePromptText,
