@@ -64,6 +64,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const voiceLine = require('../services/voiceLineService.js');
   const scriptElement = require('../services/scriptElementService');
   const scriptContract = require('../services/scriptContract.js');
+  // 剧本→分镜的导演规范（整体规划/叙事/摄影/动作接续/表演声音/光影/时长/自检）。
+  // 规范跟项目走、带版本号、可配置，不含任何具体剧本或人物，避免写死。
+  const storyboardDirector = require('../services/storyboardDirectorService.js');
 
   // ── 资产提取任务治理（2026-12-06）──────────────────────────────────────
   // PM2 重启会打断进程内所有正在跑的资产提取任务。
@@ -9986,6 +9989,13 @@ ${shotList.join('\n')}`;
       sound: String(row?.sound || row?.sound_info || ''),
       narration: String(row?.narration || ''),
       rhythm: String(row?.rhythm || row?.pacing || ''),
+      // 导演规范字段（storyboard-director-1.0.0）：本镜作用、动作链、末态接续、光影、场次规划。
+      // 缺字段时存空字符串，由自检提示补齐，不做静默丢弃。
+      shot_purpose: String(row?.shot_purpose || row?.shotPurpose || ''),
+      action_chain: String(row?.action_chain || row?.actionChain || ''),
+      state_link: String(row?.state_link || row?.stateLink || ''),
+      lighting: String(row?.lighting || row?.lighting_desc || ''),
+      scene_brief: String(row?.scene_brief || row?.sceneBrief || ''),
     });
     const shotFromRow = (row, i) => {
       const action = String(row.description || row.action || row.prompt || '');
@@ -10029,6 +10039,9 @@ ${shotList.join('\n')}`;
     const blockFromShots = (shots, meta, index) => ({
       id: String(meta?.id || `sb_${stamp}_${index}`),
       scene_name: String(meta?.scene_name || ''),
+      // 场次整体规划：模型只在每场第一个镜头输出一次，这里上提到分镜块，供剧本对照与后续整改使用。
+      scene_brief: String(meta?.scene_brief || (Array.isArray(shots)
+        ? ((shots.find((s) => s && String(s.scene_brief || '').trim()) || {}).scene_brief || '') : '') || ''),
       characters: Array.isArray(meta?.characters) ? meta.characters : [],
       props: Array.isArray(meta?.props) ? meta.props : [],
       station_num: meta?.station_num ?? null,
@@ -10042,6 +10055,7 @@ ${shotList.join('\n')}`;
     const metaFromRow = (row) => ({
       id: row.id,
       scene_name: row.scene_name,
+      scene_brief: row.scene_brief,
       characters: row.characters,
       props: row.props,
       station_num: row.station_num,
@@ -10125,7 +10139,19 @@ ${shotList.join('\n')}`;
 
     // 梦漫契约：块时长 4~15s、块内至少 2 个镜号。统一走 enforceStoryboardBlockFloor
     // 整改（不足 4s 或单镜的块并入相邻块/借镜头），整改不丢镜头。
-    return enforceStoryboardBlockFloor(output);
+    const result = enforceStoryboardBlockFloor(output);
+    // 同一场被站位拆成多个分镜块时，场次规划只落在第一块；按场景向后补一份，
+    // 保证每个块头都能看到本场规划，前端编辑回灌也不会丢。
+    let prevScene = '';
+    let prevBrief = '';
+    result.forEach((block) => {
+      const name = String(block?.scene_name || '').trim();
+      if (name !== prevScene) { prevScene = name; prevBrief = ''; }
+      const brief = String(block?.scene_brief || '').trim();
+      if (brief) prevBrief = brief;
+      else if (prevBrief) block.scene_brief = prevBrief;
+    });
+    return result;
   }
   // 梦漫契约：分镜块需带 scene_name/characters/props/station_num，供提示词模板
   // 渲染与视频画布素材绑定。LLM 常只输出扁平镜头，这里用资产表按名字反向回填。
@@ -10205,6 +10231,20 @@ ${shotList.join('\n')}`;
     Object.keys(episodes).forEach((ep) => { out[ep] = enrichScenesWithAssets(normalizeStoryboardScenes(episodes[ep]), groups); });
     return out;
   }
+  // 分镜导演规范：返回当前项目实际生效的配置与字段清单（只读、零生成费用，供后台核对与排查）。
+  router.get('/storyboard-director/config', (req, res) => {
+    const projectId = pid(req);
+    const config = storyboardDirector.resolveConfig({
+      globalText: remoteConfig.getPrompt('storyboard_director_config', ''),
+      creativeState: (S.getProject(projectId) || {}).creative_state || {},
+    });
+    ok(res, {
+      version: storyboardDirector.VERSION,
+      config,
+      fields: storyboardDirector.enabledDirectorFields(config),
+      platform: storyboardDirector.PLATFORM,
+    });
+  });
   router.get('/storyboard', (req, res) => {
     const projectId = pid(req);
     const doc = S.getStoryboard(projectId);
@@ -10274,7 +10314,7 @@ ${shotList.join('\n')}`;
       const fullText = String(r.full_text || '');
       if (!fullText.trim()) throw new Error('没有可整改的分镜内容');
       const out = await aiClient.generateText(db, log, 'text',
-        `请逐镜整改下面的分镜，保持原有镜号和剧本顺序。\n要求：\n1. 按导演分镜标准补全 17 个字段：shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、duration、rhythm；画面描述与表演合计 3~5 句可见细节。\n2. 台词整行逐字保留，注明说话人、语气和情绪；一句一镜；不得省略或合并任何 ▲ 动作行和对白。\n3. 单镜 duration 只能是 1~3 秒的 0.5 倍数（插入特写/反应 1~1.5s，常规 2~3s），不得超过 3s；视频块≤15s；总时长等于各镜之和。\n4. 景别有变化；近景/特写/大特写一律固定机位（camera_movement 写「固定」），不得推拉摇移；旁白/台词为空时写空字符串 "" 而不是「无」；每镜有声音设计、动作戏拆到一招一式。\n严格每行输出一个 JSON 对象，不要输出解释、不要 Markdown 代码块。\n\n${fullText.slice(0, 30000)}`,
+        `请逐镜整改下面的分镜，保持原有镜号和剧本顺序。\n要求：\n1. 按导演分镜标准补全字段：shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、voice_lines、duration、rhythm、station_num、camera_position、axis、blocking、shot_purpose、action_chain、state_link、lighting（每场第一个镜头再加 scene_brief：本场目标/信息揭示/情绪曲线/结尾变化/空间基准/声音计划）；原镜已有内容优先保留，缺的补写。画面描述与表演合计 3~5 句可见细节。\n2. 台词整行逐字保留，注明说话人、语气和情绪；一句一镜；不得省略或合并任何 ▲ 动作行和对白。\n3. 单镜 duration 只能是 1~3 秒的 0.5 倍数（插入特写/反应 1~1.5s，常规 2~3s），不得超过 3s；视频块 4~15s 且每块至少 2 镜；总时长等于各镜之和。\n4. 景别有变化；近景/特写/大特写一律固定机位（camera_movement 写「固定」），不得推拉摇移；旁白/台词为空时写空字符串 "" 而不是「无」；每镜有声音设计、动作戏拆到一招一式；上镜末态必须等于下镜初态（写进 state_link）。\n严格每行输出一个 JSON 对象，不要输出解释、不要 Markdown 代码块。\n\n${fullText.slice(0, 30000)}`,
         '你是专业短剧分镜整改师，只输出 JSON Lines。', { max_tokens: 8000, temperature: 0.3 });
       const text = String(out || '').trim();
       const rows = [];
@@ -10379,6 +10419,18 @@ ${shotList.join('\n')}`;
         text = episodeMap[Object.keys(episodeMap)[0]];
       }
       if (!String(text || '').trim()) throw new Error(`未找到第 ${ep} 集剧本，请先在剧本页确认分集并保存`);
+      // 导演规范配置：代码默认 ← 全站配置中心（storyboard_director_config）← 项目 creative_state.storyboard_director。
+      // 项目只调开关与语速，规范正文不写死任何项目内容。
+      const directorCfg = storyboardDirector.resolveConfig({
+        globalText: remoteConfig.getPrompt('storyboard_director_config', ''),
+        creativeState: (S.getProject(projectId) || {}).creative_state || {},
+      });
+      // 输出字段随配置变化：关闭某项导演字段时不再要求模型输出，避免「要求了却没人用」。
+      const directorFieldNames = ['shot_number', 'scene_name', 'characters', 'props', 'scene_location', 'time_of_day',
+        'shot_type', 'camera_angle', 'camera_movement', 'composition', 'description', 'performance', 'sound',
+        'narration', 'dialogue', 'voice_lines', 'duration', 'rhythm', 'station_num', 'camera_position', 'axis', 'blocking',
+        ...storyboardDirector.enabledDirectorFields(directorCfg),
+        ...(directorCfg.sceneBrief ? [storyboardDirector.SCENE_BRIEF_FIELD] : [])];
       const defaultPrompt = `你是影视分镜导演，不是剧本摘要员。把下面剧本第 ${ep} 集翻译成可拍摄、可剪辑、有节奏、有情绪的镜头序列。严格只输出 JSON 数组，不要 Markdown、不要解释。
 
 【先设计，再拆镜】
@@ -10416,7 +10468,8 @@ ${shotList.join('\n')}`;
 - 【每块镜数·强制】每个视频块内至少 2 个镜号：禁止一个块只放一个镜头；内容太少时与相邻镜头合并成块，不要单独成块。
 - 场景总时长 = 各镜头时长之和，输出前核对一致。
 
-【输出字段】shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、voice_lines、duration、rhythm、station_num、camera_position、axis、blocking。
+【输出字段】${directorFieldNames.join('、')}。
+导演字段一句话口径：shot_purpose（本镜主要作用与为什么在这里切，≤30 字）、action_chain（初态→触发→动作：谁/哪只手/作用物/方向→接触或受力→结果→反应）、state_link（本镜末态+与下镜接入状态+切点）、lighting（光源位置/方向/色温/受光面与阴影落点）、scene_brief（本场整体规划，只在每场第一个镜头输出）。
 对白行形如「角色名（声线，情感）："台词"」时，dialogue 必须逐字照抄整行原文，一字不改；没有台词、旁白写空字符串 ""，禁止写「无」。
 
 【生成后自检，不通过就重写】
@@ -10459,7 +10512,7 @@ ${String(text).slice(0, 30000)}`;
 - scene_name / characters / props 只能使用资产表登记的原文名称；剧本有但资产表没有的实体不要写进这三个字段，但台词仍必须逐字照抄。资产表已提供，禁止以任何理由停止生成。
 - 【scene_name 只写场景名】scene_name 只能填一个资产表登记的场景名称（如「山神庙」「山神庙檐下」「山神庙（崩塌）」），禁止在 scene_name 里写括号内的画面描述、氛围词、机位、光线或任何额外说明；这些细节一律写进 description。
 - 按剧本顺序逐条覆盖每条 ▲ 动作行和每句台词，不得省略、合并丢失或跳过；镜头数量由内容量决定，不设上限。
-- 每镜必须写全 22 个字段：shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、voice_lines、duration、rhythm、station_num、camera_position、axis、blocking。description 与 performance 合计 3~5 句可见细节，不写抽象氛围词。
+- 每镜必须写全 ${directorFieldNames.length} 个字段：${directorFieldNames.join('、')}。description 与 performance 合计 3~5 句可见细节，不写抽象氛围词。
 - 景别有节奏变化，相邻镜头不重复；必须有建立镜头、反应镜头、插入特写，对话/对峙用过肩或 POV。
 - 【近景固定拍摄】景别为近景、特写、大特写时一律固定机位，camera_movement 写「固定」，不得推拉摇移；运镜只在中景以上的建立/跟随镜头里按动机使用。
 - 【空台词不写】narration（旁白）、dialogue（台词）为空时一律输出空字符串 ""，禁止写「无」「无台词」「无旁白」等占位文字；有台词时整行照抄。
@@ -10494,6 +10547,20 @@ ${String(text).slice(0, 30000)}`;
         + '」，可用景别限定为：' + sbStyle.shots.join('、') + '。' : '';
       const bgVal = (S.getProjectSettings(projectId) || {}).story_background || '遵循原文';
       prompt += `\n\n【创作设定 · 必须遵守】\n- 画面风格：${sbStyle.style.name}。${sbStyle.hint || ''}\n- 风格画面前缀（供后续生图使用，写入分镜的 image_prompt 倾向）：${sbStyle.prefix}\n- 故事背景：${bgVal}（原文明确写出的时代/地域优先于此设置）。\n${layoutHint}\n- 特别注意：以上风格只影响画面描写（description/performance/composition），dialogue 字段的对白必须逐字照抄原文，一字不改，不受风格影响。`;
+      // 导演规范（九节）：整体视听规划→镜头叙事→摄影运镜→动作跨镜接续→表演对白声音→光影风格→
+      // 时长与制作适配→输出前自检。规范由 storyboardDirectorService 生成（带版本号、可配置、
+      // 跟项目设定走），代码里只留接入，避免下一次改提示词时再改这个大文件。
+      if (directorCfg.enabled) {
+        prompt += '\n\n' + storyboardDirector.buildSpec({
+          config: directorCfg,
+          aspectRatio: (S.getProjectSettings(projectId) || {}).aspect_ratio || '',
+          styleName: sbStyle.style?.name || '',
+          styleHint: sbStyle.hint || '',
+          background: bgVal,
+          scriptText: text,
+        });
+        log.infow?.('分镜导演规范已注入', { episode: ep, version: storyboardDirector.VERSION, source: directorCfg.source, fields: directorFieldNames.length });
+      }
       // 专业方法包（分镜环节）：镜头衔接/表演/防怪检查清单；项目设定与既有硬规则优先，后台可单独启停。
       prompt = skillPack.apply(db, 'storyboard', prompt);
       // 分镜 prompt 长达 3 万字 + 资产表，gpt-6.1-sol 首 token 常 30~70s，
@@ -10584,6 +10651,9 @@ ${String(text).slice(0, 30000)}`;
         }
       }
       const selfCheck = storyboardDurationSelfCheck(scenes, text);
+      // 导演口径自检（零模型调用）：新增字段是否齐全、每场是否有整体规划、
+      // 台词按语速是否读得进镜长、站位号是否缺。结果随任务返回，页面对照即可。
+      selfCheck.director = storyboardDirector.validate({ scenes, scriptText: text, config: directorCfg });
       S.updateJob(job.id, { status: 'done', response: { count: scenes.length, result: scenes, c: JSON.stringify(scenes), selfCheck, voiceCoverage } });
     } catch (e) {
       log.errorw('分镜生成失败', { episode: ep, error: e.message });

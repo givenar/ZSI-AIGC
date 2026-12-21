@@ -2,6 +2,22 @@
 
 > 补建说明：本文件原不存在（服务器仓库没有 `docs/`、也没有 CHANGELOG）。以下从本次交付开始记录；更早的历史见服务器 `git log`。
 
+## 2026-12-21（R11）· 剧本转分镜接入「导演规范」（可配置、带版本号）
+
+**分支**：`fix/storyboard-director`（基线 `146ea1b`）
+**备份**：`/opt/northaigc/backups/qa-r11-director-20261221-171416`（DB `VACUUM INTO` + naApi + page_storyboard.html）
+
+### 变更
+
+- 新增 `src/services/storyboardDirectorService.js`（`storyboard-director-1.0.0`）：把九节导演规范（本片设定/整体视听规划/镜头叙事/摄影运镜/动作跨镜接续/表演对白声音/光影风格/时长适配/输出前自检）做成纯函数规格；配置优先级「代码默认 ← 配置中心 `storyboard_director_config` ← 项目 `creative_state.storyboard_director`」，规范正文不含任何剧本、人物、台词。
+- `src/routes/naApi.js`（最小接入）：分镜生成注入规范文本；输出字段清单随开关生成；新增导演字段 `shot_purpose`/`action_chain`/`state_link`/`lighting` 与场次级 `scene_brief` 落库归一化；同场景被站位拆块时场次规划向后补齐；`selfCheck.director` 返回字段完整性/场次规划/台词朗读时长/站位号计数；AI 整改提示词同步字段；新增只读接口 `GET /api/storyboard-director/config`。
+- `src/public/page_storyboard.html`：分镜块头显示「场次规划」；逐镜显示「镜头作用/光影/动作接续/本镜末态与切点」，编辑后可原样回灌（导入视频画布时不带「镜头作用」，避免稀释视频提示词）。
+- 测试：`tests/unit/storyboard_director_r11.cjs`（32 项）、`tests/e2e/storyboard_director_r11_real.mjs`（23 项真实链路）、`tests/e2e/smoke.mjs` 新增 3 项 R11 用例（零生成费用）。
+
+### 回滚
+
+`git revert <本提交>` 后 `pm2 restart north-api`；或从备份目录 `cp` 回 `src/routes/naApi.js`、`src/public/page_storyboard.html` 并删除 `src/services/storyboardDirectorService.js`，再重启。数据库无结构变更。
+
 ## 2026-12-18（R8）· 视频提示词自动追加英文图片风格 + 参考图 media metadata is invalid
 
 **分支**：`fix/video-prompt-refs`（基线 `911902b`）
@@ -185,43 +201,3 @@ DELETE FROM global_settings WHERE key='canvas_graph';
 - 图片/视频/音频节点**不真正执行**（`media_execution=false`），只做编排与校验；真实执行需把 `naApi` 的多模态能力抽成 service（见待决策 D-9）。
 - 无限画布前端（拖拽编排）未做；当前通过 REST / MCP / 模板实例化操作图。
 - FFmpeg 云合成与字幕未包含在本次范围（服务器无 ffmpeg）。
-
-## 2026-12-20（R9）· 英文剧本的内心独白/画外音在转换后全部丢失
-
-**分支**：`fix/voice-lines`（基线 `4699fe3`）
-**备份**：`/opt/northaigc/backups/qa-r9-voice-20261220-220751`（naApi、storyboards、scriptContract、promptContracts、novelImportService、voiceTag、剧本/分镜页、`prompts.json`、`data/db/*.db`）
-**报告**：`docs/轮次报告-R9-声音行.md`；缺陷：`docs/BUGS.md` BUG-031
-
-### 根因
-
-- 转剧本提示词明令删除心理活动与内心旁白（`script_write_system` 的「严禁写心理活动 / 不添加内心旁白 / 不要出现括号内心OS」），英文输入还被改写成中文叙述；
-- 分镜数据结构只有 `narration` 与 `dialogue`，内心独白无处安放；
-- 台词解析只认中文 `角色名（…）："台词"`，不认 `NAME (V.O.) / (O.S.) / (thinking) / (CONT'D) / NARRATOR`、斜体/星号思想与 "she thought" 写法；
-- 解析不出来就静默跳过，没有覆盖度自检，也没有"未分配"兜底；前端没有独白展示位，视频提示词只拼旁白/台词。
-
-### 修复
-
-- 新增 `src/services/voiceLineService.js`：声音行类型（dialogue / inner_monologue / voice_over / off_screen / narration / unclear）、多语言识别规则（带版本 `voice-lines-1.0.0`，可被 `config/voice-line-rules.json` 扩展）、时长估算、覆盖度自检、提示词口径（画外音、嘴不动）。规则是模式数据，不含任何项目/人名/台词。
-- `scriptContract.js`：识别 `NAME (V.O.)` 等提示行与括号标记类型；声音行回写保留标记，再解析不退化；统计新增 `voiceLines`。
-- `naApi.js`：分镜 HARD_RULES 强制 `voice_lines`（原文逐字、不得进 dialogue、纯独白配反应/空镜、按字数估时长）；读取时兼容旧数据（从 dialogue 括号标记补齐，不写库）；生成后覆盖度自检 + 漏项自动补分配 + 「未分配」记录；`stripDialogueForAssets` 补认英文提示行与新标记（不影响声音行数据）；新增 `/api/voice-lines/redetect|apply|rollback`。
-- `novelImportService.js`：转剧本后再扫原文，把漏掉的独白/旁白逐字补回并标「未分配」，结果返回 `voice_added`。
-- 提示词：`script_write_system` 改为「内心独白/旁白必须保留为声音行」+「输出语言与原文一致，不翻译不改写」；`storyboard_generate` 输出字段补 `voice_lines`。
-- 前端：分镜页视频提示词新增「内心独白/画外音/画外说话（角色不出声、嘴不动）」、独白统计标签、「重新识别独白」建议弹窗；剧本页新增「重新识别独白」与声音行计数。
-
-### 验证
-
-- 单元 `tests/unit/voice_lines_r9.cjs`（9 份样本，3 份验证集）：召回 **100%**（25/25）、类型准确 **100%**、改写 0、误判 0；剧本解析/回写、覆盖度自检、规则无写死内容均通过。
-- 端到端（真实转换）：3 份英文样本转剧本后 `missing=0`；`en_screenplay` 分镜 19 块 70 镜，原文 4 条独白全部保留（含 1 条按语义拆分），视频提示词含「嘴不动」口径。
-- 存量「重新识别独白」：识别 3 条 → 写入（返回备份号）→ 回退后逐字一致。
-- 真实视频抽样：MiniMax-H3 480P 4s（扣 46.5 积分），提示词含内心独白，抽帧人物嘴唇闭合、无说话口型。
-- 冒烟：新增 3 项独白用例通过；唯一失败仍为既有的「积分流水=余额」（最近 50 条限制）。
-
-## 2026-12-20（R9 补充）· V.O. 画外音术语与类型体系修订（voice-lines-2.0.0）
-
-- 术语入配置与文档：V.O./VO=画外音（不属于画面空间，角色听不到，含内心独白/叙述旁白/远端声音/回忆声）；O.S./O.C.=画外说话（人在场景内、不在镜头内，剧中人听得到）；中文剧本 OS 含义不定，判不出标 unclear 并保留。配置：`/opt/northaigc/config/voice-line-rules.json`，文档：`docs/术语-V.O.-画外音.md`。
-- 类型调整：`dialogue` / `voice_over`（子类型 inner_monologue、narration、remote_voice、flashback_voice、unclear）/ `off_screen`；旧 `inner_monologue`、`narration` 平级类型读取时自动映射，不改历史数据。
-- 识别：V.O. 变体（V.O./V.O/VO/V/O/(VO)/（VO）/(voice over)/(voiceover)/(voice-over)/V.O. (CONT'D)/NAME (V.O., whispering)/NAME (CONT'D) (V.O.)）全部识别；只认角色名后的括号扩展或独立括号标记；O.S. 按语言区分。
-- 提示词：转剧本与分镜 HARD_RULES 改用新口径（V.O. 与 O.S. 不能混、独白不得进 dialogue、子类型写清）。
-- 前端分镜视频提示词按类型/子类型分别输出（画外音/旁白/远端/回忆/画外说话，统一「嘴不动」）。
-- 评测：10 份样本（新增 variants_vo.txt），32 条标注，召回 100%、类型+子类型 100%、误判 0、改写 0；真实转换复测 3 份样本 missing 全 0。
-- 冒烟 22/23（唯一失败仍是既有「积分流水=余额」最近 50 条限制）。
