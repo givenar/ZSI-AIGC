@@ -112,8 +112,8 @@ ok('R10 单元测试全通过', ut10.status === 0 && /FAIL 0/.test(String(ut10.s
 // R11：分镜导演规范（storyboard-director-1.0.0）
 // 只读配置接口 + 导入分镜落库回读，零模型调用、零生成费用。
 const sdc = await A.get(`/api/storyboard-director/config?projectId=${pid}`);
-ok('R11 分镜导演规范配置可读', sdc.status === 200 && sdc.json?.version === 'storyboard-director-1.0.0'
-  && Array.isArray(sdc.json?.fields) && sdc.json.fields.length === 4, `v=${sdc.json?.version} fields=${(sdc.json?.fields || []).join(',')}`);
+ok('R11 分镜导演规范配置可读', sdc.status === 200 && sdc.json?.version === 'storyboard-director-1.1.0'
+  && Array.isArray(sdc.json?.fields), `v=${sdc.json?.version} fields=${(sdc.json?.fields || []).join(',')}`);
 const sbRows = [{
   shot_number: 1, scene_name: '冒烟场景', characters: [], props: [],
   scene_location: '冒烟场景', time_of_day: '夜', shot_type: '中景', camera_angle: '平视',

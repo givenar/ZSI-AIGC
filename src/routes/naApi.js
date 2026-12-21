@@ -10314,7 +10314,7 @@ ${shotList.join('\n')}`;
       const fullText = String(r.full_text || '');
       if (!fullText.trim()) throw new Error('没有可整改的分镜内容');
       const out = await aiClient.generateText(db, log, 'text',
-        `请逐镜整改下面的分镜，保持原有镜号和剧本顺序。\n要求：\n1. 按导演分镜标准补全字段：shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、voice_lines、duration、rhythm、station_num、camera_position、axis、blocking、shot_purpose、action_chain、state_link、lighting（每场第一个镜头再加 scene_brief：本场目标/信息揭示/情绪曲线/结尾变化/空间基准/声音计划）；原镜已有内容优先保留，缺的补写。画面描述与表演合计 3~5 句可见细节。\n2. 台词整行逐字保留，注明说话人、语气和情绪；一句一镜；不得省略或合并任何 ▲ 动作行和对白。\n3. 单镜 duration 只能是 1~3 秒的 0.5 倍数（插入特写/反应 1~1.5s，常规 2~3s），不得超过 3s；视频块 4~15s 且每块至少 2 镜；总时长等于各镜之和。\n4. 景别有变化；近景/特写/大特写一律固定机位（camera_movement 写「固定」），不得推拉摇移；旁白/台词为空时写空字符串 "" 而不是「无」；每镜有声音设计、动作戏拆到一招一式；上镜末态必须等于下镜初态（写进 state_link）。\n严格每行输出一个 JSON 对象，不要输出解释、不要 Markdown 代码块。\n\n${fullText.slice(0, 30000)}`,
+        `请逐镜整改下面的分镜，保持原有镜号和剧本顺序。\n要求：\n1. 按导演分镜标准补全字段：shot_number、scene_name、characters、props、scene_location、time_of_day、shot_type、camera_angle、camera_movement、composition、description、performance、sound、narration、dialogue、voice_lines、duration、rhythm、station_num、camera_position、axis、blocking；原镜已有内容优先保留，缺的补写。画面描述与表演合计 3~5 句可见细节，画面描述要含机位运镜、光影与动作起止末态，不额外单列这些字段。\n2. 台词整行逐字保留，注明说话人、语气和情绪；一句一镜；不得省略或合并任何 ▲ 动作行和对白。\n3. 单镜 duration 只能是 1~3 秒的 0.5 倍数（插入特写/反应 1~1.5s，常规 2~3s），不得超过 3s；视频块 4~15s 且每块至少 2 镜；总时长等于各镜之和。\n4. 景别有变化；近景/特写/大特写一律固定机位（camera_movement 写「固定」），不得推拉摇移；旁白/台词为空时写空字符串 "" 而不是「无」；每镜有声音设计、动作戏拆到一招一式；上镜末态必须等于下镜初态。\n严格每行输出一个 JSON 对象，不要输出解释、不要 Markdown 代码块。\n\n${fullText.slice(0, 30000)}`,
         '你是专业短剧分镜整改师，只输出 JSON Lines。', { max_tokens: 8000, temperature: 0.3 });
       const text = String(out || '').trim();
       const rows = [];
@@ -10431,6 +10431,10 @@ ${shotList.join('\n')}`;
         'narration', 'dialogue', 'voice_lines', 'duration', 'rhythm', 'station_num', 'camera_position', 'axis', 'blocking',
         ...storyboardDirector.enabledDirectorFields(directorCfg),
         ...(directorCfg.sceneBrief ? [storyboardDirector.SCENE_BRIEF_FIELD] : [])];
+      // 默认关闭单列导演字段：改为要求模型把作用/运镜/光影/动作末态都写进画面描述，文本更短。
+      const directorFieldNote = storyboardDirector.enabledDirectorFields(directorCfg).length
+        ? '导演字段一句话口径：shot_purpose（本镜主要作用与为什么在这里切，≤30 字）、action_chain（初态→触发→动作→接触或受力→结果→反应）、state_link（本镜末态+与下镜接入状态+切点）、lighting（光源位置/方向/色温/受光面与阴影落点）、scene_brief（本场整体规划，只在每场第一个镜头输出）。'
+        : '画面描述（description）一段话写全：画面内容 + 机位与运镜 + 光影 + 动作起止与末态；不要再单列镜头作用/光影/动作接续/末态等字段。';
       const defaultPrompt = `你是影视分镜导演，不是剧本摘要员。把下面剧本第 ${ep} 集翻译成可拍摄、可剪辑、有节奏、有情绪的镜头序列。严格只输出 JSON 数组，不要 Markdown、不要解释。
 
 【先设计，再拆镜】
@@ -10469,7 +10473,7 @@ ${shotList.join('\n')}`;
 - 场景总时长 = 各镜头时长之和，输出前核对一致。
 
 【输出字段】${directorFieldNames.join('、')}。
-导演字段一句话口径：shot_purpose（本镜主要作用与为什么在这里切，≤30 字）、action_chain（初态→触发→动作：谁/哪只手/作用物/方向→接触或受力→结果→反应）、state_link（本镜末态+与下镜接入状态+切点）、lighting（光源位置/方向/色温/受光面与阴影落点）、scene_brief（本场整体规划，只在每场第一个镜头输出）。
+导演字段一句话口径：${directorFieldNote}
 对白行形如「角色名（声线，情感）："台词"」时，dialogue 必须逐字照抄整行原文，一字不改；没有台词、旁白写空字符串 ""，禁止写「无」。
 
 【生成后自检，不通过就重写】
@@ -10522,7 +10526,7 @@ ${String(text).slice(0, 30000)}`;
 - 【为独白配画】只有独白、没有台词的镜头，画面要给人物反应、特写或环境空镜，并在 description 写明「为独白配画」。
 - 【独白时长】独白按中文约 3~4 字/秒、英文约 2~3 词/秒估算朗读时长；独白超过所在块时长时拆到相邻镜头或延长块，不得截断文本。
 - 【结构标记不是声音】【闪回】【闪出】【切至】【淡入】【淡出】【蒙太奇】以及 FLASHBACK / CUT TO / FADE IN / FADE OUT 等是结构/转场标记，禁止写进 voice_lines 或 dialogue；闪回段内的声音行按 sub_type "flashback_voice" 标注，并在 description 或 rhythm 写明「回忆段」。
-- 【画面文字不是台词】「画面文字 / 字幕 / 标题卡 / SUPER / TITLE / CAPTION」是插入画面，禁止写进 voice_lines 或 dialogue；把文字内容写进该镜 description（标注「画面文字：…」），sound 写「无对白，画外无口型」。
+- 【画面文字不是台词】「画面文字 / 字幕 / 标题卡 / SUPER / TITLE / CAPTION」是插入画面，禁止写进 voice_lines 或 dialogue；文字内容必须逐字完整写进该镜 description（标注「画面文字：…」，不得省略、不得改写），sound 写「无对白，画外无口型」。剧本里出现几条就要落到几个镜头，漏掉即视为不合格。
 - 动作戏按起势→蓄力→出手→冲击→反应→余波一招一式拆开，关键动作至少 3 镜，冲击接触点 1~1.5s。
 - 单镜 duration 只能是 1~3 秒的 0.5 倍数，禁止超过 3s；插入特写/反应 1~1.5s，常规 2~3s。台词≤12 字放一镜，>12 字拆成多镜（说话者→听者反应→说话者）。视频块总时长≤15s，不切断完整动作或台词。
 - 【视频块下限·强制】视频块（连续镜号的合并单元，即一个视频生成单元）总时长最低 4s，禁止输出不足 4s 的块；每块至少 2 个镜号，禁止一块只放一个镜头。

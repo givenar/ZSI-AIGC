@@ -95,11 +95,11 @@ const blocks = (doc.json?.episodes || {})['1'] || [];
 const shots = blocks.flatMap((b) => b.shots || []);
 ok('分镜已落库', blocks.length > 0 && shots.length > 0, `blocks=${blocks.length} shots=${shots.length}`);
 
-// 1) 新增导演字段
+// 1) 文本精简口径：不再单列导演字段/场次规划/站位图（默认关闭，字段可为空）
 const need = ['shot_purpose', 'action_chain', 'state_link', 'lighting'];
 const filled = (f) => shots.filter((s) => String(s?.[f] || '').trim()).length;
-need.forEach((f) => ok('导演字段有值 ' + f, filled(f) === shots.length, `${filled(f)}/${shots.length}`));
-ok('每场都有场次规划', blocks.length > 0 && blocks.every((b) => String(b.scene_brief || '').trim()), `${blocks.filter((b) => String(b.scene_brief || '').trim()).length}/${blocks.length}`);
+ok('默认不单列导演字段', need.every((f) => filled(f) === 0), need.map((f) => `${f}=${filled(f)}`).join(' '));
+ok('默认不要求场次规划', blocks.every((b) => !String(b.scene_brief || '').trim()), `带规划块=${blocks.filter((b) => String(b.scene_brief || '').trim()).length}`);
 
 // 2) 声音行：独白/回忆声保留、不进 dialogue；画面文字/结构标记不进声音行
 const voiceLines = shots.flatMap((s) => Array.isArray(s.voice_lines) ? s.voice_lines : []);
@@ -144,9 +144,12 @@ await page.goto(`${BASE}/storyboard?projectId=${pid}`, { waitUntil: 'domcontentl
 await page.waitForTimeout(6000);
 const panel = await page.evaluate(() => {
   const el = document.getElementById('scenePrompt');
-  return { len: el ? el.value.length : 0, head: el ? el.value.slice(0, 700) : '' };
+  return { len: el ? el.value.length : 0, head: el ? el.value.slice(0, 900) : '' };
 });
-ok('分镜页显示导演字段', /镜头作用|光影|动作接续|场次规划/.test(panel.head), 'len=' + panel.len);
+ok('分镜页镜号带人物', /【镜号\d{2}｜[^】]+】/.test(panel.head), panel.head.split('\n')[0]);
+ok('分镜页场景只写一种', !panel.head.includes('场景/地点：') && !panel.head.includes('当前场景：') && /场景：/.test(panel.head));
+ok('分镜页不再显示多余字段', !/场次规划|站位图：|镜头作用：|光影：|动作接续：|本镜末态与切点/.test(panel.head), 'len=' + panel.len);
+ok('分镜页保留时长与台词旁白', /时长：[\d.]+s/.test(panel.head));
 await page.screenshot({ path: `${OUT}/r11-storyboard-${pid}.png`, fullPage: false });
 console.log('saved', `${OUT}/r11-storyboard-${pid}.png`);
 await browser.close();

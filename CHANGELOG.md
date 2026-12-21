@@ -14,6 +14,14 @@
 - `src/public/page_storyboard.html`：分镜块头显示「场次规划」；逐镜显示「镜头作用/光影/动作接续/本镜末态与切点」，编辑后可原样回灌（导入视频画布时不带「镜头作用」，避免稀释视频提示词）。
 - 测试：`tests/unit/storyboard_director_r11.cjs`（32 项）、`tests/e2e/storyboard_director_r11_real.mjs`（23 项真实链路）、`tests/e2e/smoke.mjs` 新增 3 项 R11 用例（零生成费用）。
 
+### 二次修订（storyboard-director-1.1.0，按用户口径精简展示）
+
+- 分镜文本只保留：镜号（人物写在镜号后，如 `【镜号01｜老周】`）、场景（与「地点」二选一）、时间、景别、画面描述（并入表演与运镜）、声音、对白/旁白、时长。
+- 去掉：场次规划、站位图、镜头作用、光影、动作接续、本镜末态与切点、块头「当前场景/出现人物」；同一信息不再重复出现。
+- 单列导演字段默认关闭（可在项目/全站配置打开），规范改为要求「画面描述写全画面内容+运镜+光影+动作末态」；同时明确 station_num/camera_position/axis/blocking 仍必须写全（不显示但视频生成要用）。
+- 编辑回灌保护：文本不再显示场景/人物/站位时，解析为空不清空原值；镜号里的人物会回灌到本场人物。
+- 实测：真实生成 23/23 通过（21 镜 / 5 块），冒烟 32 通过 / 1 历史取样失败。
+
 ### 回滚
 
 `git revert <本提交>` 后 `pm2 restart north-api`；或从备份目录 `cp` 回 `src/routes/naApi.js`、`src/public/page_storyboard.html` 并删除 `src/services/storyboardDirectorService.js`，再重启。数据库无结构变更。

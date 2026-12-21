@@ -1393,22 +1393,37 @@ dialog [hidden]{display:none!important}
   // 台词、旁白为空时不写这一行，避免满屏「无」干扰视频模型。
   function shotTextLines(shot, sc, index, seconds, options = {}) {
     const lines = [];
-    lines.push('【镜号' + String(index + 1).padStart(2, '0') + '】');
-    lines.push('场景/地点：' + (shot.scene_location || sc.scene_name || '无'));
+    // 人物并进镜号行，不再单独占一行；只写本镜正文里真实出现的人，
+    // 单人物分镜直接带名字，多人物镜头没点名时回退整场人物，避免人物丢失。
+    const castAll = Array.from(new Set([
+      ...(Array.isArray(sc.characters) ? sc.characters : []),
+      ...(Array.isArray(shot.characters) ? shot.characters : []),
+    ].map((x) => String(x || '').trim()).filter(Boolean)));
+    const bodyText = [
+      shot.action, shot.performance, shot.dialogue, shot.narration,
+      ...(Array.isArray(shot.voice_lines) ? shot.voice_lines.map((v) => v && v.text) : []),
+    ].map((x) => String(x || '')).join(' ');
+    let cast = castAll;
+    if (castAll.length > 1) {
+      const matched = castAll.filter((name) => bodyText.includes(name));
+      cast = matched.length ? matched : castAll;
+    }
+    lines.push('【镜号' + String(index + 1).padStart(2, '0') + (cast.length ? '｜' + cast.join('、') : '') + '】');
+    // 场景/地点二选一：镜级有地点就用镜级的，否则用分镜块场景，只写一种。
+    const place = String(shot.scene_location || sc.scene_name || '').trim();
+    if (place) lines.push('场景：' + place);
     lines.push('时间：' + (shot.time_of_day || '白日'));
     lines.push('景别：' + formatShotTypeLabel(shot.shot_type || '中景'));
-    lines.push('画面描述：' + (shot.action || '无'));
-    lines.push('人物表情与肢体：' + (shot.performance || '无'));
-    // 导演字段（storyboard-director-1.0.0）：只有模型给出时才写，老分镜不会凭空多出空行。
-    // 「镜头作用」是给导演/剪辑看的元信息，导入视频画布时不带上，避免稀释视频提示词。
-    const shotPurpose = String(shot.shot_purpose || '').trim();
-    if (shotPurpose && options.natural !== true) lines.push('镜头作用：' + shotPurpose);
-    const lighting = String(shot.lighting || '').trim();
-    if (lighting) lines.push('光影：' + lighting);
-    const actionChain = String(shot.action_chain || '').trim();
-    if (actionChain) lines.push('动作接续：' + actionChain);
-    const stateLink = String(shot.state_link || '').trim();
-    if (stateLink) lines.push('本镜末态与切点：' + stateLink);
+    // 画面描述承载画面内容、表演与镜头运动，不再单列镜头作用/光影/动作接续等字段。
+    const cameraBits = [shot.camera_angle, shot.camera_movement]
+      .map((x) => String(x || '').trim())
+      .filter((x) => x && !/^(平视|平角|固定|固定机位|无)$/.test(x));
+    const visual = [
+      String(shot.action || '').trim(),
+      String(shot.performance || '').trim(),
+      cameraBits.join('，'),
+    ].filter((x) => x && x !== '无');
+    lines.push('画面描述：' + (visual.join('；') || '无'));
     lines.push('声音：' + (shot.sound || '无'));
     const narration = String(shot.narration || '').trim();
     if (narration && narration !== '无') lines.push('旁白：' + narration);
@@ -1447,12 +1462,8 @@ dialog [hidden]{display:none!important}
       ].filter(Boolean);
       if (head.length) parts.push(head.join('；') + '。');
     } else {
-      if (sc.scene_name) parts.push('当前场景：' + sc.scene_name);
-      if (sc.characters?.length) parts.push('出现人物：' + sc.characters.join('、'));
+      // 分镜块头只留道具；场景/人物写进每个镜号行，避免同一信息重复出现。
       if (sc.props?.length) parts.push('道具：' + sc.props.join('、'));
-      if (sc.station_num != null) parts.push('站位图：' + sc.station_num);
-      // 场次整体规划（本场目标/信息揭示/情绪曲线/结尾变化/空间基准/声音计划），只在分镜块头出现一次。
-      if (String(sc.scene_brief || '').trim()) parts.push('场次规划：' + String(sc.scene_brief).trim());
     }
     if (parts.length) parts.push('');
     const shots = sc.shots || [];
@@ -1463,8 +1474,9 @@ dialog [hidden]{display:none!important}
     return parts.join('\n');
   }
 
-  const _reShotHead = /^【(?:镜号|镜头|Shot)\s*[零〇一二两三四五六七八九十百千\d]*(?:\s*[｜|]\s*\d+(?:\.\d+)?\s*[sS秒]?)?】/i;
-  const _reShotSplit = /(?=【(?:镜号|镜头|Shot)\s*[零〇一二两三四五六七八九十百千\d]*(?:\s*[｜|]\s*\d+(?:\.\d+)?\s*[sS秒]?)?】)/i;
+  // 镜号行可带人物（【镜号01｜老周、女人】），也兼容旧格式的时长后缀。
+  const _reShotHead = /^【(?:镜号|镜头|Shot)\s*[零〇一二两三四五六七八九十百千\d]*(?:\s*[｜|][^】]*)?】/i;
+  const _reShotSplit = /(?=【(?:镜号|镜头|Shot)\s*[零〇一二两三四五六七八九十百千\d]*(?:\s*[｜|][^】]*)?】)/i;
 
   function parseSceneText(text) {
     text = (text || '').trim();
@@ -1520,6 +1532,12 @@ dialog [hidden]{display:none!important}
           if (tm && f.dur == null) f.dur = parseFloat(tm[1]);
           const sm = bs.match(/景别(?:变化|类型)?[：:]\s*([^｜|]+)/);
           if (sm && !f.shot_type) f.shot_type = sm[1].trim().replace(/（固定镜头）/gu, '').trim();
+          // 【镜号01｜老周、女人】里的人物回灌到本场人物，避免编辑保存后人物丢失。
+          const cm = bs.match(/[｜|]\s*([^】]+?)\s*】/);
+          if (cm && !/^\d+(?:\.\d+)?\s*[sS秒]?$/.test(cm[1].trim())) {
+            cm[1].trim().split(/[、，,／/\s]+/).map((x) => x.trim()).filter(Boolean)
+              .forEach((n) => { if (!r.characters.includes(n)) r.characters.push(n); });
+          }
           continue;
         }
         // 结构标记与画面文字：保留为画面提示，既不是台词也不是声音行。
@@ -1592,16 +1610,18 @@ dialog [hidden]{display:none!important}
     if (sc.recut_fixed_blocks === true && parsed.shots.length === previous.length
         && parsed.shots.every((shot, index) => previous[index].id && shot.duration === Number(previous[index].duration))) {
       const headerChanges = {};
-      if (parsed.scene_name !== sc.scene_name) headerChanges.scene = parsed.scene_name;
-      if (JSON.stringify(parsed.characters) !== JSON.stringify(sc.characters || [])) headerChanges.characters = parsed.characters;
+      // 新格式文本不再写场景/人物，解析为空时不要覆盖原值。
+      if (parsed.scene_name && parsed.scene_name !== sc.scene_name) headerChanges.scene = parsed.scene_name;
+      if (parsed.characters.length && JSON.stringify(parsed.characters) !== JSON.stringify(sc.characters || [])) headerChanges.characters = parsed.characters;
       if (JSON.stringify(parsed.props) !== JSON.stringify(sc.props || [])) headerChanges.props = parsed.props;
       parsed.shots = parsed.shots.map((shot, index) => ({...previous[index], ...shot, ...headerChanges}));
     }
-    sc.scene_name  = parsed.scene_name;
-    sc.characters  = parsed.characters;
+    // 场景/人物/站位/场次规划已不在文本里显示：文本没写就保留原值，避免编辑保存把它们清空。
+    if (parsed.scene_name) sc.scene_name = parsed.scene_name;
+    if (parsed.characters.length) sc.characters = parsed.characters;
     sc.props       = parsed.props;
-    sc.station_num = parsed.station_num;
-    sc.scene_brief = parsed.scene_brief || '';
+    if (parsed.station_num != null) sc.station_num = parsed.station_num;
+    if (parsed.scene_brief) sc.scene_brief = parsed.scene_brief;
     sc.shots       = parsed.shots;
     sc.prompt      = sceneToText(sc);
   }
