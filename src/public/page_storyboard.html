@@ -1219,7 +1219,9 @@ dialog [hidden]{display:none!important}
     return estimateShotSeconds(action, dialogue, shot);
   }
   function clampShotSeconds(v) { return Math.min(3, Math.max(1, roundHalfPage(v))); }
-  const DIRECTOR_FIELDS = ['scene_location', 'time_of_day', 'camera_angle', 'camera_movement', 'composition', 'performance', 'sound', 'narration', 'rhythm'];
+  const DIRECTOR_FIELDS = ['scene_location', 'time_of_day', 'camera_angle', 'camera_movement', 'composition', 'performance', 'sound', 'narration', 'rhythm',
+    // storyboard-director-1.0.0：本镜作用、动作链、末态接续、光影（服务端已落库，编辑文本要能原样回灌）
+    'shot_purpose', 'action_chain', 'state_link', 'lighting'];
   function directorFieldsFrom(row) {
     const out = {};
     DIRECTOR_FIELDS.forEach((field) => { out[field] = String(row?.[field] || ''); });
@@ -1263,11 +1265,14 @@ dialog [hidden]{display:none!important}
     const metaFromRow = (row) => ({
       id: row.id, scene_name: row.scene_name, characters: row.characters, props: row.props,
       station_num: row.station_num, station_plan: row.station_plan || null,
+      scene_brief: row.scene_brief || '',
       prompt: row.prompt, source_heading: row.source_heading, source_prompt: row.source_prompt,
     });
     const blockFromShots = (shots, meta, index) => ({
       id: String(meta?.id || `sb_${stamp}_${index}`),
       scene_name: String(meta?.scene_name || ''),
+      scene_brief: String(meta?.scene_brief || (Array.isArray(shots)
+        ? ((shots.find((s) => s && String(s.scene_brief || '').trim()) || {}).scene_brief || '') : '') || ''),
       characters: Array.isArray(meta?.characters) ? meta.characters : [],
       props: Array.isArray(meta?.props) ? meta.props : [],
       station_num: meta?.station_num ?? null,
@@ -1356,6 +1361,16 @@ dialog [hidden]{display:none!important}
         output.splice(i, 1);
       }
     }
+    // 同一场被站位拆成多个分镜块时，场次规划只落在第一块；按场景向后补一份，块头都能看到。
+    let prevSceneName = '';
+    let prevBriefText = '';
+    output.forEach((block) => {
+      const name = String(block?.scene_name || '').trim();
+      if (name !== prevSceneName) { prevSceneName = name; prevBriefText = ''; }
+      const brief = String(block?.scene_brief || '').trim();
+      if (brief) prevBriefText = brief;
+      else if (prevBriefText) block.scene_brief = prevBriefText;
+    });
     return output;
   }
   function normalizeStoryboardEpisodesForPage(episodes) {
@@ -1376,7 +1391,7 @@ dialog [hidden]{display:none!important}
   // 输出格式对齐梦漫剧本转分镜：只保留导演/视频模型真正需要的字段。
   // 镜头角度、镜头运动、构图、节奏提示不再输出（运镜由景别与画面描述体现）；
   // 台词、旁白为空时不写这一行，避免满屏「无」干扰视频模型。
-  function shotTextLines(shot, sc, index, seconds) {
+  function shotTextLines(shot, sc, index, seconds, options = {}) {
     const lines = [];
     lines.push('【镜号' + String(index + 1).padStart(2, '0') + '】');
     lines.push('场景/地点：' + (shot.scene_location || sc.scene_name || '无'));
@@ -1384,6 +1399,16 @@ dialog [hidden]{display:none!important}
     lines.push('景别：' + formatShotTypeLabel(shot.shot_type || '中景'));
     lines.push('画面描述：' + (shot.action || '无'));
     lines.push('人物表情与肢体：' + (shot.performance || '无'));
+    // 导演字段（storyboard-director-1.0.0）：只有模型给出时才写，老分镜不会凭空多出空行。
+    // 「镜头作用」是给导演/剪辑看的元信息，导入视频画布时不带上，避免稀释视频提示词。
+    const shotPurpose = String(shot.shot_purpose || '').trim();
+    if (shotPurpose && options.natural !== true) lines.push('镜头作用：' + shotPurpose);
+    const lighting = String(shot.lighting || '').trim();
+    if (lighting) lines.push('光影：' + lighting);
+    const actionChain = String(shot.action_chain || '').trim();
+    if (actionChain) lines.push('动作接续：' + actionChain);
+    const stateLink = String(shot.state_link || '').trim();
+    if (stateLink) lines.push('本镜末态与切点：' + stateLink);
     lines.push('声音：' + (shot.sound || '无'));
     const narration = String(shot.narration || '').trim();
     if (narration && narration !== '无') lines.push('旁白：' + narration);
@@ -1426,11 +1451,13 @@ dialog [hidden]{display:none!important}
       if (sc.characters?.length) parts.push('出现人物：' + sc.characters.join('、'));
       if (sc.props?.length) parts.push('道具：' + sc.props.join('、'));
       if (sc.station_num != null) parts.push('站位图：' + sc.station_num);
+      // 场次整体规划（本场目标/信息揭示/情绪曲线/结尾变化/空间基准/声音计划），只在分镜块头出现一次。
+      if (String(sc.scene_brief || '').trim()) parts.push('场次规划：' + String(sc.scene_brief).trim());
     }
     if (parts.length) parts.push('');
     const shots = sc.shots || [];
     shots.forEach((shot, i) => {
-      parts.push(...shotTextLines(shot, sc, i, clampShotSeconds(shot?.duration)));
+      parts.push(...shotTextLines(shot, sc, i, clampShotSeconds(shot?.duration), options));
       if (i < shots.length - 1) parts.push('');
     });
     return parts.join('\n');
@@ -1441,7 +1468,7 @@ dialog [hidden]{display:none!important}
 
   function parseSceneText(text) {
     text = (text || '').trim();
-    const r = { scene_name: '', characters: [], props: [], station_num: null, shots: [] };
+    const r = { scene_name: '', characters: [], props: [], station_num: null, scene_brief: '', shots: [] };
     if (!text) return r;
     const lines = text.split('\n');
     let bodyStart = 0;
@@ -1450,6 +1477,8 @@ dialog [hidden]{display:none!important}
       if (_reShotHead.test(s)) { bodyStart = i; break; }
       let m = s.match(/^(?:当前场景|场景名?称?|场景|所在场景|地点)[：:]\s*(.+)/i);
       if (m) { r.scene_name = m[1].trim(); continue; }
+      m = s.match(/^场次规划[：:]\s*([\s\S]*)$/);
+      if (m) { r.scene_brief = m[1].trim(); continue; }
       m = s.match(/^(?:出现人物|出场人物|出场角色|登场人物|人物|角色)[：:]\s*(.+)/i);
       if (m) { r.characters = m[1].trim().replace(/^[\[\]［］【】]+|[\[\]［］【】]+$/g, '').split(/[，,、；;]+/).map(c => c.trim().replace(/^[\[\]［］【】]+|[\[\]［］【】]+$/g, '')).filter(Boolean); continue; }
       m = s.match(/^道具[：:]\s*(.+)/i);
@@ -1466,6 +1495,7 @@ dialog [hidden]{display:none!important}
       const f = {
         scene_location: '', time_of_day: '', shot_type: '', camera_angle: '', camera_movement: '',
         composition: '', performance: '', sound: '', narration: '', rhythm: '',
+        shot_purpose: '', action_chain: '', state_link: '', lighting: '',
         actionParts: [], dialogueParts: [], voiceParts: [], dur: null,
       };
       const cleanField = (v, key) => {
@@ -1520,6 +1550,10 @@ dialog [hidden]{display:none!important}
           || take('构图', 'composition')
           || take('人物表情与肢体|人物表情|表情与肢体', 'performance')
           || take('画面内容详细|画面描述|画面内容|视觉描述|画面|描述|动作描述|动作', '__action')
+          || take('镜头作用|主要作用|镜头目的', 'shot_purpose')
+          || take('光影|光线描述|光线', 'lighting')
+          || take('动作接续|动作链', 'action_chain')
+          || take('本镜末态与切点|末态与切点|接续状态', 'state_link')
           || take('声音|环境音[/／]动作音[/／]配乐', 'sound')
           || take('旁白', 'narration')
           || take('节奏提示|节奏', 'rhythm')
@@ -1538,6 +1572,8 @@ dialog [hidden]{display:none!important}
         scene_location: f.scene_location, time_of_day: f.time_of_day,
         camera_angle: f.camera_angle, camera_movement: f.camera_movement,
         composition: f.composition, performance: f.performance,
+        shot_purpose: f.shot_purpose, action_chain: f.action_chain,
+        state_link: f.state_link, lighting: f.lighting,
         sound: f.sound, narration: f.narration, rhythm: f.rhythm,
         voice_lines: f.voiceParts,
         duration: f.dur == null ? estimateShotSeconds(action, dialogue, f) : clampShotSeconds(f.dur),
@@ -1565,6 +1601,7 @@ dialog [hidden]{display:none!important}
     sc.characters  = parsed.characters;
     sc.props       = parsed.props;
     sc.station_num = parsed.station_num;
+    sc.scene_brief = parsed.scene_brief || '';
     sc.shots       = parsed.shots;
     sc.prompt      = sceneToText(sc);
   }

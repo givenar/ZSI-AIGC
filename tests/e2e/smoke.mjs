@@ -109,5 +109,34 @@ const { spawnSync } = await import('node:child_process');
 const ut10 = spawnSync(process.execPath, ['tests/unit/script_elements_r10.cjs'], { cwd: process.cwd(), encoding: 'utf8' });
 ok('R10 单元测试全通过', ut10.status === 0 && /FAIL 0/.test(String(ut10.stdout || '')), String(ut10.stdout || '').trim().split('\n').pop());
 
+// R11：分镜导演规范（storyboard-director-1.0.0）
+// 只读配置接口 + 导入分镜落库回读，零模型调用、零生成费用。
+const sdc = await A.get(`/api/storyboard-director/config?projectId=${pid}`);
+ok('R11 分镜导演规范配置可读', sdc.status === 200 && sdc.json?.version === 'storyboard-director-1.0.0'
+  && Array.isArray(sdc.json?.fields) && sdc.json.fields.length === 4, `v=${sdc.json?.version} fields=${(sdc.json?.fields || []).join(',')}`);
+const sbRows = [{
+  shot_number: 1, scene_name: '冒烟场景', characters: [], props: [],
+  scene_location: '冒烟场景', time_of_day: '夜', shot_type: '中景', camera_angle: '平视',
+  camera_movement: '固定', composition: '主体居中，前景虚化，焦点在手上', description: '他把车停在路边',
+  performance: '手指敲方向盘，视线飘向窗外', sound: '夜风底声，发动机怠速', narration: '', dialogue: '',
+  voice_lines: [], duration: 2, rhythm: '常速', station_num: 1, camera_position: '南侧平视',
+  axis: '人物在画面左，机位在轴线南侧', blocking: '人物位于画面左三分之一',
+  scene_brief: '本场目标：交代犹豫；信息揭示：第一镜；情绪曲线：平→紧；结尾变化：决定回家；空间基准：驾驶位在左；声音计划：夜风底声',
+  shot_purpose: '交代主角处境与犹豫', action_chain: '初态握方向盘→触发手机响→动作低头看→接触屏幕→结果皱眉→反应他长出一口气',
+  state_link: '末态皱眉，下镜接车内特写', lighting: '路灯从左侧车窗打入，右脸在阴影里',
+}];
+const imp = await A.post('/api/storyboard/import-text', { project_id: pid, episode: 9, raw: JSON.stringify(sbRows) });
+const backSb = await A.get(`/api/storyboard?projectId=${pid}`);
+const ep9 = (backSb.json?.episodes || {})['9'] || [];
+const shot9 = (ep9[0]?.shots || [])[0] || {};
+ok('R11 导演字段可落库回读', imp.status === 200
+  && shot9.shot_purpose === sbRows[0].shot_purpose && shot9.action_chain === sbRows[0].action_chain
+  && shot9.state_link === sbRows[0].state_link && shot9.lighting === sbRows[0].lighting,
+  `purpose=${String(shot9.shot_purpose || '').slice(0, 12)}`);
+ok('R11 场次规划上提到分镜块', String(ep9[0]?.scene_brief || '').includes('本场目标'));
+await A.del(`/api/storyboard?episode=9`);
+const ut11 = spawnSync(process.execPath, ['tests/unit/storyboard_director_r11.cjs'], { cwd: process.cwd(), encoding: 'utf8' });
+ok('R11 单元测试全通过', ut11.status === 0 && /0 fail/.test(String(ut11.stdout || '')), String(ut11.stdout || '').trim().split('\n').pop());
+
 console.log(`\nSMOKE ${PASS.length} pass / ${FAIL.length} fail | ${BASE}`);
 if (FAIL.length) { console.log('FAILED:\n' + FAIL.join('\n')); process.exit(1); }
