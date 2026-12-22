@@ -10510,6 +10510,8 @@ ${shotList.join('\n')}`;
   });
   const STORYBOARD_JOB_KIND = 'storyboard_batch';
   async function runStoryboardGeneration(job) {
+    // 账号上下文：自动补站位是异步任务，脱手后 ALS 会丢，必须先取出来
+    const jobAccountId = requestContext.currentAccountId() || '';
     const r = job.request || {};
     const epRaw = String(r.episode ?? '1');
     // 集号统一用同一套归一化规则（"1"/"01"/"第1集"/"一"/"E01" → "1"）。
@@ -10774,30 +10776,16 @@ ${String(text).slice(0, 30000)}`;
       selfCheck.director = storyboardDirector.validate({ scenes, scriptText: text, config: directorCfg });
       S.updateJob(job.id, { status: 'done', response: { count: scenes.length, result: scenes, c: JSON.stringify(scenes), selfCheck, voiceCoverage } });
 
-      // 转分镜只产出分镜 JSON（站位数/camera_position/axis/blocking 写在分镜字段里），
-      // 不会建「人物站位」资产，也不会出站位图。这里补跑一次「提取站位 + 补缺图」，
-      // 否则用户从分镜页导出后看不到站位图，只能手动再点一次提取。
-      // 纯文字站位模式跳过；该集已有站位资产时跳过（幂等，不重复扣积分）。
-      if (projectId) {
-        void (async () => {
-          try {
-            const projSettings = S.getProjectSettings(projectId) || {};
-            if (String(projSettings.storyboard_layout_mode || '') === 'text') return;
-            const epTag = '第' + Number(ep) + '集';
-            const exists = S.listExtractedAssets(projectId).some((a) => a && a.type === '人物站位'
-              && !a.obsolete && !a.sheet_index && Array.isArray(a.episodes) && a.episodes.includes(epTag));
-            if (exists) {
-              log.info?.('转分镜后已有站位资产，跳过自动提取', { project_id: projectId, episode: ep });
-              return;
-            }
-            const genId = S.uid('gen_');
-            S.createJob({ id: genId, project_id: projectId, kind: 'creation:positioning', status: 'processing', request: { project_id: projectId, episodes: [Number(ep)], auto_from: 'storyboard' } });
-            log.info?.('转分镜后自动补站位', { project_id: projectId, episode: ep, gen_id: genId });
-            await generateAssetTable(db, log, S, projectId, genId, { project_id: projectId, episodes: [Number(ep)] }, true);
-          } catch (e) {
-            log.warnw?.('转分镜后自动补站位失败', { project_id: projectId, episode: ep, error: e.message });
-          }
-        })();
+      // 转分镜只产出分镜 JSON；站位图必须基于人物/场景「资产图片」做参考，不是文生图。
+      // scheduleStationAutoImages 内部：4 秒防抖 → buildStationAssets → autoGenerateStationImages，
+      // 后者按 station_manifest.ref_urls 提交参考图；参考图不齐只标「等待参考图」，绝不退化成纯文生图。
+      if (projectId && String((S.getProjectSettings(projectId) || {}).storyboard_layout_mode || '') !== 'text') {
+        try {
+          scheduleStationAutoImages(projectId, jobAccountId);
+          log.info?.('转分镜后已排队补站位图（基于资产参考图）', { project_id: projectId, episode: ep });
+        } catch (e) {
+          log.warnw?.('转分镜后自动补站位失败', { project_id: projectId, episode: ep, error: e.message });
+        }
       }
     } catch (e) {
       log.errorw('分镜生成失败', { episode: ep, error: e.message });
