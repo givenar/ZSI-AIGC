@@ -4171,9 +4171,43 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       order: Number(r && r.order) || i + 1,
     })).filter((r) => r.station_id).slice(0, 3);
   }
+  // 强制延续（2026-12-22 用户口径）：同场景、同人物、同时段的连续站位默认绑定「上一张」，
+  // 不再需要逐张手动确认；换场景（或日/夜时段变化）自然断开、只推资产图。
+  // 新增人物不打断延续：人物/场景资产图仍按本张站位重新拼，上一张站位图只负责空间布局、机位与轴线。
+  function stationAutoChainRef(a) {
+    try {
+      if (!a || a.type !== '人物站位' || a.continuity_enabled === false) return [];
+      const pid = a.project_id || (db.prepare('SELECT project_id FROM na_extracted_assets_v2 WHERE id=?').get(a.id) || {}).project_id || '';
+      if (!pid) return [];
+      const list = S.listExtractedAssets(pid) || [];
+      const ep = stationEpisodeKeyOf(a);
+      const scene = stationSceneKeyOf(a);
+      const idx = stationIndexOf(a);
+      const selfTime = stationTimeWordOf(a.ref_scene_name || a.scene_name || a.source_heading || '');
+      const prev = list
+        .filter((x) => x && x.id !== a.id && x.type === '人物站位' && !x.obsolete && !x.sheet_index)
+        .filter((x) => (ep == null ? true : stationEpisodeKeyOf(x) === ep))
+        .filter((x) => !!scene && stationSceneKeyOf(x) === scene)
+        .filter((x) => stationIndexOf(x) < idx)
+        .filter((x) => {
+          const t = stationTimeWordOf(x.ref_scene_name || x.scene_name || x.source_heading || '');
+          return !(selfTime && t && t !== selfTime);
+        })
+        .sort((x, y) => stationIndexOf(x) - stationIndexOf(y));
+      const last = prev.slice(-1)[0];
+      return last ? [{ station_id: String(last.id), role: 'previous', order: 1 }] : [];
+    } catch (_) { return []; }
+  }
+  // 生效的延续引用：已确认的按存储值；未确认时按「同场景上一张」强制生效。
+  function effectiveContinuityRefs(a) {
+    const persisted = stationContinuityRefs(a);
+    if (persisted.length) return persisted;
+    if (!a || a.type !== '人物站位' || a.continuity_enabled === false) return [];
+    return stationAutoChainRef(a);
+  }
   // 依赖门：引用的站位图还没出图 → 等待；已失败 → 本次降级为只用资产图。
   function stationContinuityGate(a, projectAssets) {
-    const refs = stationContinuityRefs(a);
+    const refs = effectiveContinuityRefs(a);
     if (!refs.length) return { waiting: false, failed: null, refs: [] };
     const list = Array.isArray(projectAssets) ? projectAssets : [];
     for (const ref of refs) {
@@ -6225,7 +6259,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const b = parseJsonLoose(row.request, {});
       const a = b.id ? S.getExtractedAsset(b.id) : null;
       if (!a) continue;
-      if (stationContinuityRefs(a).some((r) => String(r.station_id) === String(stationId))) out.push({ ...row, b });
+      if (effectiveContinuityRefs(a).some((r) => String(r.station_id) === String(stationId))) out.push({ ...row, b });
     }
     return out;
   }
