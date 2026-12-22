@@ -237,6 +237,7 @@ async function execute(db, log, opts, fn) {
     if (hit && Date.now() - hit.ts < AFFINITY_TTL_MS) aff = hit.keyId;
   }
   let lastErr = null;
+  let silenceRetries = 0;
   const maxAttempts = Math.min(MAX_ATTEMPTS, pool.channels.length);
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const lease = await acquire(pool, { preferKeyId: aff, waitMs: attempt === 0 ? 25000 : 12000 });
@@ -251,6 +252,12 @@ async function execute(db, log, opts, fn) {
       fail(lease, e);
       lastErr = e;
       if (!isRetryable(e)) throw e;
+      // 上游不真流式（整段生成完才下发）时会长时间静默：换通道只会从头再等一遍，
+      // 因此静默超时最多再试 1 次，不做 3 次跨通道重试。
+      if (/silence timeout/i.test(String(e.message || ''))) {
+        silenceRetries += 1;
+        if (silenceRetries >= 1) throw e;
+      }
       if (log && log.warn) {
         log.warn('[通道池] 通道失败，切换重试', {
           kind, channel: lease.channel.name, attempt: attempt + 1,
