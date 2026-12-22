@@ -1,250 +1,1035 @@
 <!DOCTYPE html>
-
 <html lang="zh-CN">
-
 <head>
 <script src="/workflow/theme-boot.js?v=20261205-noflash"></script>
+<script id="script-appearance-boot">(function(){var root=document.documentElement;var mode='light';try{var q=new URLSearchParams(location.search).get('appearance');var stored=localStorage.getItem('na-theme-mode')||localStorage.getItem('dreamman-ink-theme');if(q==='dark'||(!q&&stored==='dark'))mode='dark';}catch(e){}root.dataset.appTheme=mode;root.dataset.inkTheme=mode;root.dataset.theme=mode;root.style.colorScheme=mode;})();</script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>宙斯AIGC · 剧本工作台</title>
+<meta name="workflow-account-id" content="account_2ffe3102a15d41d384ea313d8c0d69b0">
+<meta name="workflow-project-id" content="__PROJECT_ID__">
+<meta name="workflow-source-mode" content="false">
+<link rel="icon" href="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20261210-icon1" type="image/png">
+<script src="/auth-shell.js?v=20261202-credit1" defer></script>
+<script src="/workflow/bridge.js?v=20261206-autoproject"></script>
+<style>
+/* ============================================================
+   宙斯AIGC · 项目内剧本工作台（水墨纸白）
+   结构：左侧全局导航 + 顶部项目导航 + 中部剧本正文 + 右侧转分镜面板
+   业务逻辑与接口全部沿用原有脚本，此处只负责视觉、布局与阅读渲染。
+   ============================================================ */
+/* ============================================================
+   宙斯AIGC · 项目内小说工作台（水墨纸白）
+   结构：左侧全局导航 + 顶部项目导航 + 中部正文 + 右侧转剧本面板
+   业务逻辑与接口全部沿用原有脚本，此处只负责视觉、布局与阅读渲染。
+   ============================================================ */
+:root{
+  --nv-paper:#FAF8F5;
+  --nv-paper-2:#FDFCF9;
+  --nv-ink:#202020;
+  --nv-ink-2:#66635F;
+  --nv-ink-3:#807D78;
+  --nv-line:#E6E2DC;
+  --nv-line-soft:#F0ECE6;
+  --nv-active:#EEEAE4;
+  --nv-btn:#262522;
+  --nv-btn-ink:#FFFFFF;
+  --nv-done:#477052;
+  --nv-warn:#9A5B34;
+  --nv-nav-w:220px;
+  --nv-panel-w:344px;
+  --nv-ease:cubic-bezier(.22,.61,.36,1);
+  --nv-serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+  --nv-sans:"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Noto Sans SC",system-ui,sans-serif;
+}
+html[data-app-theme="dark"]{
+  --nv-paper:#161513;
+  --nv-paper-2:#1C1A17;
+  --nv-ink:#EDEAE4;
+  --nv-ink-2:#B7B2AA;
+  --nv-ink-3:#8D8983;
+  --nv-line:#332F2B;
+  --nv-line-soft:#26231F;
+  --nv-active:#2A2724;
+  --nv-btn:#EDEAE4;
+  --nv-btn-ink:#171614;
+  --nv-done:#7FA98A;
+  --nv-warn:#C98A5E;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;overflow:hidden;
+  background:var(--nv-paper);color:var(--nv-ink);
+  font:400 15px/1.7 var(--nv-sans);
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  /* 旧内联样式仍在用的通用变量，统一改成纸白配色 */
+  --bg:#FAF8F5;--card:#FFFFFF;--panel:#FFFFFF;--panel2:#F5F2EC;
+  --line:#E6E2DC;--line2:#D9D4CC;--text:#202020;--muted:#807D78;
+  --purple:#262522;--purple2:#3A3A38;--green:#477052;--red:#B23A2E;--amber:#9A5B34;
+}
+html[data-app-theme="dark"] body{
+  --bg:#161513;--card:#221F1C;--panel:#221F1C;--panel2:#1C1A17;
+  --line:#332F2B;--line2:#413C36;--text:#EDEAE4;--muted:#8D8983;
+  --purple:#EDEAE4;--purple2:#CFCAC2;--green:#7FA98A;--red:#C86B5E;
+}
+a{color:inherit;text-decoration:none}
+button{font-family:inherit;cursor:pointer;border:0;background:none;color:inherit}
+input,textarea{font-family:inherit}
+[hidden]{display:none!important}
+:where(button,a,input,textarea):focus-visible{outline:2px solid var(--nv-ink);outline-offset:2px;border-radius:8px}
+::selection{background:var(--nv-ink);color:var(--nv-paper-2)}
+*::-webkit-scrollbar{width:8px;height:8px}
+*::-webkit-scrollbar-thumb{background:var(--nv-line);border-radius:8px}
+*::-webkit-scrollbar-thumb:hover{background:var(--nv-line2,#D9D4CC)}
+*::-webkit-scrollbar-track{background:transparent}
+svg{display:block}
 
-<script id="dreamman-theme-before-paint">(function(){var t;try{t=new URLSearchParams(location.search).get('appearance')||localStorage.getItem('na-theme-mode')||localStorage.getItem('dreamman-ink-theme')||'dark';}catch(e){}t=t==='light'?'light':'dark';document.documentElement.dataset.appTheme=t;document.documentElement.dataset.inkTheme=t;document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;})();</script>
+/* ---------- 左侧全局导航 ---------- */
+.side{
+  position:fixed;left:0;top:0;bottom:0;z-index:30;
+  width:var(--nv-nav-w);display:flex;flex-direction:column;
+  background:var(--nv-paper);border-right:1px solid var(--nv-line);
+  transition:width .26s var(--nv-ease);
+}
+body.nav-collapsed .side{width:0;border-right-color:transparent;overflow:hidden}
+body.nav-collapsed .side>*{opacity:0;pointer-events:none}
+.side> *{transition:opacity .18s linear}
+.side-logo{
+  display:flex;align-items:center;gap:11px;
+  padding:26px 20px 20px;font:700 17px/1 var(--nv-sans);letter-spacing:.06em;color:var(--nv-ink);
+}
+.side-logo .mark{
+  width:30px;height:30px;flex:0 0 30px;border-radius:50%;
+  background:var(--nv-ink);color:var(--nv-paper);display:grid;place-items:center;
+  transition:transform .28s var(--nv-ease),background-color .28s var(--nv-ease);
+}
+.side-logo .mark svg{width:15px;height:15px}
+.side-logo:hover .mark{transform:rotate(-6deg)}
+.side-menu{display:flex;flex-direction:column;gap:2px;padding:6px 12px 0}
+.side-item{
+  display:flex;align-items:center;gap:13px;height:44px;padding:0 13px;border-radius:10px;
+  color:var(--nv-ink);font:500 15px/1 var(--nv-sans);letter-spacing:.02em;white-space:nowrap;
+  transition:background-color .22s var(--nv-ease),color .22s var(--nv-ease);
+}
+.side-item svg{width:20px;height:20px;flex:0 0 20px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;opacity:.82}
+.side-item:hover{background:rgba(32,32,32,.045)}
+html[data-app-theme="dark"] .side-item:hover{background:rgba(255,255,255,.05)}
+.side-item:hover svg{opacity:1}
+.side-item.on{background:var(--nv-active);color:var(--nv-ink);font-weight:600}
+.side-item.on svg{opacity:1}
+.side-foot{margin-top:auto;padding:8px 12px 14px;display:flex;flex-direction:column;gap:2px;position:relative;z-index:2}
+.side-user{
+  display:flex;align-items:center;gap:10px;margin:4px 0 0;padding:9px 13px;border-radius:10px;
+  position:static;cursor:pointer;
+}
+.side-user:hover{background:rgba(32,32,32,.045)}
+.side-user .side-uname{font:500 14px/1.3 var(--nv-sans);color:var(--nv-ink);max-width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-user .chev{width:15px;height:15px;flex:0 0 15px;color:var(--nv-ink-3);fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.side-user .su-slot{width:32px;height:32px;flex:0 0 32px;border-radius:50%;background:#E7E4DD}
+#sideNav .su-bar.inline{margin-left:0!important}
+#sideNav .su-avatar-btn{width:32px;height:32px;background:#E7E4DD!important;color:var(--nv-ink)!important;box-shadow:none!important;border:1px solid var(--nv-line);font-weight:700;font-size:12px}
+#sideNav .su-avatar-btn:hover{transform:none;background:#DFDBD3!important;box-shadow:none!important}
+#sideNav .su-avatar-ph{width:32px;height:32px;background:#E7E4DD}
+#sideNav .na-recharge{display:none!important}
+.side-ink{position:absolute;left:0;right:0;bottom:0;height:250px;pointer-events:none;z-index:0;overflow:hidden}
+.side-ink svg{position:absolute;left:-14px;bottom:-8px;width:104%;height:auto;opacity:.5}
+html[data-app-theme="dark"] .side-ink svg{opacity:.3}
+.side-collapse{
+  position:absolute;right:-13px;top:50%;transform:translateY(-50%);z-index:35;
+  width:26px;height:44px;border:1px solid var(--nv-line);border-radius:8px;
+  background:var(--nv-paper);color:var(--nv-ink-3);display:grid;place-items:center;
+  opacity:0;transition:opacity .2s var(--nv-ease),background-color .2s;
+}
+.side:hover .side-collapse{opacity:1}
+.side-collapse:hover{background:var(--nv-active);color:var(--nv-ink)}
+.side-collapse svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
-  <meta charset="UTF-8">
+/* ---------- 弹出层（项目切换 / 更多 / 设置） ---------- */
+.pop{
+  position:absolute;z-index:60;min-width:236px;padding:8px;
+  background:var(--nv-paper-2);border:1px solid var(--nv-line);border-radius:12px;
+  box-shadow:0 18px 44px -26px rgba(32,32,32,.42);
+  animation:popIn .2s var(--nv-ease) both;
+}
+@keyframes popIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.pop-label{font:500 11px/1 var(--nv-sans);letter-spacing:.16em;color:var(--nv-ink-3);padding:6px 10px 8px}
+.pop-row{
+  display:flex;align-items:center;gap:10px;width:100%;padding:9px 10px;border-radius:8px;
+  font:400 14px/1.3 var(--nv-sans);color:var(--nv-ink);text-align:left;
+  transition:background-color .18s var(--nv-ease);
+}
+.pop-row:hover{background:var(--nv-active)}
+.pop-row svg{width:17px;height:17px;flex:0 0 17px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;color:var(--nv-ink-3)}
+.pop-row.danger{color:#A4382C}
+.pop-row .kbd{margin-left:auto;font:400 11px/1 var(--nv-sans);color:var(--nv-ink-3)}
+.pop-sep{height:1px;background:var(--nv-line);margin:6px 4px}
+.set-pop{left:10px;right:10px;bottom:78px;min-width:0;box-shadow:0 22px 54px -28px rgba(32,32,32,.6)}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:9px 10px;border-radius:8px;font:400 13.5px/1.3 var(--nv-sans)}
+.set-row:hover{background:var(--nv-active)}
+.set-row .val{color:var(--nv-ink-3)}
+#naThemeToggle{display:none!important}
 
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+/* ---------- 右侧主区 ---------- */
+.shell{margin-left:var(--nv-nav-w);height:100dvh;display:flex;flex-direction:column;min-width:0;transition:margin-left .26s var(--nv-ease)}
+body.nav-collapsed .shell{margin-left:0}
+.projbar{
+  flex:0 0 auto;height:74px;display:flex;align-items:center;gap:18px;padding:0 26px 0 22px;
+  border-bottom:1px solid var(--nv-line);background:var(--nv-paper);position:relative;z-index:20;
+}
+.pj-left{display:flex;align-items:center;gap:10px;min-width:0;flex:0 1 auto}
+.pj-toggle{
+  width:32px;height:32px;flex:0 0 32px;border-radius:8px;display:grid;place-items:center;color:var(--nv-ink-3);
+}
+.pj-toggle:hover{background:var(--nv-active);color:var(--nv-ink)}
+.pj-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.pj-switch{position:relative;min-width:0}
+.pj-btn{
+  display:flex;align-items:center;gap:9px;height:38px;padding:0 10px;border-radius:10px;min-width:0;
+  transition:background-color .2s var(--nv-ease);max-width:min(340px,32vw);
+}
+.pj-btn:hover{background:var(--nv-active)}
+.pj-btn>svg{width:18px;height:18px;flex:0 0 18px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;color:var(--nv-ink-2)}
+.pj-btn .pj-name{font:500 15px/1.2 var(--nv-sans);color:var(--nv-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pj-btn .pj-chev{width:14px;height:14px;flex:0 0 14px;color:var(--nv-ink-3)}
+.pj-menu{left:0;top:46px;width:296px;max-height:min(64vh,520px);display:flex;flex-direction:column}
+.pj-list{overflow-y:auto;display:flex;flex-direction:column;gap:1px;padding:0 2px}
+.pj-opt{display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:8px;font:400 13.5px/1.35 var(--nv-sans);text-align:left;width:100%}
+.pj-opt:hover{background:var(--nv-active)}
+.pj-opt.on{background:var(--nv-active);font-weight:600}
+.pj-opt .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pj-opt .tag{font:400 11px/1 var(--nv-sans);color:var(--nv-ink-3);border:1px solid var(--nv-line);border-radius:20px;padding:3px 7px;flex:none}
+.pj-empty{font:400 12.5px/1.5 var(--nv-sans);color:var(--nv-ink-3);padding:10px}
+.flow{display:flex;align-items:center;gap:16px;margin:0 auto;flex:0 1 auto}
+.flow-item{
+  position:relative;padding:6px 2px;font:400 15.5px/1 var(--nv-sans);color:var(--nv-ink-2);
+  transition:color .2s var(--nv-ease);white-space:nowrap;
+}
+.flow-item:hover{color:var(--nv-ink)}
+.flow-item.on{color:var(--nv-ink);font-weight:600}
+.flow-item.on::after{
+  content:"";position:absolute;left:50%;transform:translateX(-50%);bottom:-9px;width:18px;height:2px;
+  background:var(--nv-ink);border-radius:2px;
+}
+.flow-sep{width:14px;height:1px;background:var(--nv-line);flex:none}
+.pj-right{display:flex;align-items:center;gap:10px;flex:0 0 auto;position:relative}
+.style-pill{
+  display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 13px;border:1px solid var(--nv-line);
+  border-radius:999px;font:400 13px/1 var(--nv-sans);color:var(--nv-ink-2);white-space:nowrap;
+  transition:border-color .2s var(--nv-ease),color .2s var(--nv-ease);
+}
+.style-pill:hover{border-color:var(--nv-ink-3);color:var(--nv-ink)}
+.style-pill svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:var(--nv-ink-3)}
+.icon-btn{
+  width:34px;height:34px;flex:0 0 34px;border-radius:9px;display:grid;place-items:center;color:var(--nv-ink-2);
+  transition:background-color .2s var(--nv-ease),color .2s var(--nv-ease);
+}
+.icon-btn:hover{background:var(--nv-active);color:var(--nv-ink)}
+.icon-btn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.more-wrap{position:relative}
+.more-menu{right:0;top:42px;width:280px}
 
-  <title>宙斯AIGC · 剧本</title>
+/* ---------- 工作区 ---------- */
+.work{flex:1;display:flex;min-height:0;position:relative}
+.doc{
+  flex:1;min-width:0;display:flex;flex-direction:column;background:var(--nv-paper-2);
+  position:relative;overflow:hidden;
+}
+.docbar{
+  flex:0 0 auto;height:64px;display:flex;align-items:center;gap:14px;padding:0 26px 0 34px;
+  border-bottom:1px solid var(--nv-line);background:var(--nv-paper-2);position:relative;z-index:12;
+}
+.doc-title{display:flex;align-items:baseline;gap:12px;min-width:0}
+.doc-title h2{margin:0;font:600 20px/1.2 var(--nv-sans);letter-spacing:.02em;color:var(--nv-ink);white-space:nowrap}
+.doc-title .count{font:400 13px/1 var(--nv-sans);color:var(--nv-ink-3);white-space:nowrap}
+.doc-actions{display:flex;align-items:center;gap:2px;margin-left:auto;position:relative}
+.btn{
+  display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 11px;border-radius:10px;
+  font:400 13.5px/1 var(--nv-sans);color:var(--nv-ink-2);white-space:nowrap;
+  transition:background-color .2s var(--nv-ease),color .2s var(--nv-ease);
+}
+.btn:hover{background:var(--nv-active);color:var(--nv-ink)}
+.btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;opacity:.85}
+.btn-edit::before{
+  content:"";width:16px;height:16px;background:currentColor;opacity:.85;
+  -webkit-mask:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M4 20h4L20 8l-4-4L4 16v4Z'/><path d='M14 6l4 4'/></svg>") center/contain no-repeat;
+  mask:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M4 20h4L20 8l-4-4L4 16v4Z'/><path d='M14 6l4 4'/></svg>") center/contain no-repeat;
+}
+.doc-actions .savestate{
+  font:400 12px/1 var(--nv-sans);color:var(--nv-ink-3);margin-left:8px;white-space:nowrap;
+  transition:color .2s var(--nv-ease);max-width:200px;overflow:hidden;text-overflow:ellipsis;
+}
+.doc-actions .savestate[data-state="saving"]{color:var(--nv-ink-2)}
+.doc-actions .savestate[data-state="saved"]{color:var(--nv-done)}
+.doc-actions .savestate[data-state="error"]{color:#A4382C}
+.doc-more{right:0;top:40px;width:296px}
+.more-field{padding:6px 10px 10px}
+.more-field label{display:block;font:500 11px/1 var(--nv-sans);letter-spacing:.12em;color:var(--nv-ink-3);margin-bottom:7px}
+.more-field input{
+  width:100%;height:36px;padding:0 10px;border:1px solid var(--nv-line);border-radius:9px;
+  background:var(--nv-paper);color:var(--nv-ink);font:400 13.5px/1 var(--nv-sans);outline:none;
+}
+.more-field input:focus{border-color:var(--nv-ink-3)}
+.workspace-intro{display:flex;flex-direction:column;gap:1px;padding:0 2px}
+.workspace-intro .ghost-btn{
+  display:flex;align-items:center;gap:10px;width:100%;padding:9px 10px;border:0;border-radius:8px;
+  background:transparent;color:var(--nv-ink);font:400 14px/1.3 var(--nv-sans);text-align:left;
+}
+.workspace-intro .ghost-btn:hover{background:var(--nv-active)}
+#epTabBar{
+  flex:0 0 auto;display:flex;gap:18px;align-items:center;padding:0 34px;border-bottom:1px solid var(--nv-line);
+  overflow-x:auto;overflow-y:hidden;height:44px;background:var(--nv-paper-2);scrollbar-width:none;
+}
+#epTabBar::-webkit-scrollbar{height:0}
+.ep-tab{
+  flex:none;padding:0;height:44px;border:0;border-radius:0;background:transparent;
+  font:400 13px/1 var(--nv-sans);color:var(--nv-ink-3);border-bottom:1.5px solid transparent;
+  transition:color .2s var(--nv-ease),border-color .2s var(--nv-ease);white-space:nowrap;
+}
+.ep-tab:hover{color:var(--nv-ink)}
+.ep-tab.active{color:var(--nv-ink);border-bottom-color:var(--nv-ink);font-weight:500}
+.docscroll{flex:1;min-height:0;overflow-y:auto;position:relative;scroll-behavior:smooth}
+.docbody{display:block;min-height:100%}
+#scriptContent{
+  display:none;width:100%;max-width:800px;margin:0 auto;min-height:72vh;
+  padding:44px 36px 140px;border:0;outline:none;resize:none;background:transparent;color:var(--nv-ink);
+  font:400 16.5px/1.95 var(--nv-serif);letter-spacing:.4px;
+}
+body.editing #scriptReader{display:none}
+body.editing #scriptContent{display:block}
+body.editing .docscroll{overflow:hidden}
+body.editing .docbody{height:100%}
+body.editing #scriptContent{height:100%;min-height:0;overflow-y:auto}
+.doc-foot{flex:0 0 auto;display:flex;align-items:center;justify-content:center;padding:6px 0 0}
+.ink-right{
+  position:absolute;right:-40px;bottom:-30px;width:520px;height:300px;pointer-events:none;z-index:0;
+  opacity:.09;-webkit-mask-image:linear-gradient(255deg,rgba(0,0,0,.9),transparent 78%);
+  mask-image:linear-gradient(255deg,rgba(0,0,0,.9),transparent 78%);
+}
+html[data-app-theme="dark"] .ink-right{opacity:.14}
+.ink-right svg{width:100%;height:100%}
 
-  <link rel="stylesheet" href="/workflow/source.css?v=20260830-workflow2">
+/* ---------- 阅读排版 ---------- */
+.reader{
+  position:relative;z-index:1;color:var(--nv-ink);font-family:var(--nv-serif);letter-spacing:.4px;
+  max-width:800px;margin:0 auto;padding:46px 36px 140px;
+}
+.reader .rd-ep{
+  font:700 32px/1.35 var(--nv-serif);letter-spacing:.06em;color:var(--nv-ink);
+  margin:0 0 22px;
+}
+.reader .rd-scene{font:600 22px/1.5 var(--nv-serif);color:var(--nv-ink);margin:30px 0 14px;letter-spacing:.04em}
+.reader .rd-h3{font:600 18px/1.6 var(--nv-serif);margin:24px 0 10px}
+.reader .rd-cast{font:400 14px/1.7 var(--nv-sans);color:var(--nv-ink-3);margin:0 0 26px;letter-spacing:.02em}
+.reader p{margin:0 0 22px;font:400 17px/1.92 var(--nv-serif);color:var(--nv-ink)}
+.reader p:last-child{margin-bottom:0}
+.reader strong{font-weight:600}
+.reader em{font-style:italic}
+.reader code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;background:var(--nv-paper);border:1px solid var(--nv-line);border-radius:5px;padding:1px 5px}
+.reader hr{border:0;border-top:1px solid var(--nv-line);margin:24px auto;width:100%}
+.reader .rd-dlg{border-left:2px solid var(--nv-line);padding-left:18px;margin:0 0 24px}
+.reader .rd-dlg .who{display:block;font:600 17px/1.5 var(--nv-serif);margin-bottom:4px;color:var(--nv-ink)}
+.reader .rd-dlg p{margin:0 0 12px;font:400 17px/1.9 var(--nv-serif)}
+.reader .rd-dlg p:last-child{margin-bottom:0}
+.reader .rd-dlg .ext{font:400 12px/1 var(--nv-sans);color:var(--nv-ink-3);margin-left:6px;letter-spacing:.06em}
+.reader .rd-quote{border-left:2px solid var(--nv-line);padding-left:18px;color:var(--nv-ink-2);margin:0 0 22px;font-style:italic}
+.reader ul{margin:0 0 22px;padding-left:22px}
+.reader li{font:400 17px/1.9 var(--nv-serif);margin-bottom:6px}
+.reader .rd-marker{font:400 13px/1.6 var(--nv-sans);color:var(--nv-ink-3);letter-spacing:.18em;text-align:center;margin:26px 0}
+.reader .rd-empty{font:400 15px/1.9 var(--nv-sans);color:var(--nv-ink-3);text-align:center;padding:80px 0}
 
-  
+/* ---------- 右侧转剧本面板 ---------- */
+.panel{
+  flex:0 0 var(--nv-panel-w);width:var(--nv-panel-w);border-left:1px solid var(--nv-line);
+  background:var(--nv-paper);display:flex;flex-direction:column;min-height:0;position:relative;
+  transition:width .26s var(--nv-ease),flex-basis .26s var(--nv-ease),opacity .2s linear;
+}
+body.panel-collapsed .panel{width:0;flex-basis:0;border-left-color:transparent;opacity:0;pointer-events:none;overflow:hidden}
+.panel-head{
+  flex:0 0 auto;height:64px;display:flex;align-items:center;gap:10px;padding:0 20px;
+  border-bottom:1px solid var(--nv-line);position:relative;z-index:3;
+}
+.panel-title{display:inline-flex;align-items:center;gap:9px;font:600 15.5px/1 var(--nv-sans);color:var(--nv-ink)}
+.panel-title svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;color:var(--nv-ink-2)}
+.link-btn{
+  margin-left:auto;display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 6px;border-radius:8px;
+  font:400 12.5px/1 var(--nv-sans);color:var(--nv-ink-2);transition:background-color .2s,color .2s;
+}
+.link-btn:hover{background:var(--nv-active);color:var(--nv-ink)}
+.link-btn svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.link-btn[disabled]{opacity:.45;pointer-events:none}
+.panel-body{flex:1;min-height:0;overflow-y:auto;padding:16px 16px 24px;position:relative;z-index:2}
+.panel-status{display:flex;flex-direction:column;gap:8px}
+.panel-status .hint{font:400 12px/1.6 var(--nv-sans);color:var(--nv-ink-3);min-height:0}
+.panel-status .hint:empty{display:none}
+.progress-wrap{display:flex;flex-direction:column;gap:6px}
+.progress-track{height:3px;border-radius:3px;background:var(--nv-line);overflow:hidden}
+.progress-bar{height:100%;width:0;background:var(--nv-ink);border-radius:3px;transition:width .3s var(--nv-ease)}
+.progress-meta{display:flex;justify-content:space-between;font:400 11.5px/1.4 var(--nv-sans);color:var(--nv-ink-3)}
+.seg-list{display:flex;flex-direction:column;gap:12px;margin-top:2px}
+.seg{
+  border:1px solid var(--nv-line);border-radius:14px;background:var(--nv-paper-2);padding:16px;
+  transition:border-color .2s var(--nv-ease),box-shadow .2s var(--nv-ease);cursor:pointer;
+}
+.seg:hover{border-color:var(--nv-ink-3)}
+.seg.on{border-color:var(--nv-ink)}
+.seg-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.seg-no{font:600 14px/1.2 var(--nv-sans);color:var(--nv-ink)}
+.seg-badge{margin-left:auto;display:inline-flex;align-items:center;gap:4px;font:400 11.5px/1 var(--nv-sans);letter-spacing:.02em}
+.seg-badge::before{content:"";width:12px;height:12px;border-radius:50%;border:1px solid currentColor;display:block}
+.seg-badge.idle{color:var(--nv-ink-3)}
+.seg-badge.idle::before{border-style:dashed}
+.seg-badge.running{color:var(--nv-ink-2)}
+.seg-badge.running::before{border-top-color:transparent;animation:nvspin .9s linear infinite}
+.seg-badge.done{color:var(--nv-done)}
+.seg-badge.done::before{background:currentColor;border-color:currentColor}
+.seg-badge.failed{color:#A4382C}
+.seg-badge.failed::before{background:currentColor;border-color:currentColor}
+@keyframes nvspin{to{transform:rotate(360deg)}}
+.seg-meta{font:400 12.5px/1.6 var(--nv-sans);color:var(--nv-ink-3);margin:0 0 14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg-actions{display:flex;flex-direction:column;gap:8px}
+.seg-main{
+  display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:40px;border-radius:11px;
+  background:var(--nv-btn);color:var(--nv-btn-ink);font:500 13.5px/1 var(--nv-sans);
+  transition:background-color .2s var(--nv-ease),opacity .2s;
+}
+.seg-main:hover{background:#3A3936}
+html[data-app-theme="dark"] .seg-main:hover{background:#CFCAC2}
+.seg-main svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.seg-main[disabled]{opacity:.5;pointer-events:none}
+.seg-sub{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;border-radius:9px;
+  font:400 12.5px/1 var(--nv-sans);color:var(--nv-ink-2);transition:background-color .2s,color .2s;
+}
+.seg-sub:hover{background:var(--nv-active);color:var(--nv-ink)}
+.seg-sub svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.seg-err{
+  margin-top:10px;padding:10px 12px;border:1px solid var(--nv-line);border-radius:10px;
+  background:var(--nv-paper);font:400 12px/1.7 var(--nv-sans);color:#A4382C;word-break:break-word;
+}
+.seg-script{
+  margin:10px 0 0;padding:12px;border:1px solid var(--nv-line);border-radius:10px;background:var(--nv-paper);
+  max-height:280px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;
+  font:400 12.5px/1.85 var(--nv-serif);color:var(--nv-ink-2);
+}
+.seg-script[hidden]{display:none}
+.seg-script-link{display:inline-flex;align-items:center;gap:5px;margin-top:10px;font:400 12.5px/1 var(--nv-sans);color:var(--nv-ink-2);text-decoration:underline;text-underline-offset:3px}
+.seg-script-link:hover{color:var(--nv-ink)}
+.panel-ink{position:absolute;left:-20px;right:0;bottom:0;height:190px;pointer-events:none;z-index:0;opacity:.55;overflow:hidden}
+html[data-app-theme="dark"] .panel-ink{opacity:.32}
+.panel-ink svg{width:100%;height:100%}
+.panel-collapse{
+  position:absolute;left:-13px;top:50%;transform:translateY(-50%);z-index:5;
+  width:26px;height:44px;border:1px solid var(--nv-line);border-radius:8px;background:var(--nv-paper);
+  color:var(--nv-ink-3);display:grid;place-items:center;opacity:0;transition:opacity .2s,background-color .2s;
+}
+.panel:hover .panel-collapse{opacity:1}
+.panel-collapse:hover{background:var(--nv-active);color:var(--nv-ink)}
+.panel-collapse svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.panel-expand{
+  position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:25;
+  width:26px;height:48px;border:1px solid var(--nv-line);border-right:0;border-radius:8px 0 0 8px;
+  background:var(--nv-paper);color:var(--nv-ink-3);display:grid;place-items:center;
+}
+.panel-expand:hover{background:var(--nv-active);color:var(--nv-ink)}
+.panel-expand svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
-<style id="previs-entry-disabled">a[href^="/previs-batch.html"],a[href^="/previs-batch.html"] + .step-arrow { display: none !important; }</style>
+/* ---------- 弹窗 / 队列 / 提示（沿用原有 id 与事件） ---------- */
+.nv-mask{
+  position:fixed;inset:0;z-index:9000;background:rgba(28,26,23,.34);backdrop-filter:blur(3px);
+  align-items:center;justify-content:center;padding:20px;
+}
+html[data-app-theme="dark"] .nv-mask{background:rgba(0,0,0,.6)}
+.nv-modal{
+  width:min(520px,96vw);max-height:88vh;display:flex;flex-direction:column;overflow:hidden;
+  background:var(--nv-paper-2);border:1px solid var(--nv-line);border-radius:16px;
+  box-shadow:0 30px 80px -40px rgba(32,32,32,.5);
+}
+.nv-modal.wide{width:min(760px,96vw)}
+.nv-modal-head{display:flex;align-items:center;gap:12px;padding:16px 18px;border-bottom:1px solid var(--nv-line)}
+.nv-modal-head h3{margin:0;font:600 15.5px/1.2 var(--nv-sans);color:var(--nv-ink)}
+.nv-close{width:30px;height:30px;margin-left:auto;border-radius:8px;display:grid;place-items:center;color:var(--nv-ink-3)}
+.nv-close:hover{background:var(--nv-active);color:var(--nv-ink)}
+.nv-close svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.nv-modal-body{padding:16px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;min-height:0}
+.nv-modal-foot{display:flex;justify-content:flex-end;gap:10px;padding:14px 18px;border-top:1px solid var(--nv-line)}
+.nv-btn{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 16px;border-radius:10px;font:500 13.5px/1 var(--nv-sans);border:1px solid var(--nv-line);color:var(--nv-ink);background:transparent;transition:background-color .2s,border-color .2s}
+.nv-btn:hover{background:var(--nv-active)}
+.nv-btn.primary{background:var(--nv-btn);border-color:var(--nv-btn);color:var(--nv-btn-ink)}
+.nv-btn.primary:hover{background:#3A3936}
+.nv-btn[disabled]{opacity:.45;pointer-events:none}
+.nv-hint{font:400 12.5px/1.7 var(--nv-sans);color:var(--nv-ink-3);margin:0}
+.nv-field{width:100%;padding:10px 12px;border:1px solid var(--nv-line);border-radius:10px;background:var(--nv-paper);color:var(--nv-ink);font:400 13.5px/1.7 var(--nv-sans);outline:none}
+.nv-field:focus{border-color:var(--nv-ink-3)}
+.nv-textarea{min-height:280px;resize:none;font-family:var(--nv-serif);line-height:1.9}
+.nv-grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.nv-mini{height:30px;border:1px solid var(--nv-line);border-radius:8px;font:400 12px/1 var(--nv-sans);color:var(--nv-ink-2);background:transparent}
+.nv-mini:hover{background:var(--nv-active);color:var(--nv-ink)}
+.nv-cost{font:400 12px/1.5 var(--nv-sans);color:var(--nv-ink-3);text-align:right}
+.nv-inline{display:flex;align-items:center;justify-content:space-between;gap:12px;font:400 12.5px/1.6 var(--nv-sans);color:var(--nv-ink-2)}
+.nv-inline input[type=number]{width:62px;flex:none;padding:5px 6px;border:1px solid var(--nv-line);border-radius:8px;background:var(--nv-paper);color:var(--nv-ink);text-align:center;font:400 12.5px/1 var(--nv-sans)}
 
-<link rel="stylesheet" href="/workflow/forest-studio.css?v=20260916-black-gold">
 
-  <meta name="workflow-account-id" content="account_2ffe3102a15d41d384ea313d8c0d69b0">
-  <meta name="workflow-project-id" content="__PROJECT_ID__">
-  <meta name="workflow-source-mode" content="false">
-  <link rel="icon" href="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20261210-icon1" type="image/png">
-  <link rel="stylesheet" href="/workflow/brand.css?v=20260902-logo-preview1">
-  <link rel="stylesheet" href="/workflow/stitch-direction-1.css?v=20261207-navfix">
-  <link rel="stylesheet" href="/assets/brand/brand-icon.css?v=20261210-icon1">
-  <script src="/auth-shell.js?v=20261202-credit1" defer></script>
-  <script src="/workflow/bridge.js?v=20261206-autoproject"></script>
-<style id="mm-no-autoedit">#canvasAutoEdit,#canvasAutoEditProjects,.canvas-tool[aria-label*="自动剪辑"],a[href^="/auto-edit-projects"]{display:none!important}</style></head>
+.toast{
+  position:fixed;left:50%;bottom:34px;transform:translateX(-50%) translateY(10px);z-index:99999;
+  max-width:min(520px,90vw);padding:11px 18px;border-radius:11px;background:#262522;color:#FBFAF6;
+  font:400 13px/1.6 var(--nv-sans);box-shadow:0 18px 44px -26px rgba(0,0,0,.6);
+  opacity:0;pointer-events:none;transition:opacity .22s var(--nv-ease),transform .22s var(--nv-ease);
+}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 
-<body class="mm-forest" data-forest-page="script" data-workflow-page="script">
+/* 客户资料补填 / 悬停预览 */
+.modal-overlay{position:fixed;inset:0;z-index:9300;background:rgba(28,26,23,.34);backdrop-filter:blur(3px);place-items:center;padding:20px}
+#profileReminderOverlay>div{
+  background:var(--nv-paper-2)!important;border:1px solid var(--nv-line)!important;border-radius:16px!important;
+  color:var(--nv-ink)!important;box-shadow:0 30px 80px -40px rgba(32,32,32,.5);
+}
+#profileReminderOverlay input[type=text]{
+  width:100%;padding:9px 11px;border:1px solid var(--nv-line);border-radius:9px;background:var(--nv-paper);
+  color:var(--nv-ink);font:400 13.5px/1.5 var(--nv-sans);outline:none;
+}
+#profileReminderOverlay .primary-btn{
+  height:36px;padding:0 16px;border-radius:9px;background:var(--nv-btn);color:var(--nv-btn-ink);
+  border:1px solid var(--nv-btn);font:500 13px/1 var(--nv-sans);
+}
+#profileReminderOverlay .ghost-btn{
+  height:36px;padding:0 14px;border-radius:9px;border:1px solid var(--nv-line);color:var(--nv-ink);
+  background:transparent;font:400 13px/1 var(--nv-sans);
+}
+#img-hover-preview{box-shadow:0 20px 50px -24px rgba(32,32,32,.5),0 0 0 1px var(--nv-line)!important;background:var(--nv-paper-2)!important}
+#sbadge{display:none!important}
 
-  <nav class="top-nav">
+/* 全局客服浮标：改成纸白墨色，避免蓝紫渐变破坏本页视觉 */
+.sf-launch{
+  background:var(--nv-paper-2)!important;border:1px solid var(--nv-line)!important;
+  box-shadow:0 14px 34px -22px rgba(32,32,32,.55)!important;
+}
+.sf-launch svg{stroke:var(--nv-ink)!important}
+.sf-panel{background:var(--nv-paper-2)!important;border-color:var(--nv-line)!important;box-shadow:0 26px 70px -44px rgba(32,32,32,.55)!important}
+.sf-head{background:var(--nv-paper)!important;border-bottom-color:var(--nv-line)!important}
+.sf-avatar{background:var(--nv-ink)!important;color:var(--nv-paper-2)!important}
+.sf-body{background:var(--nv-paper-2)!important}
+.sf-foot{background:var(--nv-paper)!important;border-top-color:var(--nv-line)!important}
+.sf-bubble{border-color:var(--nv-line)!important}
+.sf-msg.mine .sf-bubble{background:var(--nv-active)!important;border-color:var(--nv-line)!important}
+.sf-chip{color:var(--nv-ink)!important;border-color:var(--nv-line)!important}
+.sf-send{background:var(--nv-btn)!important;color:var(--nv-btn-ink)!important}
 
-    <a href="/?projectId=__PROJECT_ID__" class="nav-brand"><img class="brand-logo" src="/assets/brand/mengman-ai-app-icon-v2-1024.png?v=20261210-icon1" alt="宙斯AIGC · STORY TO SCREEN"><span class="brand-wordmark">宙斯AIGC</span><span class="nav-version" title="当前版本">v1.0.0</span></a>
+/* ---------- 自适应 ---------- */
+@media (max-width:1560px){
+  .flow{gap:13px}
+  .flow-item{font-size:14.5px}
+  .docbar{padding:0 22px 0 28px}
+  .doc-title h2{font-size:16px}
+}
+@media (max-width:1366px){
+  :root{--nv-nav-w:208px;--nv-panel-w:318px}
+  .projbar{height:70px;padding:0 18px}
+  .flow{gap:11px}
+  .flow-item{font-size:14px}
+  .flow-item.on::after{bottom:-17px}
+  .docinner{padding:38px 30px 120px}
+  .reader .rd-ep{font-size:29px}
+  .reader p,.reader .rd-dlg p{font-size:16.5px;line-height:1.88}
+  .panel-body{padding:14px 13px 22px}
+  .doc-actions .savestate{display:none}
+}
+@media (max-width:1180px){
+  .flow-sep{display:none}
+  .flow{gap:14px}
+  .style-pill{display:none}
+}
 
-    <a href="/" class="nav-home" title="回到宙斯AIGC 主页">回到主页</a>
+/* ============================================================
+   剧本页专用：正文栏、分集标签、转分镜面板、弹窗
+   ============================================================ */
+#epTabBar{
+  flex:0 0 auto;display:flex;gap:20px;align-items:center;padding:0 34px;height:44px;
+  border-bottom:1px solid var(--nv-line);background:var(--nv-paper-2);
+  overflow-x:auto;overflow-y:hidden;scrollbar-width:none;
+}
+#epTabBar::-webkit-scrollbar{height:0}
+#epTabBar:empty{display:none!important}
+.ep-tab{
+  flex:none;padding:0;height:44px;border:0;border-radius:0;background:transparent;
+  font:400 13px/1 var(--nv-sans);color:var(--nv-ink-3);border-bottom:1.5px solid transparent;
+  transition:color .2s var(--nv-ease),border-color .2s var(--nv-ease);white-space:nowrap;
+}
+.ep-tab:hover{color:var(--nv-ink)}
+.ep-tab.active{color:var(--nv-ink);border-bottom-color:var(--nv-ink);font-weight:600}
+.doc-title .count:empty{display:none}
+#scriptContent{
+  font:400 17px/1.92 var(--nv-serif);letter-spacing:.4px;
+}
+#voiceLineIssues{
+  flex:0 0 auto;max-height:120px;overflow:auto;padding:10px 34px;
+  border-top:1px solid var(--nv-line);background:var(--nv-paper-2);
+  font:400 12px/1.7 var(--nv-sans);color:var(--nv-ink-3);
+}
+#voiceLineIssues>div{color:#A4382C!important}
+#voiceLineIssues span{color:var(--nv-ink-3)!important}
 
-    <a href="/projects-local.html?view=novel&amp;from=workflow" class="nav-project " title="项目管理">
+/* ---------- 右侧转分镜面板 ---------- */
+.pcard{
+  position:relative;z-index:1;display:flex;flex-direction:column;gap:12px;padding:16px;
+  border:1px solid var(--nv-line);border-radius:14px;background:var(--nv-paper-2);
+}
+.pcard-head{display:flex;align-items:center;gap:10px}
+.pcard-head h3{margin:0;font:600 14.5px/1.2 var(--nv-sans);color:var(--nv-ink)}
+.pcard-tag{
+  margin-left:auto;font:400 11.5px/1 var(--nv-sans);color:var(--nv-ink-3);
+  border:1px solid var(--nv-line);border-radius:20px;padding:4px 9px;white-space:nowrap;
+}
+.pcard-note{margin:0;font:400 12.5px/1.75 var(--nv-sans);color:var(--nv-ink-3)}
+.pdiv{height:1px;background:var(--nv-line);margin:14px 4px}
+.pbtn-outline{
+  display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:38px;
+  border:1px solid var(--nv-line);border-radius:11px;background:transparent;color:var(--nv-ink);
+  font:500 13.5px/1 var(--nv-sans);transition:background-color .2s var(--nv-ease),border-color .2s var(--nv-ease);
+}
+.pbtn-outline:hover{background:var(--nv-active);border-color:var(--nv-ink-3)}
+.pbtn-outline[disabled]{opacity:.5;pointer-events:none}
+.hint{font:400 12.5px/1.7 var(--nv-sans);color:var(--nv-ink-3);margin:0}
+.hint:empty{display:none}
+/* storyboard-cast / rhythm / flow 注入到转分镜卡片的入口：收成轻量文字入口 */
+#storyboard-generation>button.ghost-btn{
+  align-self:flex-start;height:26px;padding:0 2px;border:0;background:transparent;
+  color:var(--nv-ink-3);font:400 12.5px/1 var(--nv-sans);
+}
+#storyboard-generation>button.ghost-btn:hover{
+  background:transparent;color:var(--nv-ink);text-decoration:underline;text-underline-offset:3px;
+}
+#storyboard-generation>p{font:400 12px/1.7 var(--nv-sans);color:var(--nv-ink-3);margin:0}
+.panel-status{display:flex;flex-direction:column;gap:8px}
+.primary-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 14px;
+  border:1px solid var(--nv-btn);border-radius:10px;background:var(--nv-btn);color:var(--nv-btn-ink);
+  font:500 13px/1 var(--nv-sans);transition:background-color .2s var(--nv-ease);
+}
+.primary-btn:hover{background:#3A3936}
+html[data-app-theme="dark"] .primary-btn:hover{background:#CFCAC2}
+.primary-btn[disabled]{opacity:.5;pointer-events:none}
+.ghost-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 12px;
+  border:1px solid var(--nv-line);border-radius:10px;background:transparent;color:var(--nv-ink);
+  font:400 13px/1 var(--nv-sans);transition:background-color .2s var(--nv-ease);
+}
+.ghost-btn:hover{background:var(--nv-active)}
+#progressBar{background:var(--nv-ink)!important}
 
-      📁 未命名视频项目
+/* 分集进度（批量转分镜时由脚本写入，保留其自身结构） */
+#batchProgressList{display:flex;flex-direction:column;gap:8px}
+#batchProgressList>div{
+  padding:10px 12px;border:1px solid var(--nv-line);border-radius:10px;background:var(--nv-paper);
+}
+#batchProgressList>div>div:first-child{font:400 12.5px/1.5 var(--nv-sans);color:var(--nv-ink-2)}
+#batchProgressList>div>div:last-child{
+  height:4px!important;border:0!important;border-radius:3px;background:var(--nv-line)!important;
+}
+#batchProgressList .row-bar{background:var(--nv-ink)!important}
+#batchProgressList .row-status{font:400 11.5px/1.5 var(--nv-sans);color:var(--nv-ink-3);white-space:normal;text-align:right}
 
+/* ---------- 弹窗（沿用原有 id 与事件，只换视觉） ---------- */
+.nv-modal.xwide{width:min(1080px,96vw);height:min(760px,90vh)}
+.nv-modal-title{font:600 15.5px/1.2 var(--nv-sans);color:var(--nv-ink)}
+.nv-checks{display:flex;gap:18px;font:400 12.5px/1.6 var(--nv-sans);color:var(--nv-ink-2)}
+.nv-checks label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.nv-checks input[type=checkbox]{width:15px;height:15px;accent-color:#262522}
+#batchEpModal .nv-modal{width:min(460px,96vw)}
+#batchEpList{
+  display:flex;flex-direction:column;gap:6px;min-height:120px;max-height:42vh;overflow-y:auto;padding-right:2px;
+}
+#batchEpList label{
+  display:flex;align-items:center;gap:10px;padding:9px 12px;background:var(--nv-paper)!important;
+  border:1px solid var(--nv-line)!important;border-radius:9px;cursor:pointer;
+  font:400 13.5px/1.4 var(--nv-sans)!important;color:var(--nv-ink)!important;
+}
+#batchEpList input[type=checkbox]{width:15px;height:15px;accent-color:#262522!important;cursor:pointer}
+#scriptImportPreview{
+  display:none;padding:10px 12px!important;border:1px solid var(--nv-line)!important;border-radius:10px!important;
+  background:var(--nv-paper)!important;font:400 12.5px/1.8 var(--nv-sans);color:var(--nv-ink-2)!important;
+}
+#scriptImportError{color:#A4382C!important;font-size:12px}
+#storyboardImportError{color:#A4382C!important}
+.sb-import-body{display:grid;grid-template-columns:minmax(0,1fr) 360px;flex:1;min-height:0}
+#storyboardImportText{
+  width:100%;height:100%;min-height:0;padding:16px 18px;border:0;outline:none;resize:none;
+  background:transparent;color:var(--nv-ink);border-right:1px solid var(--nv-line);
+  font:400 14.5px/1.9 var(--nv-serif);letter-spacing:.3px;
+}
+.sb-import-help{
+  padding:16px 18px;overflow:auto;background:var(--nv-paper);
+  font:400 12px/1.75 var(--nv-sans);color:var(--nv-ink-2);
+}
+.sb-import-help h4{margin:0 0 8px;font:600 12.5px/1.2 var(--nv-sans);color:var(--nv-ink)}
+.sb-import-help h4+h4{margin-top:16px}
+.sb-import-help pre{
+  margin:0 0 4px;white-space:pre-wrap;font:400 11.5px/1.8 ui-monospace,Menlo,Consolas,monospace;color:var(--nv-ink-2);
+}
+.sb-import-help p{margin:0 0 4px}
+
+/* ---------- 兜底提示（脚本异常时才出现） ---------- */
+#script-recovery-note,#script-recovery-panel{
+  max-width:800px;margin:14px auto 0!important;padding:12px 14px!important;
+  border:1px solid var(--nv-line)!important;border-radius:10px!important;
+  background:var(--nv-paper)!important;color:var(--nv-ink-2)!important;
+  font:400 12.5px/1.75 var(--nv-sans)!important;
+}
+#script-recovery-panel pre{
+  color:var(--nv-ink-2)!important;font:400 12px/1.7 ui-monospace,Menlo,Consolas,monospace!important;
+}
+#script-recovery-copy{
+  border-color:var(--nv-line)!important;color:var(--nv-ink)!important;border-radius:7px!important;
+}
+#sbadge{display:none!important}
+@keyframes nvFade{from{opacity:0}to{opacity:1}}
+.work{animation:nvFade .26s var(--nv-ease) both}
+.reader .rd-empty{padding:72px 0}
+@media (max-width:1366px){
+  #epTabBar{padding:0 30px;gap:16px}
+  .sb-import-body{grid-template-columns:minmax(0,1fr) 300px}
+}
+</style>
+</head>
+<body data-workflow-page="script" data-forest-page="script">
+
+<!-- ================= 左侧全局导航 ================= -->
+<aside class="side" id="sideNav">
+  <div class="side-top">
+    <a class="side-logo" href="/" title="回到创作首页">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><path d="M5 5h14L5 19h14"/></svg>
+      </span>
+      <span class="t">宙斯</span>
     </a>
+    <nav class="side-menu" aria-label="全局导航">
+      <a class="side-item" href="/">
+        <svg viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5"/><path d="M6 9.6V20h12V9.6"/><path d="M10 20v-5h4v5"/></svg>
+        <span class="t">创作首页</span>
+      </a>
+      <a class="side-item on" href="/projects" aria-current="page">
+        <svg viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 18V7.5Z"/></svg>
+        <span class="t">项目中心</span>
+      </a>
+      <a class="side-item" href="/asset-hub">
+        <svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>
+        <span class="t">资产生成</span>
+      </a>
+      <a class="side-item" href="/canvas">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/><path d="M13 13h4M13 16h4"/></svg>
+        <span class="t">自由画布</span>
+      </a>
+    </nav>
+  </div>
 
-    <a href="/projects" class="nav-project" title="查看所有项目">项目中心</a>
+  <div class="side-foot">
+    <button class="side-item" id="settingsBtn" type="button" aria-expanded="false" aria-controls="settingsPop">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .32 1.77l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.6 1.6 0 0 0-1.77-.32 1.6 1.6 0 0 0-.97 1.46V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1.05-1.46 1.6 1.6 0 0 0-1.77.32l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.6 1.6 0 0 0 4.6 15a1.6 1.6 0 0 0-1.46-.97H3a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4.56 8.9a1.6 1.6 0 0 0-.32-1.77l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.6 1.6 0 0 0 8.84 4.6h.08A1.6 1.6 0 0 0 9.9 3.14V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 .97 1.46 1.6 1.6 0 0 0 1.77-.32l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.6 1.6 0 0 0-.32 1.77v.08a1.6 1.6 0 0 0 1.46.97H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5.97Z"/></svg>
+      <span class="t">设置</span>
+    </button>
 
-    <a href="/projects-local.html?delete=__PROJECT_ID__&amp;view=video" class="nav-project" id="workflowDeleteProjectButton" title="删除当前项目（需确认）">删除项目</a>
+    <header class="na-top side-user" id="sideUser">
+      <span class="su-slot" aria-hidden="true"></span>
+      <span class="side-uname" id="sideUserName">创作者</span>
+      <svg class="chev" viewBox="0 0 24 24"><path d="M8 10l4 4 4-4"/></svg>
+    </header>
 
-    <a class="nav-project" id="workflowNewProjectLink"
-
-      href="/projects-local.html?view=novel&amp;new=1&amp;from=workflow"
-
-      title="新建小说项目，设置画幅比例和画面风格">
-
-      ＋ 新建项目
-
-    </a>
-
-    <div class="nav-steps" aria-label="制作流程">
-      <a href="/novel?projectId=__PROJECT_ID__" class="nav-step "><span class="step-dot">1</span><span class="step-label">小说</span></a>
-      <span class="step-arrow">›</span>
-      <a href="/script?projectId=__PROJECT_ID__" class="nav-step active"><span class="step-dot">2</span><span class="step-label">剧本</span></a>
-      <span class="step-arrow">›</span>
-      <a href="/asset-gen?projectId=__PROJECT_ID__" class="nav-step "><span class="step-dot">3</span><span class="step-label">资产</span></a>
-      <span class="step-arrow">›</span>
-      <a href="/storyboard?projectId=__PROJECT_ID__" class="nav-step "><span class="step-dot">4</span><span class="step-label">分镜</span></a>
-      <span class="step-arrow">›</span>
-      <a href="/previs-batch.html?project_id=__PROJECT_ID__" class="nav-step"><span class="step-label">白模运镜</span><small>测试版</small></a>
-      <span class="step-arrow">›</span>
-      <a href="/video-local.html?project_id=__PROJECT_ID__" class="nav-step"><span class="step-dot">5</span><span class="step-label">视频画布</span></a>
-      <span class="step-arrow">›</span>
-      <a href="/auto-edit-projects.html?project_id=__PROJECT_ID__" class="nav-step"><span class="step-dot">6</span><span class="step-label">自动剪辑</span></a>
+    <div class="pop set-pop" id="settingsPop" hidden role="dialog" aria-label="设置">
+      <div class="pop-label">设置</div>
+      <div class="set-row"><span>外观主题</span><span class="val" id="appearanceState">浅色</span></div>
+      <button class="set-row" id="appearanceToggle" type="button"><span>切换浅色 / 深色</span><span class="val" id="appearanceHint">纸白</span></button>
+      <div class="pop-sep"></div>
+      <a class="set-row" href="/billing-local.html"><span>积分与充值</span></a>
+      <div class="pop-sep"></div>
+      <div class="set-row"><span>版本信息</span><span class="val">v1.0.0</span></div>
     </div>
-    <span class="su-slot" aria-hidden="true" style="width:36px;height:36px;flex:0 0 36px;border-radius:50%;margin-left:auto;background:rgba(139,92,246,.22)"></span>
-  </nav>
+  </div>
 
+  <div class="side-ink" aria-hidden="true">
+    <svg viewBox="0 0 220 250" preserveAspectRatio="xMidYMax slice">
+      <g fill="#1F1E1C">
+        <path opacity=".10" d="M0 176c22-6 34 4 52-6s30-16 46-8 26 22 46 18 36-16 50-10 18 10 26 12v68H0Z"/>
+        <path opacity=".13" d="M0 206c26-10 44 2 64-8s32-14 50-6 30 16 46 12 30-10 42-4 14 6 18 8v42H0Z"/>
+      </g>
+      <g stroke="#1F1E1C" stroke-width="1.1" fill="none" opacity=".26">
+        <path d="M62 246V150"/><path d="M62 176c-12-4-20-12-26-22"/><path d="M62 176c12-5 19-13 24-24"/>
+        <path d="M62 196c-14-4-24-12-30-24"/><path d="M62 196c14-5 22-14 28-26"/>
+        <path d="M62 214c-16-4-26-12-32-24"/><path d="M62 214c16-5 25-14 31-26"/>
+        <path d="M62 232c-17-4-28-12-34-24"/><path d="M62 232c17-5 27-14 33-26"/>
+      </g>
+    </svg>
+  </div>
 
+  <button class="side-collapse" id="sideCollapse" type="button" aria-label="收起左侧导航">
+    <svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg>
+  </button>
+</aside>
 
-  
-<div class="script-page">
-
-  <header class="workspace-intro">
-    <div>
-      <span class="workspace-eyebrow">SCRIPT WORKSPACE</span>
-      <h1>剧本工作台</h1>
-      <p>按集查看、编辑与生成正式分镜，原有导入和批量处理功能全部保留。</p>
+<!-- ================= 右侧主工作区 ================= -->
+<div class="shell">
+  <header class="projbar">
+    <div class="pj-left">
+      <button class="pj-toggle" id="sideExpand" type="button" aria-label="展开左侧导航" hidden>
+        <svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg>
+      </button>
+      <div class="pj-switch">
+        <button class="pj-btn" id="pjBtn" type="button" aria-expanded="false" aria-controls="pjMenu">
+          <svg viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 18V7.5Z"/></svg>
+          <span class="pj-name" id="pjName">未命名视频项目</span>
+          <svg class="pj-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10l4 4 4-4"/></svg>
+        </button>
+        <div class="pop pj-menu" id="pjMenu" hidden>
+          <div class="pop-label">切换项目</div>
+          <div class="pj-list" id="pjList"><div class="pj-empty">加载中…</div></div>
+          <div class="pop-sep"></div>
+          <a class="pop-row" id="workflowNewProjectLink" href="/projects-local.html?view=novel&amp;new=1&amp;from=workflow" title="新建小说项目，设置画幅比例和画面风格">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            <span>新建项目</span>
+          </a>
+          <a class="pop-row" href="/projects">
+            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>全部项目</span>
+          </a>
+        </div>
+      </div>
     </div>
-    <span class="workspace-save-state" id="workspaceSaveState">内容自动保存</span>
+
+    <nav class="flow" aria-label="项目制作流程">
+      <a class="flow-item" href="/novel?projectId=__PROJECT_ID__">小说</a>
+      <span class="flow-sep" aria-hidden="true"></span>
+      <a class="flow-item on" href="/script?projectId=__PROJECT_ID__" aria-current="page">剧本</a>
+      <span class="flow-sep" aria-hidden="true"></span>
+      <a class="flow-item" href="/asset-gen?projectId=__PROJECT_ID__">资产</a>
+      <span class="flow-sep" aria-hidden="true"></span>
+      <a class="flow-item" href="/storyboard?projectId=__PROJECT_ID__">分镜</a>
+      <span class="flow-sep" aria-hidden="true"></span>
+      <a class="flow-item" href="/video-local.html?project_id=__PROJECT_ID__">视频画布</a>
+    </nav>
+
+    <div class="pj-right">
+      <a class="style-pill" id="stylePill" href="/projects" title="项目创作设定：风格与画幅在生成时自动应用，修改请到项目中心 → 创作设定">
+        <span id="stylePillText">风格 · 16:9</span>
+        <svg viewBox="0 0 24 24"><path d="M8 10l4 4 4-4"/></svg>
+      </a>
+      <div class="more-wrap">
+        <button class="icon-btn" id="moreBtn" type="button" aria-expanded="false" aria-controls="moreMenu" title="更多操作" aria-label="更多操作">
+          <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>
+        </button>
+        <div class="pop more-menu" id="moreMenu" hidden>
+          <div class="pop-label">当前项目</div>
+          <a class="pop-row" href="/projects">
+            <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M4 12h2M18 12h2M12 4v2M12 18v2"/></svg>
+            <span>项目设置</span>
+          </a>
+          <a class="pop-row danger" id="workflowDeleteProjectButton" href="/projects-local.html?delete=__PROJECT_ID__&amp;view=video" title="删除当前项目（需确认）">
+            <svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>
+            <span>删除项目</span>
+          </a>
+          <div class="pop-sep"></div>
+          <div class="pop-label">版本</div>
+          <div class="pop-row" style="cursor:default"><span>宙斯AIGC</span><span class="kbd">v1.0.0</span></div>
+        </div>
+      </div>
+    </div>
   </header>
 
-  <!-- 左：剧本编辑（按集分页） -->
-  <div class="script-editor">
-    <div class="card" style="flex:1;display:flex;flex-direction:column;gap:0">
-
-      <!-- 头部：标题 + 操作 -->
-      <div class="card-title" style="flex-shrink:0">
-        <div>
-          <div style="font-weight:900">剧本内容</div>
-          <div class="hint">剧本编辑</div>
+  <div class="work">
+    <!-- 中部剧本正文 -->
+    <section class="doc script-page" id="scriptWorkspace">
+      <div class="docbar">
+        <div class="doc-title">
+          <h2>剧本正文</h2>
+          <span class="count" id="charCountLabel"></span>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <span id="charCountLabel" class="hint" style="font-size:12px"></span>
-          <button class="ghost-btn" id="importScriptBtn" style="padding:8px 12px;font-size:13px" title="粘贴剧本并选择要导入的集数">导入</button>
-          <button class="ghost-btn" id="organizeBtn" style="padding:8px 12px;font-size:13px" title="将混在一起的多集内容按「第X集」标记自动拆分到各集">整理分集</button>
-          <button class="ghost-btn" id="redetectVoiceLinesBtn" style="padding:8px 12px;font-size:13px" title="从原文补识别内心独白/旁白：只给建议，确认后才写入，可回退">重新识别独白</button>
-          <button class="ghost-btn" id="editLockBtn" style="padding:8px 12px;font-size:13px">编辑</button>
-        </div>
-      </div>
-
-      <!-- 集数切换标签栏 -->
-      <div id="epTabBar" style="display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px 0;flex-shrink:0;border-bottom:1px solid var(--line)"></div>
-
-      <!-- 内容容器：正常 / 对比 两种状态互斥 -->
-      <div style="display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden">
-        <textarea id="scriptContent" class="full-textarea" readonly
-          placeholder="点击上方「导入」粘贴完整剧本，或点击「编辑」直接修改……"
-          style="flex:1;border-radius:0;border:none;resize:none;padding:14px 16px;min-height:0"></textarea>
-        <div id="voiceLineIssues" role="status" style="display:none;padding:8px 16px;border-top:1px solid var(--line);font-size:12px;line-height:1.7;max-height:140px;overflow:auto"></div>
-
-      </div>
-
-    </div>
-  </div>
-
-  <!-- 右：操作面板 -->
-  <div class="script-sidebar">
-
-    <!-- 剧本交给资产页：同一项目共享数据，按钮只负责先保存再进入下一步。 -->
-    <div class="card" id="asset-handoff">
-      <div class="card-title">下一步：资产与图片</div>
-      <div class="card-body" style="display:flex;flex-direction:column;gap:10px">
-        <div class="hint" style="line-height:1.7">
-          保存当前剧本并带入本项目的资产页。先生成、确认人物／场景／道具资产，再继续生成分镜。
-        </div>
-        <button class="primary-btn" id="sendScriptToAssetsBtn" style="width:100%">
-          导入到资产和分镜 →
-        </button>
-        <button class="ghost-btn" id="sendScriptToEpisodeAssetsBtn" style="width:100%">按集生成资产</button>
-        <div id="assetHandoffStatus" class="hint" style="text-align:center;min-height:16px"></div>
-      </div>
-    </div>
-
-    <!-- 转分镜 -->
-    <div class="card" id="storyboard-generation">
-      <div class="card-title">转分镜</div>
-      <div class="card-body" style="display:flex;flex-direction:column;gap:10px">
-        <div style="padding:10px 12px;border-radius:9px;line-height:1.65;font-size:13px;
-                    border:1px solid rgba(248,113,113,.5);
-                    background:rgba(248,113,113,.08);
-                    color:#fecaca">
-          
-          ⚠ 转分镜必须同时使用剧本和资产表。请先前往
-          <a href="/asset-gen?projectId=__PROJECT_ID__" style="color:#fda4af;font-weight:800">资产生成</a>
-          完成并确认资产表与资产提示词；无需先生成资产图片。
-          
-        </div>
-        <button class="primary-btn" id="processBtn" style="width:100%">
-          本集转分镜 →
-        </button>
-        <button class="ghost-btn" id="batchProcessBtn" style="width:100%">
-          批量转分镜 →
-        </button>
-        <button class="ghost-btn" id="fixDraftBtn" style="width:100%;display:none;border-color:rgba(251,191,36,.5);color:#fbbf24">
-          修正未识别分镜
-        </button>
-        <div id="progressWrap" style="display:none;flex-direction:column;gap:6px">
-          <div style="height:8px;background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:999px;overflow:hidden">
-            <div id="progressBar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--purple),var(--purple2));transition:width .25s ease"></div>
-          </div>
-          <div id="progressMeta" class="hint" style="display:flex;justify-content:space-between;font-size:12px">
-            <span>剧本 0 字</span><span>分镜 0 字</span>
+        <div class="doc-actions">
+          <button class="btn" id="importScriptBtn" type="button" title="粘贴剧本并选择要导入的集数">
+            <svg viewBox="0 0 24 24"><path d="M12 16V4"/><path d="M8 8l4-4 4 4"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+            <span>导入</span>
+          </button>
+          <button class="btn" id="organizeBtn" type="button" title="将混在一起的多集内容按「第X集」标记自动拆分到各集">
+            <svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+            <span>整理分集</span>
+          </button>
+          <button class="btn btn-edit" id="editLockBtn" type="button">编辑</button>
+          <span class="savestate workspace-save-state" id="workspaceSaveState"></span>
+          <button class="icon-btn" id="docMoreBtn" type="button" aria-expanded="false" aria-controls="docMoreMenu" title="更多操作" aria-label="更多操作">
+            <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>
+          </button>
+          <div class="pop doc-more" id="docMoreMenu" hidden>
+            <div class="pop-label">校对</div>
+            <button class="pop-row" id="redetectVoiceLinesBtn" type="button" title="从原文补识别内心独白/旁白：只给建议，确认后才写入，可回退">
+              <svg viewBox="0 0 24 24"><path d="M4 9v6M8 6v12M12 8v8M16 5v14M20 9v6"/></svg>
+              <span>重新识别独白</span>
+            </button>
+            <button class="pop-row" id="fixDraftBtn" type="button" style="display:none" title="修正未能识别的分镜文本">
+              <svg viewBox="0 0 24 24"><path d="M12 8v5"/><circle cx="12" cy="16.5" r=".6" fill="currentColor"/><circle cx="12" cy="12" r="9"/></svg>
+              <span>修正未识别分镜</span>
+            </button>
+            <div class="pop-sep"></div>
+            <div class="pop-label">分镜</div>
+            <a class="pop-row" href="/storyboard?projectId=__PROJECT_ID__">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M14 9v11"/></svg>
+              <span>查看分镜结果</span>
+            </a>
           </div>
         </div>
-        <div id="processStatus" class="hint" style="text-align:center;min-height:16px"></div>
-        <!-- 批量转分镜现在是并发跑的，每一集各自一行进度，互不影响 -->
-        <div id="batchProgressList" class="episode-progress-list" role="region" tabindex="0"
-          aria-label="分集生成进度" style="display:none;flex-direction:column;gap:10px"></div>
+      </div>
+
+      <div id="epTabBar" role="tablist" aria-label="分集"></div>
+
+      <div class="docscroll" id="docScroll">
+        <section class="docbody">
+          <article class="reader" id="scriptReader" aria-live="polite"></article>
+          <textarea id="scriptContent" class="raw-editor" readonly spellcheck="false"
+            placeholder="点击上方「导入」粘贴完整剧本，或点击「编辑」直接修改……"></textarea>
+        </section>
+      </div>
+
+      <div id="voiceLineIssues" role="status" style="display:none"></div>
+
+      <div class="ink-right" aria-hidden="true">
+        <svg viewBox="0 0 560 300" preserveAspectRatio="xMaxYMax meet">
+          <g fill="#1F1E1C">
+            <path opacity=".55" d="M148 300c22-26 40-30 62-46s34-30 60-32 40 14 62 8 34-24 58-22 44 18 62 14 30-8 48-4l60 22v60Z"/>
+            <path opacity=".34" d="M0 300c34-40 62-44 96-62s56-30 92-28 52 18 84 12 54-22 88-18 60 20 100 16v80Z"/>
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 右侧转分镜面板 -->
+    <aside class="panel" id="convertPanel" aria-label="转分镜">
+      <div class="panel-head">
+        <span class="panel-title">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11M14 9v11"/></svg>
+          <span>转分镜</span>
+        </span>
+        <button class="link-btn" id="batchProcessBtn" type="button">
+          <span>批量转分镜</span>
+          <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+      </div>
+
+      <div class="panel-body">
+        <section class="pcard" id="storyboard-generation">
+          <div class="pcard-head">
+            <h3>本集转分镜</h3>
+            <span class="pcard-tag" id="epTag">第 1 集</span>
+          </div>
+          <p class="pcard-note">转分镜会同时使用本集剧本与项目资产表；未确认资产表时会提示先前往资产生成。</p>
+          <button class="seg-main" id="processBtn" type="button">本集转分镜</button>
+          <div class="panel-status">
+            <div id="processStatus" class="hint"></div>
+            <div id="progressWrap" class="progress-wrap" style="display:none">
+              <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+              <div id="progressMeta" class="progress-meta"><span>剧本 0 字</span><span>分镜 0 字</span></div>
+            </div>
+          </div>
+          <div id="batchProgressList" class="episode-progress-list" role="region" tabindex="0"
+            aria-label="分集生成进度，可上下滚动" style="display:none"></div>
+        </section>
+
+        <div class="pdiv"></div>
+
+        <section class="pcard" id="asset-handoff">
+          <div class="pcard-head"><h3>下一步：资产</h3></div>
+          <p class="pcard-note">保存当前剧本并带入本项目的资产页。先生成、确认人物／场景／道具资产，再继续生成分镜。</p>
+          <button class="pbtn-outline" id="sendScriptToAssetsBtn" type="button">导入到资产和分镜</button>
+          <button class="seg-sub" id="sendScriptToEpisodeAssetsBtn" type="button">按集生成资产</button>
+          <div id="assetHandoffStatus" class="hint"></div>
+        </section>
+      </div>
+
+      <div class="panel-ink" aria-hidden="true">
+        <svg viewBox="0 0 360 190" preserveAspectRatio="xMidYMax slice">
+          <g fill="#1F1E1C">
+            <path opacity=".12" d="M0 132c30-10 48 2 74-10s40-16 66-8 42 18 66 14 44-14 66-8 30 8 88 6v54H0Z"/>
+            <path opacity=".09" d="M0 164c34-10 58 2 88-8s48-14 76-4 50 12 78 6 52-8 78 0 24 6 40 8v24H0Z"/>
+          </g>
+        </svg>
+      </div>
+
+      <button class="panel-collapse" id="panelCollapse" type="button" aria-label="收起右侧面板">
+        <svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg>
+      </button>
+    </aside>
+  </div>
+</div>
+
+<button class="panel-expand" id="panelExpand" type="button" aria-label="展开右侧面板" hidden>
+  <svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg>
+</button>
+
+<!-- ================= 批量转分镜选集弹窗（原有 id 与事件） ================= -->
+<div id="batchEpModal" class="nv-mask" style="display:none">
+  <div class="nv-modal">
+    <div class="nv-modal-head">
+      <h3>选择要处理的集数</h3>
+      <button id="batchEpModalClose" class="nv-close" type="button" aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="nv-modal-body">
+      <div class="nv-grid4" style="grid-template-columns:1fr 1fr">
+        <button id="batchEpSelectAll" class="nv-mini" type="button">全选</button>
+        <button id="batchEpSelectNone" class="nv-mini" type="button">全不选</button>
+      </div>
+      <div id="batchEpList"></div>
+      <div class="nv-inline">
+        <span>同时处理集数（并发数，1–20）</span>
+        <input aria-label="同时处理集数" id="batchConcurrency" type="number" min="1" max="20" step="1" value="20">
+      </div>
+      <div class="nv-checks">
+        <label><input id="nativeBatchQc" type="checkbox">批量质检</label>
+        <label><input id="nativeBatchState" type="checkbox">状态锁定</label>
       </div>
     </div>
-
-  </div>
-</div>
-
-<!-- 批量转分镜选集弹窗 -->
-<div id="batchEpModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9000;align-items:center;justify-content:center">
-  <div style="background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 32px;width:360px;max-height:80vh;display:flex;flex-direction:column;gap:16px;overflow:hidden">
-    <div style="display:flex;align-items:center;justify-content:space-between">
-      <div style="font-weight:700;font-size:17px">选择要处理的集数</div>
-      <button id="batchEpModalClose" class="ghost-btn" style="padding:3px 10px">✕</button>
-    </div>
-    <div style="display:flex;gap:8px">
-      <button id="batchEpSelectAll" class="ghost-btn" style="flex:1;padding:5px 0;font-size:12px">全选</button>
-      <button id="batchEpSelectNone" class="ghost-btn" style="flex:1;padding:5px 0;font-size:12px">全不选</button>
-    </div>
-    <div id="batchEpList" style="overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:6px"></div>
-    <label style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--muted)">
-      同时处理集数（并发数）
-      <input aria-label="同时处理集数" id="batchConcurrency" type="number" min="1" max="20" step="1" value="20"
-        style="width:60px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font-size:12px;text-align:center"><label><input id="nativeBatchQc" type="checkbox">批量质检</label><label><input id="nativeBatchState" type="checkbox">状态锁定</label>
-    </label>
-    <button id="batchEpConfirmBtn" class="primary-btn" style="padding:10px">开始处理</button>
-  </div>
-</div>
-
-<!-- 导入完整剧本弹窗 -->
-<div id="scriptImportModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9100;align-items:center;justify-content:center;padding:24px">
-  <div style="background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(760px,96vw);max-height:90vh;display:flex;flex-direction:column;overflow:hidden">
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)">
-      <div style="font-weight:800;font-size:16px">导入剧本</div>
-      <button id="scriptImportClose" class="ghost-btn" style="padding:4px 10px">×</button>
-    </div>
-    <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;overflow:auto;flex:1;min-height:0">
-      <div class="hint" style="font-size:12px">粘贴按「第X集/章/话/回」或「EP N」分好的剧本，检测后勾选要导入的集数。</div>
-      <textarea id="scriptImportText" class="full-textarea"
-        style="flex:1;min-height:180px;resize:vertical;padding:10px 12px;border:1px solid var(--line);border-radius:8px"
-        placeholder="粘贴要导入的剧本……"></textarea>
-      <div id="scriptImportPreview" role="group" aria-label="选择要导入的集数" style="display:none;background:rgba(124,58,237,.08);border:1px solid rgba(124,58,237,.3);border-radius:8px;padding:10px 12px;font-size:13px"></div>
-      <div id="scriptImportError" role="status" class="hint" style="color:#fca5a5;font-size:12px"></div>
-    </div>
-    <div style="display:flex;justify-content:flex-end;gap:10px;padding:12px 16px;border-top:1px solid var(--line)">
-      <button id="scriptImportCancel" class="ghost-btn">取消</button>
-      <button id="scriptImportCheckBtn" class="ghost-btn">检测</button>
-      <button id="scriptImportConfirmBtn" class="primary-btn" style="display:none">确认导入</button>
+    <div class="nv-modal-foot">
+      <button id="batchEpConfirmBtn" class="nv-btn primary" type="button">开始处理</button>
     </div>
   </div>
 </div>
 
-<div id="storyboardImportModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9100;align-items:center;justify-content:center;padding:24px">
-  <div style="background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(1080px,96vw);height:min(760px,90vh);display:flex;flex-direction:column;overflow:hidden">
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)">
+<!-- ================= 导入完整剧本弹窗（原有 id 与事件） ================= -->
+<div id="scriptImportModal" class="nv-mask" style="display:none">
+  <div class="nv-modal wide">
+    <div class="nv-modal-head">
+      <h3>导入剧本</h3>
+      <button id="scriptImportClose" class="nv-close" type="button" aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="nv-modal-body">
+      <p class="nv-hint">粘贴按「第X集/章/话/回」或「EP N」分好的剧本，检测后勾选要导入的集数。</p>
+      <textarea id="scriptImportText" class="nv-field nv-textarea" placeholder="粘贴要导入的剧本……"></textarea>
+      <div id="scriptImportPreview"></div>
+      <div id="scriptImportError" class="nv-hint"></div>
+    </div>
+    <div class="nv-modal-foot">
+      <button id="scriptImportCancel" class="nv-btn" type="button">取消</button>
+      <button id="scriptImportCheckBtn" class="nv-btn" type="button">检测</button>
+      <button id="scriptImportConfirmBtn" class="nv-btn primary" type="button" style="display:none">确认导入</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 分镜文本修正 / 导入弹窗（原有 id 与事件） ================= -->
+<div id="storyboardImportModal" class="nv-mask" style="display:none">
+  <div class="nv-modal xwide">
+    <div class="nv-modal-head">
       <div>
-        <div id="storyboardImportTitle" style="font-weight:800;font-size:16px">导入分镜文本</div>
-        <div id="storyboardImportError" class="hint" style="margin-top:4px;color:#fca5a5"></div>
+        <div id="storyboardImportTitle" class="nv-modal-title">导入分镜文本</div>
+        <div id="storyboardImportError" class="nv-hint"></div>
       </div>
-      <button id="storyboardImportClose" class="ghost-btn" style="padding:4px 10px">×</button>
+      <button id="storyboardImportClose" class="nv-close" type="button" aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
     </div>
-    <div style="display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:0;flex:1;min-height:0">
-      <textarea id="storyboardImportText" class="full-textarea"
-        style="border-radius:0;border:none;border-right:1px solid var(--line);resize:none;min-height:0;padding:14px 16px"
-        placeholder="粘贴或修正 AI 返回的分镜文本"></textarea>
-      <div style="padding:14px 16px;overflow:auto;background:rgba(255,255,255,.025);font-size:12px;line-height:1.7;color:var(--muted)">
-        <div style="font-weight:800;color:var(--text);margin-bottom:8px">可识别格式示例</div>
-        <pre style="white-space:pre-wrap;margin:0;color:#dbeafe;font-family:inherit">【视频生成区块1】
+    <div class="sb-import-body">
+      <textarea id="storyboardImportText" spellcheck="false" placeholder="粘贴或修正 AI 返回的分镜文本"></textarea>
+      <aside class="sb-import-help">
+        <h4>可识别格式</h4>
+        <pre>【视频生成区块1】
 当前场景：夜晚街道
 出现人物：林澈、苏晚
 站位图：1
@@ -260,85 +1045,43 @@
 画面描述：苏晚握紧手机，屏幕亮起未接来电。
 台词/音效：手机震动声
 时长：5秒</pre>
-        <div style="font-weight:800;color:var(--text);margin:14px 0 6px">检查规则</div>
-        <div>每个分镜块必须有至少一个【镜号】。</div>
-        <div>每个【镜号】下面必须有画面描述、台词或音效。</div>
-        <div>只要有一个分镜块无法识别，就不会导入。</div>
-      </div>
+        <h4>检查规则</h4>
+        <p>每个分镜块必须有至少一个【镜号】。</p>
+        <p>每个【镜号】下面必须有画面描述、台词或音效。</p>
+        <p>只要有一个分镜块无法识别，就不会导入。</p>
+      </aside>
     </div>
-    <div style="display:flex;justify-content:flex-end;gap:10px;padding:12px 16px;border-top:1px solid var(--line)">
-      <button id="storyboardImportCancel" class="ghost-btn">取消</button>
-      <button id="storyboardImportSubmit" class="primary-btn">检查并导入</button>
+    <div class="nv-modal-foot">
+      <button id="storyboardImportCancel" class="nv-btn" type="button">取消</button>
+      <button id="storyboardImportSubmit" class="nv-btn primary" type="button">检查并导入</button>
     </div>
   </div>
 </div>
 
+<div class="toast" id="toast"></div>
 
-
-
-  <div class="toast" id="toast"></div>
-
-
-
-  <!-- 客户资料补填提醒：服务端缺哪项（联系人称呼/微信号/抖音号）就只弹哪项，
-
-       可以关闭继续用软件，关闭后本次启动不再弹，下次重新打开软件还会检查一次 -->
-
-  <div class="modal-overlay" id="profileReminderOverlay" style="display:none">
-
-    <div style="width:min(420px,92vw);background:rgba(15,23,42,.98);border:1px solid var(--line);border-radius:16px;padding:24px">
-
-      <div style="font-size:16px;font-weight:900;margin-bottom:6px">完善您的联系方式</div>
-
-      <div style="font-size:13px;color:var(--muted);margin-bottom:18px">方便后续有更新或问题时能联系到您</div>
-
-      <div id="profileReminderFields" style="display:flex;flex-direction:column;gap:12px"></div>
-
-      <div id="profileReminderError" style="color:#f87171;font-size:12px;margin-top:10px;display:none"></div>
-
-      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:20px">
-
-        <button class="ghost-btn" onclick="dismissProfileReminder()">稍后再说</button>
-
-        <button class="primary-btn" onclick="submitProfileReminder()">提交</button>
-
-      </div>
-
+<!-- 客户资料补填提醒（原有 id） -->
+<div class="modal-overlay" id="profileReminderOverlay" style="display:none">
+  <div style="width:min(420px,92vw);padding:24px">
+    <div style="font-size:16px;font-weight:700;margin-bottom:6px">完善您的联系方式</div>
+    <div style="font-size:13px;color:var(--nv-ink-3);margin-bottom:18px">方便后续有更新或问题时能联系到您</div>
+    <div id="profileReminderFields" style="display:flex;flex-direction:column;gap:12px"></div>
+    <div id="profileReminderError" style="color:#A4382C;font-size:12px;margin-top:10px;display:none"></div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:20px">
+      <button class="ghost-btn" onclick="dismissProfileReminder()" type="button">稍后再说</button>
+      <button class="primary-btn" onclick="submitProfileReminder()" type="button">提交</button>
     </div>
-
   </div>
+</div>
 
+<!-- 参考图悬停放大预览（原有 id） -->
+<div id="img-hover-preview" style="display:none;position:fixed;z-index:99999;pointer-events:none;border-radius:12px;overflow:hidden;max-width:360px;max-height:360px;transition:opacity .1s ease">
+  <img id="img-hover-preview-img" style="display:block;max-width:360px;max-height:360px;object-fit:contain">
+</div>
 
+<script src="/workflow/new-project.js?v=20260831-workflow-route1"></script>
 
-  <!-- 参考图悬停放大预览 -->
-
-  <div id="img-hover-preview" style="
-
-    display:none; position:fixed; z-index:99999; pointer-events:none;
-
-    border-radius:12px; overflow:hidden;
-
-    box-shadow:0 12px 40px rgba(0,0,0,.7), 0 0 0 1px rgba(255,255,255,.12);
-
-    background:#0a0a14; max-width:360px; max-height:360px;
-
-    transition:opacity .1s ease;
-
-  ">
-
-    <img id="img-hover-preview-img" style="
-
-      display:block; max-width:360px; max-height:360px;
-
-      object-fit:contain; image-rendering:auto;
-
-    ">
-
-  </div>
-
-
-
-  <script>
+<script>
 
     function escHtml(s) {
 
@@ -760,9 +1503,6 @@
 
   </script>
 
-  <script src="/workflow/new-project.js?v=20260831-workflow-route1"></script>
-
-  
 <script>
   const scriptEl    = document.getElementById('scriptContent');
   const saveStateEl = document.getElementById('workspaceSaveState');
@@ -2528,7 +3268,484 @@
   }, 500);
 })();
 </script>
+
+<!-- 剧本工作台视觉层：仅展示与交互编排，业务请求、接口与数据结构不变 -->
+<script>
+/* ============================================================
+   宙斯AIGC · 项目内剧本工作台（视觉层）
+   只做展示与交互编排：剧本阅读渲染、编辑态切换、下拉、收起、项目信息。
+   不改动原有业务脚本中的任何请求、数据结构与生成逻辑。
+   ============================================================ */
+(function () {
+  'use strict';
+
+  var doc = document;
+  var $ = function (id) { return doc.getElementById(id); };
+  var textEl = $('scriptContent');
+  var readerEl = $('scriptReader');
+  if (!textEl || !readerEl) return;
+
+  /* ---------------- 工具 ---------------- */
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function inlineMd(s) {
+    var t = esc(s);
+    t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    t = t.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+    t = t.replace(/(^|[^\w*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+    t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+    t = t.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    return t;
+  }
+  function projectId() {
+    try {
+      if (typeof resolveProjectId === 'function') {
+        var v = resolveProjectId();
+        if (v) return v;
+      }
+    } catch (e) {}
+    var q = new URLSearchParams(location.search);
+    return String(window.workflowProjectId || q.get('projectId') || q.get('project_id') || '');
+  }
+  function storeGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function storeSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function currentEpisodeNo() {
+    try { return (typeof currentEpisode !== 'undefined') ? Number(currentEpisode) : 0; } catch (e) { return 0; }
+  }
+
+  /* ---------------- 阅读模式渲染 ---------------- */
+  var RE_HEAD = /^\s{0,3}(#{1,6})\s+(.+)$/;
+  var RE_HR = /^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
+  var RE_EP = /^\s{0,3}#{0,6}\s*(?:第\s*[0-9零〇一二两三四五六七八九十百千]+\s*[集章回话节卷篇部折幕]|EP\s*\.?\s*\d+|Episode\s*\d+|Chapter\s*\d+)/i;
+  var RE_SCENE = /^\s{0,3}(?:\d{1,3}\s*[-－—.]\s*\d{1,3}(?:\s|$)|场景\s*[0-9一二三四五六七八九十]*|内景|外景|日景|夜景|INT\.|EXT\.)/i;
+  var RE_CAST = /^\s{0,3}(?:人物|角色|出场人物|登场人物)\s*[:：]/;
+  var RE_MARK = /^\s*【[^】]{1,20}】\s*$/;
+  var RE_DLG = /^\s{0,3}\*{0,2}\s*([^\s：:，。！？、；*]{1,14})\s*(?:[（(]\s*([^）)]{0,20})\s*[）)])?\s*[：:]\s*(.*)$/;
+  var RE_DLG_VO = /^\s{0,3}\*{0,2}\s*([^\s：:，。！？、；*]{1,12})\s*[（(]\s*(VO|V\.O\.|OS|O\.S\.|画外音|内心独白|旁白|独白|心声)\s*[）)]\s*\*{0,2}\s*$/i;
+  var RE_LIST = /^\s{0,3}(?:[-*+·]|\d{1,3}[.)])\s+/;
+  var RE_QUOTE = /^\s{0,3}>\s?/;
+  var END_PUNCT = /[。！？…”』」\u201d\u0027）)!?~—…]$/;
+  var NON_SPEAKER = /^(时间|地点|场景|人物|景别|镜号|备注|字幕|标题|服装|道具|天气|音效|音乐|环境|内容|主题|注意|说明|提示|注)$/;
+  var VERB_HEAD = /^(说|道|问|答|想|看|写|然后|接着|于是|所以|但是|因为|如果|这时|此时|忽然|突然)/;
+  var VERB_TAIL = /(说|道|问|答|喊|叫|笑|哭|叹)$/;
+  function isSpeakerName(name) {
+    if (!name || name.length > 8) return false;
+    if (NON_SPEAKER.test(name) || VERB_HEAD.test(name) || VERB_TAIL.test(name)) return false;
+    return /^[\u4e00-\u9fa5A-Za-z·．.\s]+$/.test(name);
+  }
+  function isDialogueLine(s) {
+    var m = String(s || '').replace(/\*\*/g, '').match(RE_DLG);
+    return !!(m && isSpeakerName(m[1]));
+  }
+
+  function renderReader() {
+    if (doc.body.classList.contains('editing')) return;
+    var raw = String(textEl.value || '');
+    if (!raw.trim()) {
+      readerEl.innerHTML = '<div class="rd-empty">还没有剧本内容，点击上方「导入」粘贴完整剧本，或点「编辑」直接书写。</div>';
+      return;
+    }
+    var lines = raw.replace(/\r\n?/g, '\n').split('\n');
+    var out = [];
+    var i = 0;
+    var n = lines.length;
+    var pending = null;
+
+    function closeDlg() {
+      if (pending) { out.push('</div>'); pending = null; }
+    }
+    while (i < n) {
+      var line = lines[i].replace(/\u00a0/g, ' ');
+      var t = line.replace(/\s+$/, '');
+      var trimmed = t.trim();
+
+      if (!trimmed) { closeDlg(); i += 1; continue; }
+
+      // 分割线
+      if (RE_HR.test(trimmed)) { closeDlg(); out.push('<hr>'); i += 1; continue; }
+
+      // Markdown 标题
+      var hm = trimmed.match(RE_HEAD);
+      if (hm) {
+        closeDlg();
+        var lv = hm[1].length;
+        var cls = lv === 1 ? 'rd-ep' : (lv === 2 ? 'rd-scene' : 'rd-h3');
+        out.push('<div class="' + cls + '">' + inlineMd(hm[2]) + '</div>');
+        i += 1; continue;
+      }
+
+      // 结构标记（闪回 / 画面文字等）
+      if (RE_MARK.test(trimmed)) {
+        closeDlg();
+        out.push('<div class="rd-marker">' + inlineMd(trimmed) + '</div>');
+        i += 1; continue;
+      }
+      var tagm = trimmed.match(/^【([^】]{1,20})】\s*(\S.*)$/);
+      if (tagm) {
+        closeDlg();
+        out.push('<div class="rd-marker">【' + esc(tagm[1]) + '】' + inlineMd(tagm[2]) + '</div>');
+        i += 1; continue;
+      }
+
+      // 集 / 场 / 人物表
+      if (RE_EP.test(trimmed)) {
+        closeDlg();
+        out.push('<div class="rd-ep">' + inlineMd(trimmed.replace(/^#{1,6}\s*/, '')) + '</div>');
+        i += 1; continue;
+      }
+      if (RE_SCENE.test(trimmed)) {
+        closeDlg();
+        out.push('<div class="rd-scene">' + inlineMd(trimmed.replace(/^#{1,6}\s*/, '')) + '</div>');
+        i += 1; continue;
+      }
+      if (RE_CAST.test(trimmed)) {
+        closeDlg();
+        out.push('<div class="rd-cast">' + inlineMd(trimmed) + '</div>');
+        i += 1; continue;
+      }
+
+      // 引用 / 列表
+      if (RE_QUOTE.test(trimmed)) {
+        closeDlg();
+        var q = [];
+        while (i < n && RE_QUOTE.test(lines[i])) {
+          q.push(inlineMd(lines[i].replace(RE_QUOTE, '')));
+          i += 1;
+        }
+        out.push('<blockquote class="rd-quote">' + q.join('<br>') + '</blockquote>');
+        continue;
+      }
+      if (RE_LIST.test(trimmed)) {
+        closeDlg();
+        var items = [];
+        while (i < n && RE_LIST.test(lines[i])) {
+          items.push('<li>' + inlineMd(lines[i].replace(RE_LIST, '')) + '</li>');
+          i += 1;
+        }
+        out.push('<ul>' + items.join('') + '</ul>');
+        continue;
+      }
+
+      // 对白：说话人 + 可选（VO/OS…）+ 冒号内容
+      var plain = trimmed.replace(/\*\*/g, '');
+      var dm = plain.match(RE_DLG);
+      if (dm && isSpeakerName(dm[1])) {
+        closeDlg();
+        var ext = dm[2] ? '<span class="ext">' + esc(dm[2]) + '</span>' : '';
+        out.push('<div class="rd-dlg"><span class="who">' + inlineMd(dm[1]) + ext + '</span>');
+        pending = 'dlg';
+        if (dm[3] && dm[3].trim()) out.push('<p>' + inlineMd(dm[3]) + '</p>');
+        i += 1;
+        while (i < n) {
+          var nx = lines[i].replace(/\u00a0/g, ' ').trim();
+          if (!nx) { i += 1; closeDlg(); break; }
+          if (RE_HEAD.test(nx) || RE_HR.test(nx) || RE_EP.test(nx) || RE_SCENE.test(nx) || RE_MARK.test(nx) || RE_CAST.test(nx)) break;
+          if (isDialogueLine(nx) || RE_DLG_VO.test(nx)) break;
+          out.push('<p>' + inlineMd(nx) + '</p>');
+          i += 1;
+        }
+        closeDlg();
+        continue;
+      }
+      var vom = trimmed.match(RE_DLG_VO);
+      if (vom) {
+        closeDlg();
+        out.push('<div class="rd-dlg"><span class="who">' + inlineMd(vom[1]) + '<span class="ext">' + esc(vom[2]) + '</span></span>');
+        i += 1;
+        while (i < n) {
+          var vx = lines[i].replace(/\u00a0/g, ' ').trim();
+          if (!vx) { i += 1; break; }
+          if (RE_HEAD.test(vx) || RE_HR.test(vx) || RE_EP.test(vx) || RE_SCENE.test(vx) || RE_MARK.test(vx) || isDialogueLine(vx) || RE_DLG_VO.test(vx)) break;
+          out.push('<p>' + inlineMd(vx) + '</p>');
+          i += 1;
+        }
+        out.push('</div>');
+        continue;
+      }
+
+      // 普通正文：硬换行续行合并为一段
+      closeDlg();
+      var para = [inlineMd(trimmed)];
+      i += 1;
+      while (i < n) {
+        var pv = lines[i].replace(/\u00a0/g, ' ').trim();
+        if (!pv) { i += 1; break; }
+        if (RE_HEAD.test(pv) || RE_HR.test(pv) || RE_EP.test(pv) || RE_SCENE.test(pv) || RE_MARK.test(pv) ||
+            RE_CAST.test(pv) || RE_QUOTE.test(pv) || RE_LIST.test(pv) || isDialogueLine(pv) || RE_DLG_VO.test(pv)) break;
+        if (END_PUNCT.test(lines[i - 1].trim())) break;
+        para.push(inlineMd(pv));
+        i += 1;
+      }
+      out.push('<p>' + para.join('<br>') + '</p>');
+    }
+    closeDlg();
+    readerEl.innerHTML = out.join('');
+  }
+
+  // 切集（showEpisode 由页面主脚本定义）后同步渲染
+  if (typeof window.showEpisode === 'function' && !window.showEpisode.__nvWrapped) {
+    var originalShowEpisode = window.showEpisode;
+    var wrapped = function () {
+      var r = originalShowEpisode.apply(this, arguments);
+      renderReader();
+      var sc = $('docScroll');
+      if (sc) sc.scrollTop = 0;
+      syncEpisodeTag();
+      return r;
+    };
+    wrapped.__nvWrapped = true;
+    window.showEpisode = wrapped;
+  }
+  textEl.addEventListener('input', function () {
+    if (!doc.body.classList.contains('editing')) renderReader();
+  });
+
+  /* ---------------- 编辑态切换 ---------------- */
+  function syncEditing() {
+    doc.body.classList.toggle('editing', !textEl.readOnly);
+  }
+  syncEditing();
+
+  var editBtn = $('editLockBtn');
+  if (editBtn) {
+    editBtn.addEventListener('click', function () {
+      // 原脚本的 onclick 已切换只读状态，这里只同步视图
+      setTimeout(function () {
+        syncEditing();
+        if (!textEl.readOnly) {
+          textEl.focus();
+          textEl.scrollTop = 0;
+          var sc = $('docScroll');
+          if (sc) sc.scrollTop = 0;
+        } else {
+          renderReader();
+        }
+      }, 0);
+    });
+  }
+
+  /* ---------------- 集数标识 / 阅读区兜底刷新 ---------------- */
+  function syncEpisodeTag() {
+    var tag = $('epTag');
+    if (!tag) return;
+    var ep = currentEpisodeNo();
+    tag.textContent = ep ? '第 ' + ep + ' 集' : '当前集';
+  }
+  var lastSig = '';
+  function signature() {
+    return currentEpisodeNo() + ':' + String(textEl.value || '').length
+      + ':' + (textEl.readOnly ? '0' : '1');
+  }
+  setInterval(function () {
+    syncEditing();
+    var sig = signature();
+    if (sig === lastSig) return;
+    lastSig = sig;
+    renderReader();
+    syncEpisodeTag();
+  }, 500);
+
+  /* ---------------- 下拉面板 ---------------- */
+  function bindPopover(btnId, popId, onOpen) {
+    var btn = $(btnId);
+    var pop = $(popId);
+    if (!btn || !pop) return;
+    function close() {
+      pop.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+    }
+    function open() {
+      doc.querySelectorAll('.pop').forEach(function (p) { if (p !== pop) p.hidden = true; });
+      pop.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      if (onOpen) onOpen();
+    }
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (pop.hidden) open(); else close();
+    });
+    pop.addEventListener('click', function (e) { e.stopPropagation(); });
+    doc.addEventListener('click', close);
+    doc.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+  }
+  bindPopover('pjBtn', 'pjMenu', loadProjectList);
+  bindPopover('moreBtn', 'moreMenu');
+  bindPopover('docMoreBtn', 'docMoreMenu');
+  bindPopover('settingsBtn', 'settingsPop', syncAppearanceLabel);
+
+  /* ---------------- 项目切换列表 ---------------- */
+  var projectListLoaded = false;
+  function loadProjectList() {
+    if (projectListLoaded) return;
+    projectListLoaded = true;
+    var listEl = $('pjList');
+    if (!listEl) return;
+    var pid = projectId();
+    fetch('/api/dashboard/projects?limit=40', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var items = (d && d.projects) || [];
+        if (!items.length) { listEl.innerHTML = '<div class="pj-empty">还没有其它项目</div>'; return; }
+        listEl.innerHTML = items.slice(0, 30).map(function (p) {
+          var id = String(p.project_id || p.id || '');
+          var href = p.href || ('/script?projectId=' + encodeURIComponent(id));
+          var title = String(p.title || '未命名项目');
+          var on = id && id === String(pid);
+          var tag = p.source === 'film' ? '影视' : (p.source === 'novel' ? '小说创作' : '创作链路');
+          return '<a class="pj-opt' + (on ? ' on' : '') + '" href="' + esc(href) + '">'
+            + '<span class="nm">' + esc(title) + '</span><span class="tag">' + tag + '</span></a>';
+        }).join('');
+      })
+      .catch(function () { listEl.innerHTML = '<div class="pj-empty">项目列表读取失败</div>'; });
+  }
+
+  /* ---------------- 项目名称 / 创作设定 ---------------- */
+  (function loadProjectMeta() {
+    var pid = projectId();
+    if (!pid) return;
+    fetch('/api/projects/' + encodeURIComponent(pid), { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (p) {
+        var name = String((p && p.name) || '').trim();
+        if (!name || name === '未命名视频项目') return;
+        var el = $('pjName');
+        if (el) el.textContent = name;
+        doc.title = name + ' · 剧本工作台 · 宙斯AIGC';
+      })
+      .catch(function () {});
+    fetch('/api/projects/' + encodeURIComponent(pid) + '/settings', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var c = d && d.creative;
+        if (!c) return;
+        var name = (c.style_snapshot && c.style_snapshot.name) || c.style_key || '默认';
+        var el = $('stylePillText');
+        if (el) el.textContent = String(name) + ' · ' + String(c.aspect_ratio || '16:9');
+      })
+      .catch(function () {});
+  })();
+
+  /* ---------------- 轻量状态：过滤常驻的读取提示 ---------------- */
+  (function quietStatus() {
+    var saveEl = $('workspaceSaveState');
+    if (saveEl) {
+      var syncSave = function () {
+        var t = String(saveEl.textContent || '').trim();
+        saveEl.hidden = !t || /^(已加载服务端剧本|内容已加载|内容自动保存)$/.test(t);
+      };
+      new MutationObserver(syncSave).observe(saveEl, { childList: true, characterData: true, subtree: true });
+      syncSave();
+    }
+    var st = $('processStatus');
+    if (!st) return;
+    var syncSt = function () {
+      var t = String(st.textContent || '').trim();
+      st.hidden = !t || /^已读取剧本/.test(t) || /还没有剧本/.test(t);
+    };
+    new MutationObserver(syncSt).observe(st, { childList: true, characterData: true, subtree: true });
+    syncSt();
+  })();
+
+  /* ---------------- 左右面板收起 ---------------- */
+  var navKey = 'nv-nav-collapsed';
+  var panelKey = 'nv-panel-collapsed';
+  if (storeGet(navKey) === '1') doc.body.classList.add('nav-collapsed');
+  if (storeGet(panelKey) === '1') doc.body.classList.add('panel-collapsed');
+  function syncCollapseUi() {
+    var expanded = !doc.body.classList.contains('nav-collapsed');
+    var sideExpand = $('sideExpand');
+    if (sideExpand) sideExpand.hidden = expanded;
+    var panelExpand = $('panelExpand');
+    if (panelExpand) panelExpand.hidden = !doc.body.classList.contains('panel-collapsed');
+  }
+  syncCollapseUi();
+  function bindCollapse(btnId, cls, key) {
+    var btn = $(btnId);
+    if (!btn) return;
+    btn.addEventListener('click', function () {
+      var on = doc.body.classList.toggle(cls);
+      if (key) storeSet(key, on ? '1' : '0');
+      syncCollapseUi();
+    });
+  }
+  bindCollapse('sideCollapse', 'nav-collapsed', navKey);
+  bindCollapse('sideExpand', 'nav-collapsed', navKey);
+  bindCollapse('panelCollapse', 'panel-collapsed', panelKey);
+  bindCollapse('panelExpand', 'panel-collapsed', panelKey);
+
+  /* ---------------- 设置：外观主题 ---------------- */
+  function currentTheme() {
+    return doc.documentElement.getAttribute('data-app-theme') === 'dark' ? 'dark' : 'light';
+  }
+  function setThemeAttr(mode) {
+    var root = doc.documentElement;
+    root.setAttribute('data-app-theme', mode);
+    root.setAttribute('data-ink-theme', mode);
+    root.setAttribute('data-theme', mode);
+    root.style.colorScheme = mode;
+  }
+  function explicitTheme() {
+    var v = storeGet('na-theme-mode') || storeGet('dreamman-ink-theme');
+    return v === 'light' || v === 'dark' ? v : '';
+  }
+  // 本页以纸白为默认；只有用户在本机显式选过深色时才跟随深色。
+  function applyPaperDefault() {
+    if (explicitTheme()) return;
+    if (currentTheme() !== 'light') setThemeAttr('light');
+  }
+  applyPaperDefault();
+  doc.addEventListener('DOMContentLoaded', function () {
+    applyPaperDefault();
+    setTimeout(applyPaperDefault, 0);
+    setTimeout(applyPaperDefault, 200);
+  });
+  window.addEventListener('load', applyPaperDefault);
+  function syncAppearanceLabel() {
+    var dark = currentTheme() === 'dark';
+    var s = $('appearanceState');
+    var h = $('appearanceHint');
+    if (s) s.textContent = dark ? '深色' : '浅色';
+    if (h) h.textContent = dark ? '墨夜' : '纸白';
+  }
+  syncAppearanceLabel();
+  window.addEventListener('na-theme-change', syncAppearanceLabel);
+  var appearanceToggle = $('appearanceToggle');
+  if (appearanceToggle) {
+    appearanceToggle.addEventListener('click', function () {
+      var native = $('naThemeToggle');
+      if (native) { native.click(); setTimeout(syncAppearanceLabel, 60); return; }
+      var next = currentTheme() === 'dark' ? 'light' : 'dark';
+      storeSet('na-theme-mode', next);
+      storeSet('dreamman-ink-theme', next);
+      setThemeAttr(next);
+      syncAppearanceLabel();
+    });
+  }
+
+  /* ---------------- 删除项目：二次确认 ---------------- */
+  var delBtn = $('workflowDeleteProjectButton');
+  if (delBtn) {
+    delBtn.addEventListener('click', function (e) {
+      if (!window.confirm('确定删除当前项目吗？项目下的小说、剧本、资产与生成记录都会一起删除，且不可恢复。')) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+  }
+
+  /* ---------------- 首屏兜底渲染 ---------------- */
+  syncEpisodeTag();
+  renderReader();
+  doc.addEventListener('DOMContentLoaded', function () {
+    syncEditing();
+    renderReader();
+    syncEpisodeTag();
+  });
+})();
+</script>
 </body>
-
 </html>
-
