@@ -10773,6 +10773,32 @@ ${String(text).slice(0, 30000)}`;
       // 台词按语速是否读得进镜长、站位号是否缺。结果随任务返回，页面对照即可。
       selfCheck.director = storyboardDirector.validate({ scenes, scriptText: text, config: directorCfg });
       S.updateJob(job.id, { status: 'done', response: { count: scenes.length, result: scenes, c: JSON.stringify(scenes), selfCheck, voiceCoverage } });
+
+      // 转分镜只产出分镜 JSON（站位数/camera_position/axis/blocking 写在分镜字段里），
+      // 不会建「人物站位」资产，也不会出站位图。这里补跑一次「提取站位 + 补缺图」，
+      // 否则用户从分镜页导出后看不到站位图，只能手动再点一次提取。
+      // 纯文字站位模式跳过；该集已有站位资产时跳过（幂等，不重复扣积分）。
+      if (projectId) {
+        void (async () => {
+          try {
+            const projSettings = S.getProjectSettings(projectId) || {};
+            if (String(projSettings.storyboard_layout_mode || '') === 'text') return;
+            const epTag = '第' + Number(ep) + '集';
+            const exists = S.listExtractedAssets(projectId).some((a) => a && a.type === '人物站位'
+              && !a.obsolete && !a.sheet_index && Array.isArray(a.episodes) && a.episodes.includes(epTag));
+            if (exists) {
+              log.info?.('转分镜后已有站位资产，跳过自动提取', { project_id: projectId, episode: ep });
+              return;
+            }
+            const genId = S.uid('gen_');
+            S.createJob({ id: genId, project_id: projectId, kind: 'creation:positioning', status: 'processing', request: { project_id: projectId, episodes: [Number(ep)], auto_from: 'storyboard' } });
+            log.info?.('转分镜后自动补站位', { project_id: projectId, episode: ep, gen_id: genId });
+            await generateAssetTable(db, log, S, projectId, genId, { project_id: projectId, episodes: [Number(ep)] }, true);
+          } catch (e) {
+            log.warnw?.('转分镜后自动补站位失败', { project_id: projectId, episode: ep, error: e.message });
+          }
+        })();
+      }
     } catch (e) {
       log.errorw('分镜生成失败', { episode: ep, error: e.message });
       S.updateJob(job.id, { status: 'failed', error: e.message || '生成失败' });
