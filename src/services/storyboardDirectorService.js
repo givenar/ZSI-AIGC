@@ -15,12 +15,14 @@
  * 本服务只负责把它们写进提示词与自检口径，不改变执行逻辑。
  */
 
-const VERSION = 'storyboard-director-1.1.0';
+const VERSION = 'storyboard-director-1.2.0';
 
-/** 平台硬契约：与 naApi.enforceStoryboardBlockFloor / resolveShotDuration 保持一致 */
+/** 平台硬契约：与 naApi.resolveShotDuration / shotTimingService 保持一致 */
 const PLATFORM = {
   minShotSeconds: 1,
-  maxShotSeconds: 3,
+  maxShotSeconds: 3,          // 只约束「没有说话/旁白」的画面镜头
+  maxSpeechShotSeconds: 15,   // 带台词/旁白/声音行的镜头，按朗读时长可到 15s
+  speechChunkMaxSeconds: 7,   // 单镜承载的连续朗读上限，超过按语义拆镜
   blockMinSeconds: 4,
   blockMaxSeconds: 15,
   minShotsPerBlock: 2,
@@ -35,9 +37,10 @@ const DEFAULTS = {
   actionChain: false,
   stateLink: false,
   lighting: false,
-  // 台词语速（用于判断台词是否放得进镜头时长）
+  // 朗读语速（用于判断台词/旁白是否放得进镜头时长）
   zhCharsPerSecond: 4,
-  enWordsPerSecond: 3,
+  enWordsPerSecond: 2.5,
+  jaMorasPerSecond: 7,
   dialogueToleranceSeconds: 0.5,
   // 项目补充要求（由项目配置填写，空则不追加）
   extraNotes: '',
@@ -92,6 +95,7 @@ function resolveConfig(input = {}) {
     lighting: toBool(merged.lighting, DEFAULTS.lighting),
     zhCharsPerSecond: clampNumber(merged.zhCharsPerSecond ?? merged.zh_chars_per_second, 2, 6, DEFAULTS.zhCharsPerSecond),
     enWordsPerSecond: clampNumber(merged.enWordsPerSecond ?? merged.en_words_per_second, 1, 5, DEFAULTS.enWordsPerSecond),
+    jaMorasPerSecond: clampNumber(merged.jaMorasPerSecond ?? merged.ja_moras_per_second, 3, 12, DEFAULTS.jaMorasPerSecond),
     dialogueToleranceSeconds: clampNumber(merged.dialogueToleranceSeconds ?? merged.dialogue_tolerance_seconds, 0, 2, DEFAULTS.dialogueToleranceSeconds),
     extraNotes: String(merged.extraNotes ?? merged.extra_notes ?? '').trim().slice(0, 2000),
     source: projectCfg && Object.keys(projectCfg).length ? 'project' : (globalCfg && Object.keys(globalCfg).length ? 'global' : 'default'),
@@ -102,14 +106,18 @@ function resolveConfig(input = {}) {
 /** 语言判定：以剧本正文为主，不改写原文，只决定语速口径 */
 function detectLanguage(scriptText) {
   const s = String(scriptText || '');
+  const kana = (s.match(/[\u3040-\u30ff]/g) || []).length;
   const cjk = (s.match(/[\u4e00-\u9fa5]/g) || []).length;
   const latinWords = (s.match(/[A-Za-z][A-Za-z'’-]*/g) || []).length;
-  if (!cjk && !latinWords) return 'zh';
+  if (!cjk && !latinWords && !kana) return 'zh';
+  if (kana > 0 && kana >= Math.max(2, cjk * 0.2)) return 'ja';
   return cjk >= latinWords * 2 ? 'zh' : 'en';
 }
 
 function languageLabel(lang) {
-  return lang === 'en' ? '英文（台词按 2~3 词/秒朗读）' : '中文（台词按 3~4 字/秒朗读）';
+  if (lang === 'en') return '英文（台词按 2~2.5 词/秒朗读，悲伤/回忆再放慢）';
+  if (lang === 'ja') return '日文（台词按 7 拍/秒朗读）';
+  return '中文（台词按 3~4 字/秒朗读，悲伤/回忆再放慢）';
 }
 
 /** 本次启用的新增字段清单 */
@@ -197,7 +205,7 @@ ${briefLine}`);
 
   sections.push(`六、表演、对白与声音
 - 情绪写成可见动作：眼神落点、呼吸、停顿、重心、手部与语速；不写「他很伤心」这类结论
-- 台词整行逐字照抄，长度必须匹配镜长：${lang === 'en' ? `英文约 ${cfg.enWordsPerSecond} 词/秒` : `中文约 ${cfg.zhCharsPerSecond} 字/秒`}；放不下就拆镜（说话者→听者反应→说话者），不删句、不改字
+- 台词整行逐字照抄，长度必须匹配镜长：${lang === 'en' ? `英文约 ${cfg.enWordsPerSecond} 词/秒` : (lang === 'ja' ? `日文约 ${cfg.jaMorasPerSecond} 拍/秒` : `中文约 ${cfg.zhCharsPerSecond} 字/秒`)}（悲伤/回忆再放慢），放不下就按完整分句拆镜（画面可以是说话者、听者反应、环境），不删句、不改字、不重复
 - 声音分层写进 sound：持续环境底声 + 动作与道具音 + 触发反应的声音 + 需要跨镜延续的声音（声桥：提前进入、跨切、延续到下一镜）；切镜不重复同一关键音效
 - 有对白与无对白都不等于无声；无对白、无配乐的镜头也要写清环境底声
 - 画外声（V.O./O.S.）写清来源与谁能听见，与对白分列（voice_lines）；画外音不占口型
@@ -208,10 +216,13 @@ ${briefLine}`);
 - 服化道、天气、时间、伤势、道具数量在同一场与同一集内连续；闪回段用可识别但不过度的光色区分
 - 风格只影响画面与光影，不影响台词原文与声音行文本`);
 
-  sections.push(`八、时长与制作适配
-- 单镜 ${PLATFORM.minShotSeconds}~${PLATFORM.maxShotSeconds}s，0.5s 精度；插入特写/反应/冲击 1~1.5s，常规叙事 2~3s
-- 台词镜头按朗读时长定：台词读不完就拆镜，不压缩、不截断
-- 分镜块（视频生成单元）总时长 ${PLATFORM.blockMinSeconds}~${PLATFORM.blockMaxSeconds}s，块内至少 ${PLATFORM.minShotsPerBlock} 个镜号；块内不换场景、不换站位、不切断完整动作或台词
+  sections.push(`八、时长与制作适配（按声音算时长，禁止一刀切 3 秒）
+- 先算这一镜要读多久：${lang === 'en' ? `英文约 ${cfg.enWordsPerSecond} 词/秒` : (lang === 'ja' ? `日文约 ${cfg.jaMorasPerSecond} 拍/秒` : `中文约 ${cfg.zhCharsPerSecond} 字/秒`)}；句号/问号停顿约 0.45s、逗号顿号约 0.2s、省略号约 0.7s
+- 情绪会改变语速：悲伤/哽咽/回忆/内心独白 ×1.2~1.35（放慢），愤怒/争吵 ×0.92，紧张/急促 ×0.88
+- 有声音的镜头：duration ≥ 朗读时长（含停顿），并与动作运镜所需时间取较大值，上限 ${PLATFORM.maxSpeechShotSeconds}s
+- 没有声音的镜头：${PLATFORM.minShotSeconds}~${PLATFORM.maxShotSeconds}s，0.5s 精度；插入特写/反应/冲击 1~1.5s，常规叙事 2~3s
+- 一句读不完就按完整分句拆镜：同一句旁白可以跨多个不同画面的镜头（近景/特写/反应/环境），原文一字不改、不截断、不重复
+- 分镜块（视频生成单元）总时长 ${PLATFORM.blockMinSeconds}~${PLATFORM.blockMaxSeconds}s，块内至少 ${PLATFORM.minShotsPerBlock} 个镜号；块内不换场景、不换站位、不切断完整动作、台词或一句旁白
 - 场景总时长 = 各镜之和；块时长 = 块内各镜之和；输出前两边都要对上
 - 分镜、图像、视频、声音、剪辑分别交付；没有实测就不写「已验证」`);
 
@@ -219,7 +230,7 @@ ${briefLine}`);
 1 覆盖：每条 ▲ 动作行、每句台词、每条声音行、画面文字与结构标记都落到镜头，无遗漏、无合并、无跳过
 2 字段：${['shot_number', 'scene_name', 'characters', 'props', 'scene_location', 'time_of_day', 'shot_type', 'camera_angle', 'camera_movement', 'composition', 'description', 'performance', 'sound', 'narration', 'dialogue', 'voice_lines', 'duration', 'rhythm', 'station_num', 'camera_position', 'axis', 'blocking', ...enabledDirectorFields(cfg), ...(cfg.sceneBrief ? [SCENE_BRIEF_FIELD] : [])].join('、')} 一个不缺；无内容的写 ""
 3 连续性：上镜末态=下镜初态、轴线与站位号一致、持物手与道具数量一致、光影与服装连续
-4 时长：单镜 ${PLATFORM.minShotSeconds}~${PLATFORM.maxShotSeconds}s、块 ${PLATFORM.blockMinSeconds}~${PLATFORM.blockMaxSeconds}s 且每块 ≥${PLATFORM.minShotsPerBlock} 镜、总时长对得上、台词读得完
+4 时长：有声音镜头 duration ≥ 朗读时长且 ≤${PLATFORM.maxSpeechShotSeconds}s、无声音镜头 ${PLATFORM.minShotSeconds}~${PLATFORM.maxShotSeconds}s、块 ${PLATFORM.blockMinSeconds}~${PLATFORM.blockMaxSeconds}s 且每块 ≥${PLATFORM.minShotsPerBlock} 镜、总时长对得上、台词与旁白读得完
 5 摄影：相邻景别不重复、有建立镜头与反应镜头与插入特写、近景固定机位
 6 声音：每镜有声音设计；画外音不进 dialogue；结构标记与画面文字不生成声音行
 7 叙事：每镜 shot_purpose 成立；同一信息没有无意义重复；场景结尾局势有变化`);
@@ -259,8 +270,19 @@ function dialogueTextForTiming(text) {
     .trim();
 }
 
-/** 台词朗读秒数：中英分别按语速口径估算，取较大的一侧，避免混排漏判 */
+/** 台词朗读秒数：优先用统一时长引擎（含标点停顿与情绪系数），保证与分镜落库口径一致 */
 function dialogueSeconds(text, cfg) {
+  try {
+    const timing = require('./shotTimingService');
+    const sec = timing.estimateSpeech(text, {
+      config: {
+        zhCharsPerSecond: cfg.zhCharsPerSecond,
+        enWordsPerSecond: cfg.enWordsPerSecond,
+        jaMorasPerSecond: cfg.jaMorasPerSecond,
+      },
+    }).seconds;
+    if (sec > 0) return sec;
+  } catch (_) { /* 引擎不可用时退回粗算 */ }
   const body = dialogueTextForTiming(text);
   if (!body) return 0;
   const zh = countReadableChars(body) / Math.max(1, cfg.zhCharsPerSecond);
@@ -315,12 +337,24 @@ function validate(input = {}) {
       }
     }
     const d = Number(shot && shot.duration);
-    if (!Number.isFinite(d) || d < PLATFORM.minShotSeconds || d > PLATFORM.maxShotSeconds) check.durationInvalid += 1;
-    const need = dialogueSeconds(shot && shot.dialogue, cfg);
-    if (need > 0 && Number.isFinite(d) && need > d + cfg.dialogueToleranceSeconds) {
+    // 时长合法性：没声音的镜头 1~3s；有声音的镜头按朗读时长可放宽到 maxSpeechShotSeconds
+    let speechNeed = 0;
+    try {
+      const timing = require('./shotTimingService');
+      speechNeed = timing.shotSpeechSeconds(shot, {
+        zhCharsPerSecond: cfg.zhCharsPerSecond,
+        enWordsPerSecond: cfg.enWordsPerSecond,
+        jaMorasPerSecond: cfg.jaMorasPerSecond,
+      }).seconds;
+    } catch (_) {
+      speechNeed = dialogueSeconds(shot && shot.dialogue, cfg);
+    }
+    const upper = speechNeed > 0 ? PLATFORM.maxSpeechShotSeconds : PLATFORM.maxShotSeconds;
+    if (!Number.isFinite(d) || d < PLATFORM.minShotSeconds || d > upper) check.durationInvalid += 1;
+    if (speechNeed > 0 && Number.isFinite(d) && speechNeed > d + cfg.dialogueToleranceSeconds) {
       check.dialogueTooLong += 1;
       if (check.dialogueTooLongDetail.length < 20) {
-        check.dialogueTooLongDetail.push({ index: index + 1, need: Math.round(need * 10) / 10, duration: d });
+        check.dialogueTooLongDetail.push({ index: index + 1, shot_number: shot && shot.shot_number, need: Math.round(speechNeed * 10) / 10, duration: d });
       }
     }
     if (shot && (shot.station_num == null || !String(shot.station_num).trim())) check.stationMissing += 1;

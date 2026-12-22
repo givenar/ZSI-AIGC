@@ -62,6 +62,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   const propJudge = require('../services/propJudgeService.js');
   // 声音行（对白/内心独白/旁白）识别与保留：全站唯一的识别入口，规则带版本号。
   const voiceLine = require('../services/voiceLineService.js');
+  // 分镜时长引擎：按语速/情绪/停顿算朗读时长，长旁白按语义拆镜（程序层，零模型调用）
+  const shotTiming = require('../services/shotTimingService.js');
   const scriptElement = require('../services/scriptElementService');
   const scriptContract = require('../services/scriptContract.js');
   // 剧本→分镜的导演规范（整体规划/叙事/摄影/动作接续/表演声音/光影/时长/自检）。
@@ -9983,8 +9985,12 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   }
   const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
   const roundHalf = (n) => Math.round((Number(n) || 0) * 2) / 2;
-  // 新版导演规则：单镜 1–3 秒，可精确到 0.5 秒；视频块≤15 秒。
-  // 台词按中文约 4 字/秒折算，只算引号内正文；插入特写/反应镜头 1–1.5s。
+  // 时长口径（2026-12-22 修订）：不再一刀切「单镜 1~3 秒」。
+  // - 没有台词/旁白/声音行的镜头：仍按动作与景别 1~3 秒；
+  // - 有声音的镜头：镜长必须 ≥ 朗读时长（语速按语言 + 情绪系数 + 标点停顿算），上限 15 秒；
+  //   超过单镜承载上限（默认 7 秒）的连续旁白/长台词，交给 shotTiming.retimeShot 按语义拆镜。
+  // 这样「37 个英文单词的旁白塞进 3 秒」这类时长不可能再出现。
+  // 内容字数/引号内台词（质检与自检仍在用）
   function countContentChars(s) {
     return String(s || '').replace(/[\s，。！？、；：""''（）【】《》〈〉…—·,.!?;:"'()\[\]{}<>~`@#$%^&*+=|\\/_-]/g, '').length;
   }
@@ -9996,26 +10002,17 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     return idx >= 0 ? s.slice(idx + 1) : s;
   }
   function estimateShotSecondsByContent(action, dialogue, shot) {
-    const dialogueChars = countContentChars(quotedDialogueText(dialogue));
-    const plainAction = String(action || '').replace(/["“”「」『』][^"“”「」『』]*["“”「」『』]/g, '');
-    const actionChars = countContentChars(plainAction);
-    const shotType = String(shot?.shot_type || '');
-    const rhythm = String(shot?.rhythm || '');
-    const quick = /特写|ECU|CU|插入|反应|快切|骤停|余波|冲击/.test(shotType + rhythm);
-    let seconds;
-    if (dialogueChars > 0) {
-      seconds = dialogueChars / 4 + Math.min(0.5, actionChars / 80);
-    } else {
-      seconds = Math.max(1.2, Math.min(3, actionChars / 26));
-    }
-    if (quick) seconds = Math.min(seconds, 1.5);
-    return Math.min(3, Math.max(1, roundHalf(seconds)));
+    const probe = { ...(shot || {}), action: action || (shot && shot.action) || '', dialogue: dialogue != null ? dialogue : (shot && shot.dialogue) };
+    return shotTiming.requiredShotSeconds(probe).seconds;
   }
-  // 接受 1–3 秒的 0.5 倍数；旧数据或越界值按内容重算。
+  // 有声音按朗读时长、无声音按动作下限；越界值按内容重算，不做固定上限。
   function resolveShotDuration(stored, action, dialogue, shot) {
+    const probe = { ...(shot || {}), action: action || (shot && shot.action) || '', dialogue: dialogue != null ? dialogue : (shot && shot.dialogue) };
+    const need = shotTiming.requiredShotSeconds(probe).seconds;
     const n = Number(stored);
-    if (Number.isFinite(n) && n >= 1 && n <= 3) return roundHalf(n);
-    return estimateShotSecondsByContent(action, dialogue, shot);
+    if (need > 0 && need > (Number.isFinite(n) ? n : 0) + 0.51) return need;
+    if (Number.isFinite(n) && n > 0) return Math.round(n * 2) / 2;
+    return need;
   }
   // 模型常把多句台词塞进同一个镜头。这里强制一句台词一个镜头，保证逐条覆盖。
   function expandMergedDialogueShots(rows) {
@@ -10396,9 +10393,12 @@ ${shotList.join('\n')}`;
     });
     flush();
 
+    // 时长口径：先按「朗读时长」重排每镜，并把超长旁白/长台词按语义拆成多镜
+    //（原来单镜 1~3s 的一刀切会让 37 个英文单词的旁白只能塞进 3 秒），再走块级整改。
+    const retimed = shotTiming.retimeScenes(output).scenes;
     // 梦漫契约：块时长 4~15s、块内至少 2 个镜号。统一走 enforceStoryboardBlockFloor
     // 整改（不足 4s 或单镜的块并入相邻块/借镜头），整改不丢镜头。
-    const result = enforceStoryboardBlockFloor(output);
+    const result = enforceStoryboardBlockFloor(retimed);
     // 同一场被站位拆成多个分镜块时，场次规划只落在第一块；按场景向后补一份，
     // 保证每个块头都能看到本场规划，前端编辑回灌也不会丢。
     let prevScene = '';
@@ -10549,6 +10549,80 @@ ${shotList.join('\n')}`;
     // 转分镜保存后立刻按分镜块规划站位并自动出图（只补缺图，参考人物/场景资产图）。
     scheduleStationAutoImages(projectId, requestContext.currentAccountId() || '');
     res.json({ ok: true, rev: doc.episode_rev[ep], scenes });
+  });
+  // 分镜时长体检：返回每镜「语音需要多久 / 现在给了多久 / 差多少」，以及块级违规。
+  // 只读，不改数据；页面用它做「时长检测」展示。
+  router.get('/storyboard/timing-qc', (req, res) => {
+    const projectId = pid(req);
+    const ep = String(req.query.episode ?? '');
+    const doc = S.getStoryboard(projectId);
+    const episodes = normalizeStoryboardEpisodes(doc.episodes, assetsByCategory(projectId));
+    const scenes = ep && episodes[ep] ? episodes[ep] : Object.values(episodes).flat();
+    const qc = shotTiming.qcScenes(scenes);
+    const shots = [];
+    (Array.isArray(scenes) ? scenes : []).forEach((block) => {
+      (Array.isArray(block && block.shots) ? block.shots : []).forEach((shot) => {
+        const need = shotTiming.requiredShotSeconds(shot);
+        const voice = shotTiming.shotSpeechSeconds(shot);
+        shots.push({
+          shot_number: shot.shot_number,
+          block_duration: block && block.duration,
+          duration: Number(shot.duration) || 0,
+          speech_seconds: voice.seconds,
+          required_seconds: need.seconds,
+          lang: voice.lang,
+          text: voice.items.map((i) => i.text).join(' ').slice(0, 120),
+          status: need.silent ? 'silent' : (voice.seconds > (Number(shot.duration) || 0) + 0.51 ? 'short' : 'ok'),
+        });
+      });
+    });
+    res.json({ ok: true, episode: ep || null, qc, shots });
+  });
+  // 一键修正时长 / 智能拆分长旁白。dry_run=1 只返回对比，不落库。
+  router.post('/storyboard/timing-fix', (req, res) => {
+    const projectId = pid(req);
+    const ep = String(req.body?.episode ?? req.query?.episode ?? '');
+    if (!ep) return fail(res, '缺少集数');
+    const dryRun = String(req.body?.dry_run ?? req.query?.dry_run ?? '') === '1';
+    const doc = S.getStoryboard(projectId);
+    const before = normalizeStoryboardScenes(doc.episodes[ep] || []);
+    const { scenes: retimed, stats } = shotTiming.retimeScenes(before);
+    const after = enrichScenesWithAssets(normalizeStoryboardScenes(retimed), assetsByCategory(projectId));
+    // 已生成过视频/已有人工调整的镜头：时长原样保留，只在报告里列出，绝不静默覆盖。
+    const beforeById = new Map();
+    before.forEach((b) => (b.shots || []).forEach((s) => beforeById.set(String(s.id), s)));
+    const lockedIds = [];
+    after.forEach((block) => {
+      (block.shots || []).forEach((shot) => {
+        const originId = String(shot.id || '').replace(/_v\d+$/, '');
+        const src = beforeById.get(originId);
+        if (!src) return;
+        const hasVideo = !!(src.video_url || src.videoUrl);
+        const manual = src.timing_manual === true;
+        if (!hasVideo && !manual) return;
+        shot.duration = Number(src.duration) || shot.duration;
+        shot.timing_locked = true;
+        if (!lockedIds.includes(originId)) lockedIds.push(originId);
+      });
+      block.duration = shotTiming.roundHalf((block.shots || []).reduce((s, x) => s + (Number(x.duration) || 0), 0));
+    });
+    const report = {
+      episode: ep,
+      dry_run: dryRun,
+      stats,
+      qc_before: shotTiming.qcScenes(before),
+      qc_after: shotTiming.qcScenes(after),
+      before_total_seconds: shotTiming.roundHalf(before.reduce((s, b) => s + (Number(b.duration) || 0), 0)),
+      after_total_seconds: shotTiming.roundHalf(after.reduce((s, b) => s + (Number(b.duration) || 0), 0)),
+      before_shot_count: before.reduce((s, b) => s + ((b.shots || []).length), 0),
+      after_shot_count: after.reduce((s, b) => s + ((b.shots || []).length), 0),
+    };
+    if (dryRun) return res.json({ ok: true, ...report, scenes: after, locked_shots: lockedIds });
+    doc.episodes[ep] = after;
+    doc.episode_rev[ep] = Number(doc.episode_rev[ep] || 0) + 1;
+    S.saveStoryboard(projectId, doc);
+    log.infow?.('分镜时长一键修正', { project_id: projectId, episode: ep, ...report, kept_generated: lockedIds.length });
+    res.json({ ok: true, ...report, rev: doc.episode_rev[ep], scenes: after, locked_shots: lockedIds });
   });
   router.delete('/storyboard', (req, res) => {
     const projectId = pid(req);
@@ -10725,10 +10799,12 @@ ${shotList.join('\n')}`;
 - 写清动作方向、速度、力量、接触部位、物体轨迹与落点，以及尘土/碎片/衣袍/人群后退等环境联动。
 - 动作速度、力量与骤停靠画面描述和时长体现，不再单独写节奏提示文字。
 
-【时长规则，覆盖之前所有要求】
-- 单镜 1~3s，可精确到 0.5s（1.5s、2.5s）。插入特写/反应镜头/动作瞬间 1~1.5s，常规叙事 2~3s，不得超过 3s。
-- 台词按中文约 4 字/秒：≤12 字放一镜；>12 字拆成多镜（说话者→听者反应→说话者），单镜台词不得超过 3s。
-- 视频块是连续镜号的合并，总时长不超过 15s，按剧情节拍切块，不从中间切断动作或台词。
+【时长规则，覆盖之前所有要求（按声音算时长，禁止一刀切 3 秒）】
+- 先算这一镜要读多久：中文约 4 字/秒、英文约 2.5 词/秒、日文约 7 拍/秒；标点要留停顿（句号/问号约 0.45s，逗号顿号约 0.2s，省略号约 0.7s）。
+- 情绪会改变语速：悲伤/哽咽/回忆/内心独白 ×1.2~1.35（放慢），愤怒/争吵 ×0.92，紧张/急促 ×0.88。同样的字，情绪越重给的时间越长。
+- duration 必须 ≥ 该镜朗读时长（含停顿），再与动作、运镜所需时间取较大值，0.5s 精度。只有没有台词/旁白/声音行的镜头才按 1~3s（插入特写/反应/冲击 1~1.5s，常规 2~3s）。
+- 有声音的镜头上限 15s；一句读不完就按语义拆成多镜：同一句旁白可以跨多个不同画面的镜头，按完整分句切，不得截断单词或半句，不得删改原文。
+- 视频块是连续镜号的合并，总时长 4~15s，按剧情节拍切块，不从中间切断动作、台词或一句旁白。
 - 【视频块下限·强制】视频块（连续镜号的合并单元，即一个视频生成单元）总时长最低 4s：切块时把相邻镜头合并成 4~15s 的块，禁止输出总时长不足 4s 的块（系统会强制并入相邻块重新编号，不如生成时就切对）。
 - 【每块镜数·强制】每个视频块内至少 2 个镜号：禁止一个块只放一个镜头；内容太少时与相邻镜头合并成块，不要单独成块。
 - 场景总时长 = 各镜头时长之和，输出前核对一致。
@@ -10785,14 +10861,14 @@ ${String(text).slice(0, 30000)}`;
 - 【V.O. 与 O.S. 不能混】V.O.=画外音（内心独白/旁白/电话广播等远端声音/回忆声），场景里的角色听不到，不进 dialogue；O.S.=画外说话，人在场景里但不在画面内，剧中人能听到。中文剧本里的 OS 含义不固定，判不准写 voice_over + unclear 并保留。
 - 【独白不是台词】画外音、旁白不得写进 dialogue；dialogue 只放角色对别人说出口、且人在画面内的台词。独白很长时按语义分句分散到相邻镜头，每条独白都必须留在某个镜头的 voice_lines 里。
 - 【为独白配画】只有独白、没有台词的镜头，画面要给人物反应、特写或环境空镜，并在 description 写明「为独白配画」。
-- 【独白时长】独白按中文约 3~4 字/秒、英文约 2~3 词/秒估算朗读时长；独白超过所在块时长时拆到相邻镜头或延长块，不得截断文本。
+- 【独白时长】独白/旁白按中文约 4 字/秒、英文约 2.5 词/秒、日文约 7 拍/秒估算朗读时长，悲伤/回忆语速再放慢；一句独白可以连续跨多个镜头（画面换、声音不断），按完整分句拆镜，不得截断、不得改写、不得重复。
 - 【结构标记不是声音】【闪回】【闪出】【切至】【淡入】【淡出】【蒙太奇】以及 FLASHBACK / CUT TO / FADE IN / FADE OUT 等是结构/转场标记，禁止写进 voice_lines 或 dialogue；闪回段内的声音行按 sub_type "flashback_voice" 标注，并在 description 或 rhythm 写明「回忆段」。
 - 【画面文字不是台词】「画面文字 / 字幕 / 标题卡 / SUPER / TITLE / CAPTION」是插入画面，禁止写进 voice_lines 或 dialogue；文字内容必须逐字完整写进该镜 description（标注「画面文字：…」，不得省略、不得改写），sound 写「无对白，画外无口型」。剧本里出现几条就要落到几个镜头，漏掉即视为不合格。
 - 动作戏按起势→蓄力→出手→冲击→反应→余波一招一式拆开，关键动作至少 3 镜，冲击接触点 1~1.5s。
-- 单镜 duration 只能是 1~3 秒的 0.5 倍数，禁止超过 3s；插入特写/反应 1~1.5s，常规 2~3s。台词≤12 字放一镜，>12 字拆成多镜（说话者→听者反应→说话者）。视频块总时长≤15s，不切断完整动作或台词。
+- 单镜 duration 按声音算：有台词/旁白/声音行的镜头，duration ≥ 朗读时长（中文 4 字/秒、英文 2.5 词/秒、日文 7 拍/秒，含标点停顿与情绪系数），上限 15s；没有声音的镜头才按 1~3s。禁止把所有镜头统一写成 3 秒。长台词/长旁白按完整分句拆成多镜，原文一字不改、不重复。视频块 4~15s，不切断完整动作、台词或一句旁白。
 - 【视频块下限·强制】视频块（连续镜号的合并单元，即一个视频生成单元）总时长最低 4s，禁止输出不足 4s 的块；每块至少 2 个镜号，禁止一块只放一个镜头。
 - 【站位规划·强制】每镜必须写 station_num、camera_position、axis、blocking：同一站位号内机位、轴线、人物走位完全一致；换场地/换机位/主要人物进出场/大幅位移才换站位号；站位号在每集内从 1 连续编号，不得跳号、不得重复；每个站位至少 2 个镜头。站位描述只写位置与朝向，不写情绪和剧情评价。
-- 生成后自检：▲ 与台词无遗漏、声音行（内心独白/画外音/旁白）无遗漏且未进 dialogue、字段齐全、单镜 1~3s、块 4~15s 且每块≥2 镜、相邻景别不重复、近景固定机位、每镜有声音、站位号连续且同站位机位/轴线/走位一致、动作戏已拆细、有反应镜头和插入特写、场景总时长等于各镜之和。不合格就改到合格再输出。
+- 生成后自检：▲ 与台词无遗漏、声音行（内心独白/画外音/旁白）无遗漏且未进 dialogue、字段齐全、有声音的镜头时长≥朗读时长（无声音镜头 1~3s）、块 4~15s 且每块≥2 镜、相邻景别不重复、近景固定机位、每镜有声音、站位号连续且同站位机位/轴线/走位一致、动作戏已拆细、有反应镜头和插入特写、场景总时长等于各镜之和。不合格就改到合格再输出。
 - 严格只输出 JSON 数组，不要 Markdown、不要解释。`;
       let prompt;
       if (sbTemplate) {
@@ -10916,6 +10992,8 @@ ${String(text).slice(0, 30000)}`;
         }
       }
       const selfCheck = storyboardDurationSelfCheck(scenes, text);
+      // 时长质检（程序层独立重算，不信模型给的 duration）：语音读不完/块超限/时长非法。
+      selfCheck.timing = shotTiming.qcScenes(scenes);
       // 导演口径自检（零模型调用）：新增字段是否齐全、每场是否有整体规划、
       // 台词按语速是否读得进镜长、站位号是否缺。结果随任务返回，页面对照即可。
       selfCheck.director = storyboardDirector.validate({ scenes, scriptText: text, config: directorCfg });

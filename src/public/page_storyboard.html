@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 
 <html lang="zh-CN">
 
@@ -661,6 +661,52 @@ dialog [hidden]{display:none!important}
     }
 
 
+    // 分镜时长检测 / 一键修正：按语速（含情绪与标点停顿）重算每个镜头的朗读时长，
+    // 语音读不完的镜头延长或按语义拆镜。原台词/旁白一字不改。
+    async function checkAndFixTiming() {
+      const ep = currentEpisode;
+      try {
+        showToast('正在检测本集分镜时长…', 2500);
+        const res = await fetch('/api/storyboard/timing-qc?episode=' + encodeURIComponent(ep));
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('检测失败（HTTP ' + res.status + '）'));
+        const qc = data.qc || {};
+        const shots = Array.isArray(data.shots) ? data.shots : [];
+        const short = shots.filter((s) => s.status === 'short');
+        if (!qc.issueCount) {
+          showToast('第' + ep + '集时长正常：' + shots.length + ' 个镜头，共 ' + (qc.summary && qc.summary.shotTotalSeconds) + ' 秒');
+          return;
+        }
+        const sample = short.slice(0, 5)
+          .map((s) => '镜' + s.shot_number + '：语音需 ' + s.required_seconds + 's / 现 ' + s.duration + 's')
+          .join('\n');
+        const msg = '第' + ep + '集检测到 ' + qc.issueCount + ' 个时长问题，其中 ' + short.length
+          + ' 个镜头语音读不完：\n' + sample
+          + '\n\n是否一键修正？（延长镜长 + 长旁白按语义拆镜，原文一字不改）';
+        if (!confirm(msg)) return;
+        const fixRes = await fetch('/api/storyboard/timing-fix', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ episode: ep }),
+        });
+        const fix = await fixRes.json();
+        if (!fixRes.ok || !fix.ok) throw new Error(fix.error || '修正失败');
+        if (Array.isArray(fix.scenes)) {
+          episodesData[String(ep)] = fix.scenes;
+          savedEpisodeFingerprints.set(String(ep), JSON.stringify(fix.scenes));
+          if (fix.rev != null) episodeRev[ep] = fix.rev;
+          if (ep === currentEpisode) { scenes = fix.scenes.slice(); render(); }
+        }
+        const qcAfter = fix.qc_after || {};
+        showToast('已修正：' + fix.before_shot_count + ' → ' + fix.after_shot_count + ' 个镜头，总时长 '
+          + fix.before_total_seconds + 's → ' + fix.after_total_seconds + 's；剩余问题 '
+          + (qcAfter.issueCount == null ? 0 : qcAfter.issueCount) + ' 个', 6500);
+      } catch (error) {
+        showToast('时长修正失败：' + (error.message || error), 5000);
+      }
+    }
+
+
 
     // SSE 流式请求辅助：POST 接口返回 text/event-stream，
 
@@ -1200,25 +1246,74 @@ dialog [hidden]{display:none!important}
     return idx >= 0 ? s.slice(idx + 1) : s;
   }
   function roundHalfPage(v) { return Math.round((Number(v) || 0) * 2) / 2; }
+  // 客户端语音时长估算：与服务端 shotTimingService 同一口径
+  //（中 4 字/秒、英 2.5 词/秒、日 7 拍/秒 + 标点停顿 + 情绪系数），只用于即时提示，
+  // 最终以服务端计算结果为准。
+  function pageSpeechEmotionFactor(shot, text) {
+    const labels = [shot?.emotion, shot?.performance, shot?.rhythm].filter(Boolean).join(' ');
+    const hay = labels + ' ' + String(text || '');
+    if (/悲伤|悲痛|哽咽|抽泣|哭泣|落泪|哀痛|绝望|崩溃|葬礼|墓园|遗像/.test(hay)) return 1.35;
+    if (/回忆|追忆|往事|曾经|那年|童年|闪回|内心|独白|思绪/.test(hay)) return 1.2;
+    if (/犹豫|迟疑|欲言又止/.test(hay)) return 1.3;
+    if (/温柔|轻声|低语|呢喃/.test(hay)) return 1.15;
+    if (/愤怒|争吵|怒吼|咆哮|怒斥/.test(hay)) return 0.92;
+    if (/紧张|急促|慌乱|惊慌|焦急/.test(hay)) return 0.88;
+    return 1;
+  }
+  function pageSpeechSeconds(shot) {
+    const texts = [];
+    const push = (t) => { const s = String(t || '').trim(); if (s) texts.push(s); };
+    push(shot?.dialogue); push(shot?.narration);
+    (Array.isArray(shot?.voice_lines) ? shot.voice_lines : []).forEach((v) => push(v?.text));
+    if (!texts.length) return { seconds: 0, lang: 'zh' };
+    const zhRate = Math.max(2, parseFloat(sceneCheckRateEl?.value) || 4);
+    const enRate = 2.5, jaRate = 7;
+    let seconds = 0, lang = 'zh';
+    const seen = new Set();
+    texts.forEach((raw) => {
+      const body = raw.replace(/（[^）]*）|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+      const key = body.replace(/[\s\p{P}]/gu, '');
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      const zh = (body.match(/[\u4e00-\u9fa5]/g) || []).length;
+      const kana = (body.match(/[\u3040-\u30ff]/g) || []).length;
+      const words = (body.match(/[A-Za-z][A-Za-z'’\-]*/g) || []).length;
+      if (kana > 0 && kana >= Math.max(2, zh * 0.2)) lang = 'ja';
+      else if (zh === 0 && words > 0) lang = 'en';
+      let speech = zh / zhRate + kana / jaRate + words / enRate;
+      const pauses = ((body.match(/[。！？!?]+/g) || []).length * 0.45)
+        + ((body.match(/…+|\.{3,}/g) || []).length * 0.7)
+        + ((body.match(/[，,、；;：:]/g) || []).length * 0.22);
+      speech = speech * pageSpeechEmotionFactor(shot, body) + Math.min(pauses, speech * 0.35 + 0.2);
+      seconds += speech;
+    });
+    return { seconds: Math.max(0, roundHalfPage(seconds)), lang };
+  }
   function estimateShotSeconds(action, dialogue, shot) {
-    const rate = parseFloat(sceneCheckRateEl?.value) || 4;
-    const dialogueChars = countCharsNoPunct(quotedDialogueText(dialogue));
-    const plainAction = String(action || '').replace(/["“”「」『』][^"“”「」『』]*["“”「」『』]/g, '');
-    const actionChars = countCharsNoPunct(plainAction);
-    const quick = /特写|ECU|CU|插入|反应|快切|骤停|余波|冲击/.test(String(shot?.shot_type || '') + String(shot?.rhythm || ''));
-    let seconds = dialogueChars > 0
-      ? dialogueChars / rate + Math.min(0.5, actionChars / 80)
-      : Math.max(1.2, Math.min(3, actionChars / 26));
-    if (quick) seconds = Math.min(seconds, 1.5);
-    return Math.min(3, Math.max(1, roundHalfPage(seconds)));
+    const probe = { ...(shot || {}), action: action || shot?.action || '', dialogue: dialogue != null ? dialogue : shot?.dialogue };
+    const voice = pageSpeechSeconds(probe);
+    if (!voice.seconds) {
+      const plainAction = String(action || '').replace(/["“”「」『』][^"“”「」『』]*["“”「」『』]/g, '');
+      const actionChars = countCharsNoPunct(plainAction);
+      const quick = /特写|ECU|CU|插入|反应|快切|骤停|余波|冲击/.test(String(shot?.shot_type || '') + String(shot?.rhythm || ''));
+      let seconds = Math.max(1.2, Math.min(3, actionChars / 26));
+      if (quick) seconds = Math.min(seconds, 1.5);
+      return Math.min(3, Math.max(1, roundHalfPage(seconds)));
+    }
+    // 有声音：镜长 ≥ 朗读时长，上限 15s（与服务端一致），不再压到 3 秒
+    return Math.min(15, Math.max(1, roundHalfPage(voice.seconds)));
   }
-  // 接受 1–3 秒的 0.5 倍数；旧数据或越界值按内容重算。
+  // 有声音的镜头允许到 15s；没有声音的镜头仍是 1~3s
   function resolvePageShotDuration(stored, action, dialogue, shot) {
+    const need = estimateShotSeconds(action, dialogue, shot);
     const n = Number(stored);
-    if (Number.isFinite(n) && n >= 1 && n <= 3) return roundHalfPage(n);
-    return estimateShotSeconds(action, dialogue, shot);
+    if (Number.isFinite(n) && n > 0) return Math.max(roundHalfPage(n), need);
+    return need;
   }
-  function clampShotSeconds(v) { return Math.min(3, Math.max(1, roundHalfPage(v))); }
+  function clampShotSeconds(v, shot) {
+    const limit = shot && pageSpeechSeconds(shot).seconds > 0 ? 15 : 3;
+    return Math.min(limit, Math.max(1, roundHalfPage(v)));
+  }
   const DIRECTOR_FIELDS = ['scene_location', 'time_of_day', 'camera_angle', 'camera_movement', 'composition', 'performance', 'sound', 'narration', 'rhythm',
     // storyboard-director-1.0.0：本镜作用、动作链、末态接续、光影（服务端已落库，编辑文本要能原样回灌）
     'shot_purpose', 'action_chain', 'state_link', 'lighting'];
@@ -1468,7 +1563,7 @@ dialog [hidden]{display:none!important}
     if (parts.length) parts.push('');
     const shots = sc.shots || [];
     shots.forEach((shot, i) => {
-      parts.push(...shotTextLines(shot, sc, i, clampShotSeconds(shot?.duration), options));
+      parts.push(...shotTextLines(shot, sc, i, clampShotSeconds(shot?.duration, shot), options));
       if (i < shots.length - 1) parts.push('');
     });
     return parts.join('\n');
@@ -1594,7 +1689,7 @@ dialog [hidden]{display:none!important}
         state_link: f.state_link, lighting: f.lighting,
         sound: f.sound, narration: f.narration, rhythm: f.rhythm,
         voice_lines: f.voiceParts,
-        duration: f.dur == null ? estimateShotSeconds(action, dialogue, f) : clampShotSeconds(f.dur),
+        duration: f.dur == null ? estimateShotSeconds(action, dialogue, f) : clampShotSeconds(f.dur, f),
       });
     }
     if (!r.shots.length) {
@@ -1689,7 +1784,7 @@ dialog [hidden]{display:none!important}
     // 总时长必须等于各镜头时长之和；保存前统一回写，避免历史 scene.duration 与镜号不一致。
     snapshot.forEach((sc) => {
       if (Array.isArray(sc.shots) && sc.shots.length) {
-        sc.shots.forEach((sh) => { sh.duration = clampShotSeconds(sh.duration); });
+        sc.shots.forEach((sh) => { sh.duration = clampShotSeconds(sh.duration, sh); });
         sc.duration = clampDuration(sc.shots.reduce((sum, sh) => sum + (Number(sh.duration) || 0), 0), sc);
       }
     });
@@ -2335,7 +2430,7 @@ dialog [hidden]{display:none!important}
         if (!scene || isEmptyScene(scene)) return;
         const shotRows = Array.isArray(scene.shots) ? scene.shots : [];
         // 导入画布时时长严格等于各镜头时长之和（单镜 1–3s）。
-        const shotSeconds = shotRows.reduce((total, shot) => total + clampShotSeconds(shot?.duration), 0);
+        const shotSeconds = shotRows.reduce((total, shot) => total + clampShotSeconds(shot?.duration, shot), 0);
         const duration = clampDuration(shotSeconds || storyboardSceneContentDuration(scene), scene);
         const station = scene.station_num == null ? '' : `第${episode}集-站位${scene.station_num}`;
         const legacyStation = scene.legacy_station_num == null ? '' : `第${episode}集-站位${scene.legacy_station_num}`;
@@ -2724,9 +2819,18 @@ dialog [hidden]{display:none!important}
       const prog = Math.max(0, Math.min(100, ((dur - MIN_SECONDS) / (maxDuration - MIN_SECONDS)) * 100));
       const check = sceneCheckNormal(scene);
       const dotColor = check.normal ? '#34d399' : '#f87171';
+      // 语音时长体检：本块里「朗读时长最长的那个镜头」与块时长对比，超了就变红点
+      const voiceNeeds = (scene.shots || []).map((shot) => ({ shot, sec: pageSpeechSeconds(shot).seconds }));
+      const worstVoice = voiceNeeds.reduce((a, b) => (b.sec > (a ? a.sec : 0) ? b : a), null);
+      const speechShort = voiceNeeds.filter((v) => v.sec > (Number(v.shot.duration) || 0) + 0.51);
+      const timingDot = speechShort.length ? '🔴' : '🟢';
       const dotTitle = `总时长${scene.duration}秒 - 非台词镜号${check.nonDialogueCount}个 = ${check.adjustedSeconds}秒，`
         + `× ${sceneCheckRateEl.value}字/秒 ≈ 预期${check.expected}字，实际台词${check.actual}字（容差±${sceneCheckToleranceEl.value}%），`
-        + (check.normal ? '在容差范围内' : '超出容差范围');
+        + (check.normal ? '在容差范围内' : '超出容差范围')
+        + (worstVoice && worstVoice.sec > 0
+          ? `\n${timingDot} 语音朗读：最长镜${worstVoice.shot.shot_number || ''}需 ${worstVoice.sec} 秒，本块共 ${dur} 秒`
+            + (speechShort.length ? `\n有 ${speechShort.length} 个镜头读不完：${speechShort.slice(0, 3).map((v) => '镜' + (v.shot.shot_number || '') + '需' + v.sec + 's/现' + (v.shot.duration || 0) + 's').join('、')}` : '\n全部镜头都读得完')
+          : '');
       row.innerHTML = `
         <div>
           <div class="move-buttons" style="display:flex;flex-direction:column;gap:2px;margin-bottom:6px">
@@ -2750,6 +2854,8 @@ dialog [hidden]{display:none!important}
                 style="height:18px;width:18px;line-height:1;font-size:12px;padding:0;border-radius:5px;background:rgba(255,255,255,.06);border:1px solid var(--line);color:#94a3b8;cursor:pointer">＋</button>
               <span class="hint">秒</span>
             </div>
+            <button class="timing-btn" title="时长检测 / 一键修正：按语速算朗读时长，语音读不完就延长或按语义拆镜"
+              style="height:18px;padding:0 6px;line-height:1;font-size:10px;border-radius:5px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);color:#7dd3fc;cursor:pointer">⏱ 时长</button>
             <button class="insert-after-btn" title="在下方插入一条空分镜">＋</button>
             <button class="delete-btn" title="删除">×</button>
           </div>
@@ -2765,6 +2871,8 @@ dialog [hidden]{display:none!important}
       const rangeInput    = row.querySelector('input[type="range"]');
       const deleteBtn     = row.querySelector('.delete-btn');
       const insertAfterBtn = row.querySelector('.insert-after-btn');
+      const timingBtn     = row.querySelector('.timing-btn');
+      if (timingBtn) timingBtn.addEventListener('click', async (e) => { e.stopPropagation(); await checkAndFixTiming(); });
       const moveUpBtn     = row.querySelector('.move-up-btn');
       const moveDownBtn   = row.querySelector('.move-down-btn');
       moveUpBtn.addEventListener('click', e => {
@@ -4292,7 +4400,7 @@ dialog [hidden]{display:none!important}
     const sc = getSelectedScene();
     // 只把镜号内容发给 AI，不含 header
     const shotsOnly = sc && sc.shots ? sc.shots.map((shot, i) => (
-      shotTextLines(shot, sc, i, clampShotSeconds(shot?.duration)).join('\n')
+      shotTextLines(shot, sc, i, clampShotSeconds(shot?.duration, shot)).join('\n')
     )).join('\n\n') : removeShotHeader((sc?.prompt || '').trim());
     const sceneContent = shotsOnly;
 
