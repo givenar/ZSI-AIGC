@@ -3316,3 +3316,491 @@ body.canvas-ready > #canvasWorkspaceDrawer.open {
   font-size: 11px;
   border-top: 1px solid #2a2e28;
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   宙斯 AIGC · 视频画布 UI 规范层
+   设计语言：极简 · 墨黑 · 暖白（暖白画布 / 白色视频节点 / 墨黑深色节点）
+   只调整前端视觉、排版与交互反馈；不改接口、模型参数、积分、数据与存储。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+.canvas-studio {
+  --zeus-bg: #F5F4F1;
+  --zeus-surface: #FFFFFF;
+  --zeus-surface-dark: #222222;
+  --zeus-surface-dark-2: #1A1A1A;
+  --zeus-text: #202020;
+  --zeus-text-sub: #686868;
+  --zeus-text-onDark: #F5F4F1;
+  --zeus-text-onDark-sub: #A8A5A0;
+  --zeus-line: #E5E3DF;
+  --zeus-line-dark: #3A3A3A;
+  --zeus-btn-bg: #252525;
+  --zeus-btn-bg-hover: #404040;
+  --zeus-btn-bg-active: #505050;
+  --zeus-btn-text: #FFFFFF;
+  --zeus-btn-text-disabled: #999999;
+  --zeus-radius-node: 14px;
+  --zeus-radius-btn: 8px;
+  --zeus-btn-height: 34px;
+  --zeus-ease: cubic-bezier(.32, .72, .28, 1);
+  --zeus-dur: 160ms;
+}
+
+/* ① 画布底色：暖白（沿用主题时可被管理后台覆盖，这里只给默认值） */
+.canvas-studio,
+.canvas-viewport {
+  background-color: var(--canvas-workspace-bg, var(--zeus-bg));
+}
+
+/* ② 卡片基底：白色视频节点 / 墨黑提示词节点 */
+.canvas-node {
+  --canvas-node-bg: var(--zeus-surface);
+  --canvas-node-text: var(--zeus-text);
+  border: 1px solid var(--zeus-line);
+  border-radius: var(--zeus-radius-node);
+  background: var(--zeus-surface);
+  color: var(--zeus-text);
+  box-shadow: 0 8px 22px rgba(32, 32, 32, .07);
+  transition: border-color var(--zeus-dur) var(--zeus-ease),
+              box-shadow var(--zeus-dur) var(--zeus-ease),
+              transform var(--zeus-dur) var(--zeus-ease);
+}
+.canvas-node:hover { border-color: #CFCBC3; box-shadow: 0 12px 28px rgba(32, 32, 32, .10); }
+.canvas-node.selected { border-color: #202020; box-shadow: 0 14px 34px rgba(32, 32, 32, .16); }
+.canvas-node.selected::after { inset: -4px; border: 2px solid rgba(32, 32, 32, .8); border-radius: 18px; }
+.canvas-node.dragging { transform: translateY(-3px); box-shadow: 0 20px 42px rgba(32, 32, 32, .20); }
+.canvas-viewport.is-dragging-node .canvas-node.selected {
+  transform: translateY(-2px);
+  box-shadow: 0 18px 36px rgba(32, 32, 32, .20);
+}
+
+/* 生成状态：进行中 / 完成 / 失败 用颜色 + 文案双重区分 */
+.canvas-node.running .canvas-node-kind { color: #8A5A00; background: #FCF1DF; border-color: transparent; border-radius: 6px; }
+.canvas-node.succeeded .canvas-node-kind { color: #0B6B3A; background: #E9F5EE; border-color: transparent; border-radius: 6px; }
+.canvas-node.failed .canvas-node-kind,
+.canvas-node.cancelled .canvas-node-kind { color: #B01338; background: #FBEAEE; border-color: transparent; border-radius: 6px; }
+.canvas-node[data-type="prompt"] .canvas-node-kind { background: rgba(255, 255, 255, .10); }
+.canvas-node.running::after { border-color: var(--canvas-warning, #d97706); }
+.canvas-node.succeeded::after { border-color: transparent; }
+.canvas-node.failed::after,
+.canvas-node.cancelled::after { border-color: var(--canvas-danger, #e11d48); }
+
+.canvas-node[data-type="prompt"] {
+  --canvas-node-bg: var(--zeus-surface-dark);
+  --canvas-node-text: var(--zeus-text-onDark);
+  border-color: #2E2E2E;
+  background: var(--zeus-surface-dark);
+  color: var(--zeus-text-onDark);
+  box-shadow: 0 10px 26px rgba(32, 32, 32, .18);
+}
+.canvas-node[data-type="prompt"]:hover { border-color: #4A4A4A; }
+.canvas-node[data-type="prompt"].selected { border-color: #F5F4F1; }
+
+/* ③ 节点顶部：拖拽手柄 / 集数分镜名 / 提示词 / 历史 / 替换 / 状态 / 更多 */
+.canvas-node-head {
+  min-height: 34px;
+  padding: 0 8px 0 2px;
+  gap: 6px;
+  color: var(--zeus-text);
+  border-bottom: 1px solid var(--zeus-line);
+}
+.canvas-node[data-type="prompt"] .canvas-node-head { border-bottom-color: rgba(255, 255, 255, .10); }
+.canvas-node-title {
+  gap: 6px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: inherit;
+}
+.canvas-node-title::before { display: none; }
+.canvas-node-title span,
+.canvas-node-name-input {
+  font-size: 15px;
+  font-weight: 600;
+  color: inherit;
+}
+.canvas-node-name-input { height: 24px; max-width: 168px; padding: 0 4px; }
+.canvas-node-name-input:hover { background: rgba(32, 32, 32, .06); border-color: var(--zeus-line); }
+.canvas-node-name-input:focus { background: #FFFFFF; border-color: #202020; }
+.canvas-node[data-type="prompt"] .canvas-node-name-input:hover { background: rgba(255, 255, 255, .08); border-color: var(--zeus-line-dark); }
+.canvas-node[data-type="prompt"] .canvas-node-name-input:focus { background: rgba(255, 255, 255, .12); border-color: #F5F4F1; }
+
+.canvas-node-drag-grip {
+  flex: 0 0 20px;
+  font-size: 17px;
+  color: var(--zeus-text-sub);
+  cursor: grab;
+}
+.canvas-node[data-type="prompt"] .canvas-node-drag-grip { color: var(--zeus-text-onDark-sub); }
+.canvas-node-drag-grip:hover { color: var(--zeus-text); background: rgba(32, 32, 32, .06); }
+.canvas-node[data-type="prompt"] .canvas-node-drag-grip:hover { color: var(--zeus-text-onDark); background: rgba(255, 255, 255, .10); }
+
+/* 顶部右侧的小功能（提示词·历史 / 替换 / 状态）：默认清晰可见，hover 只做背景高亮 */
+.canvas-node-head-actions { gap: 4px; min-width: 0; }
+.canvas-node-head-actions > button,
+.canvas-node-head-actions > .canvas-node-button {
+  min-height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: #F2F0EC;
+  color: var(--zeus-text);
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--zeus-dur) var(--zeus-ease), color var(--zeus-dur) var(--zeus-ease);
+}
+.canvas-node-head-actions > button:hover,
+.canvas-node-head-actions > .canvas-node-button:hover { background: #E4E1DB; color: var(--zeus-text); }
+.canvas-node[data-type="prompt"] .canvas-node-head-actions > button,
+.canvas-node[data-type="prompt"] .canvas-node-head-actions > .canvas-node-button {
+  background: rgba(255, 255, 255, .10);
+  color: var(--zeus-text-onDark);
+}
+.canvas-node[data-type="prompt"] .canvas-node-head-actions > button:hover,
+.canvas-node[data-type="prompt"] .canvas-node-head-actions > .canvas-node-button:hover { background: rgba(255, 255, 255, .20); }
+.canvas-node[data-replaces-prompt] .canvas-source-prompt-button,
+.canvas-node[data-replaces-prompt] .canvas-source-prompt-button:hover { color: var(--zeus-text); }
+.canvas-node-kind {
+  flex: 0 0 auto;
+  max-width: 96px;
+  padding: 2px 7px;
+  color: var(--zeus-text-sub);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  opacity: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.canvas-node[data-type="prompt"] .canvas-node-kind { color: var(--zeus-text-onDark-sub); }
+
+/* ④ 视频节点：预览是视觉主体，控制条常驻、操作栏下移，互不遮挡 */
+.canvas-node[data-type="output"] .canvas-node-body,
+.canvas-prompt-node .canvas-node-body {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px 8px;
+}
+.canvas-node[data-type="output"][style*="height"] .canvas-node-body { height: calc(100% - 34px); }
+.canvas-node[data-type="output"] .canvas-node-body { overflow: hidden; }
+.canvas-output-media {
+  min-height: 90px;
+  flex: 1 1 auto;
+  border-radius: 10px;
+  background: #101010;
+  box-shadow: inset 0 0 0 1px rgba(32, 32, 32, .10);
+}
+.canvas-output-media::after {
+  height: 38%;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .72));
+}
+.canvas-output-media .canvas-output-video { min-height: 90px; border-radius: 10px; object-fit: contain; }
+.canvas-output-play { width: 40px; height: 40px; border-color: rgba(255, 255, 255, .34); background: rgba(18, 18, 18, .68); }
+.canvas-output-play:hover { background: rgba(18, 18, 18, .84); }
+.canvas-output-play svg { width: 16px; height: 16px; }
+
+.canvas-output-controls {
+  left: 8px;
+  right: 8px;
+  bottom: 7px;
+  gap: 6px;
+  min-height: 30px;
+  color: #FFFFFF;
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.canvas-output-controls button {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: rgba(37, 37, 37, .82);
+  color: #FFFFFF;
+  transition: background var(--zeus-dur) var(--zeus-ease), transform var(--zeus-dur) var(--zeus-ease);
+}
+.canvas-output-controls button:hover { background: rgba(64, 64, 64, .96); color: #FFFFFF; }
+.canvas-output-controls button:active { background: rgba(80, 80, 80, .98); }
+.canvas-output-controls span { min-width: 34px; color: #FFFFFF; font-size: 12px; }
+.canvas-output-controls input[type="range"] { width: 62px; accent-color: #F5F4F1; }
+
+/* 生成中：进度区随卡片自适应，不再把底部按钮挤到卡片外 */
+.canvas-node[data-type="output"] .canvas-generation-stage {
+  min-height: 104px;
+  flex: 1 1 auto;
+  border-radius: 10px;
+  background: #F5F4F1;
+  color: var(--zeus-text);
+}
+.canvas-node[data-type="output"] .canvas-generation-fill {
+  background: linear-gradient(180deg, rgba(32, 32, 32, .05), rgba(32, 32, 32, .09));
+}
+.canvas-node[data-type="output"] .canvas-generation-content { gap: 4px; padding: 14px 18px; }
+.canvas-node[data-type="output"] .canvas-generation-content strong { color: var(--zeus-text); font-size: 26px; }
+.canvas-node[data-type="output"] .canvas-generation-content span { color: var(--zeus-text-sub); font-size: 13px; font-weight: 500; }
+.canvas-node[data-type="output"] .canvas-generation-content small { color: var(--zeus-text-sub); font-size: 12px; }
+.canvas-node[data-type="output"] .canvas-generation-track span { background: var(--zeus-text); }
+.canvas-output-empty { color: var(--zeus-text-sub); background: #F5F4F1; font-size: 13px; }
+.canvas-output-empty strong { color: var(--zeus-text); font-size: 14px; font-weight: 600; }
+.canvas-node[data-type="output"] .canvas-progress { border-radius: 99px; background: #EDEAE5; }
+.canvas-node[data-type="output"] .canvas-progress span { background: var(--zeus-text); }
+
+/* ⑤ 视频编辑工具栏：图标 + 文字（上下两行），常驻可见，默认 #252525 / #FFFFFF */
+.canvas-node-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-height: 44px;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+}
+.canvas-node-toolbar::-webkit-scrollbar { display: none; }
+.canvas-node-toolbar button {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 44px;
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--zeus-radius-btn);
+  background: var(--zeus-btn-bg);
+  color: var(--zeus-btn-text);
+  font: 500 13px/1.1 "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--zeus-dur) var(--zeus-ease), transform var(--zeus-dur) var(--zeus-ease), opacity var(--zeus-dur) var(--zeus-ease);
+}
+.canvas-node-toolbar button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.canvas-node-toolbar button:hover { background: var(--zeus-btn-bg-hover); color: var(--zeus-btn-text); }
+.canvas-node-toolbar button:active { background: var(--zeus-btn-bg-active); }
+.canvas-node-toolbar button:disabled { background: var(--zeus-btn-bg); color: var(--zeus-btn-text-disabled); cursor: not-allowed; }
+.canvas-node-toolbar button:focus-visible { outline: 2px solid #202020; outline-offset: 2px; }
+
+/* ⑥ 参数行：模型 · 模式 · 分辨率 · 时长 · 比例；积分独立成胶囊靠右 */
+.canvas-node-spec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  min-height: 20px;
+  flex: 0 0 auto;
+}
+.canvas-node-spec {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--zeus-text-sub);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.canvas-node-spec-token { flex: 0 0 auto; }
+.canvas-node-spec-token.is-model { color: var(--zeus-text); font-weight: 500; }
+.canvas-node-spec-rest { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-node-spec-sep { flex: 0 0 auto; color: #B9B5AE; }
+.canvas-node-cost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin-top: 0;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: #F5F3EF;
+  color: var(--zeus-text-sub);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.canvas-node-cost.charged { background: #F0EDE7; color: var(--zeus-text); }
+.canvas-node-cost:empty { display: none; }
+.canvas-node-meta { color: var(--zeus-text-sub); font-size: 13px; line-height: 1.5; }
+
+/* ⑦ 底部操作区：统一尺寸，主操作唯一，删除降权 */
+.canvas-node-actions { gap: 6px; margin-top: 0; flex-wrap: wrap; flex: 0 0 auto; }
+.canvas-node-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--zeus-line);
+  border-radius: var(--zeus-radius-btn);
+  background: #FFFFFF;
+  color: var(--zeus-text);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  opacity: 1;
+  transition: background var(--zeus-dur) var(--zeus-ease), border-color var(--zeus-dur) var(--zeus-ease), color var(--zeus-dur) var(--zeus-ease);
+}
+.canvas-node-button:hover { background: #F1EFEB; border-color: #D7D3CB; color: var(--zeus-text); }
+.canvas-node-button:active { background: #E6E3DD; }
+.canvas-node-button.primary {
+  background: var(--zeus-text);
+  border-color: var(--zeus-text);
+  color: #FFFFFF;
+}
+.canvas-node-button.primary:hover { background: #3A3A3A; border-color: #3A3A3A; color: #FFFFFF; opacity: 1; }
+.canvas-node-button.danger {
+  border-color: transparent;
+  background: transparent;
+  color: #8A857E;
+  font-weight: 500;
+}
+.canvas-node-button.danger:hover { background: rgba(225, 29, 72, .08); border-color: rgba(225, 29, 72, .30); color: #C2183C; }
+.canvas-node-button:disabled { opacity: 1; color: var(--zeus-btn-text-disabled); background: #F4F2EE; border-color: var(--zeus-line); cursor: not-allowed; }
+.canvas-node[data-type="prompt"] .canvas-node-button { background: rgba(255, 255, 255, .10); border-color: transparent; color: var(--zeus-text-onDark); }
+.canvas-node[data-type="prompt"] .canvas-node-button:hover { background: rgba(255, 255, 255, .20); }
+
+/* ⑧ 提示词节点：标题 / 正文 / 参考素材 / 参数状态 分层 */
+.canvas-prompt-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, .10);
+  color: #CFCBC4;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.canvas-prompt-preview {
+  align-items: stretch;
+  justify-content: flex-start;
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--zeus-line-dark);
+  border-radius: 10px;
+  background: var(--zeus-surface-dark-2);
+  color: var(--zeus-text-onDark);
+  font: 400 14px/1.7 "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--zeus-dur) var(--zeus-ease), background var(--zeus-dur) var(--zeus-ease);
+}
+.canvas-prompt-preview:hover { border-color: #565656; background: #1E1E1E; }
+.canvas-prompt-text {
+  margin: 0;
+  color: inherit;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+}
+.canvas-prompt-text.is-expanded { display: block; overflow: visible; -webkit-line-clamp: unset; }
+.canvas-prompt-preview.is-empty .canvas-prompt-text { color: #8A857E; }
+.canvas-prompt-refs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.canvas-prompt-refs::-webkit-scrollbar { display: none; }
+.canvas-prompt-refs-label { flex: 0 0 auto; color: var(--zeus-text-onDark-sub); font-size: 13px; font-weight: 400; }
+.canvas-prompt-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  flex: 0 0 auto;
+  padding: 0 8px;
+  border: 1px solid var(--zeus-line-dark);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .06);
+  color: #E8E6E2;
+  font-size: 12px;
+  font-weight: 400;
+  cursor: pointer;
+}
+.canvas-prompt-ref:hover { background: rgba(255, 255, 255, .14); border-color: #565656; }
+.canvas-prompt-ref b { color: var(--zeus-text-onDark-sub); font-weight: 500; }
+.canvas-prompt-expand {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #CFCBC4;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.canvas-prompt-expand:hover { color: #FFFFFF; text-decoration: underline; text-underline-offset: 3px; }
+.canvas-prompt-node .canvas-prompt-foot {
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+  color: var(--zeus-text-onDark-sub);
+  font-size: 13px;
+  font-weight: 400;
+  opacity: 1;
+}
+.canvas-prompt-foot .canvas-prompt-spec { flex: 0 0 auto; }
+.canvas-prompt-foot .canvas-prompt-status { flex: 1 1 auto; text-align: center; color: #CFCBC4; }
+.canvas-prompt-foot .canvas-prompt-count { flex: 0 0 auto; }
+.canvas-prompt-delete { color: var(--zeus-text-onDark-sub); }
+.canvas-prompt-delete:hover { color: #FFFFFF; background: rgba(255, 255, 255, .14); }
+
+/* ⑨ 创作面板内的视频操作条：默认可见（不再 hover 才出现），深底白字 */
+.canvas-video-hover-actions {
+  min-height: 34px;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, .16);
+  border-radius: 10px;
+  background: rgba(37, 37, 37, .96);
+  color: var(--zeus-btn-text);
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+.canvas-video-hover-actions button {
+  min-height: 28px;
+  gap: 4px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--zeus-btn-text);
+  font: 500 13px/1 "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.canvas-video-hover-actions button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.canvas-video-hover-actions button:hover,
+.canvas-video-hover-actions button:focus-visible { background: var(--zeus-btn-bg-hover); color: var(--zeus-btn-text); }
+.canvas-video-hover-actions button:first-child { background: transparent; color: var(--zeus-btn-text); }
+

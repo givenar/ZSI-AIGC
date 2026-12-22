@@ -1870,9 +1870,36 @@
     return `<div class="canvas-creator-empty"><span class="canvas-creator-empty-icon" aria-hidden="true">▶</span><strong>生成的视频会显示在这里</strong><p>添加参考图并填写提示词，点击下方“生成视频”即可开始。</p></div>`;
   }
 
-  function videoHoverActionsMarkup(job) {
+  // 视频编辑工具栏：图标 + 文字，默认全部可见（不再依赖 hover 才显示）。
+  const MEDIA_ACTION_DEFS = [
+    ['advanced', '高级编辑', '<path d="M4 7h10M4 12h6M4 17h13"/><circle cx="17" cy="7" r="2"/><circle cx="13" cy="12" r="2"/><circle cx="19" cy="17" r="2"/>'],
+    ['upscale', '超分', '<path d="M4 14V6a2 2 0 0 1 2-2h8"/><path d="M20 10v8a2 2 0 0 1-2 2h-8"/><path d="m13 13 4-4m0 0h-3.2M17 9v3.2"/>'],
+    ['remove-subtitles', '去字幕', '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7.5 15h4M14.5 15h2"/><path d="M4.5 19.5 19.5 4.5"/>'],
+    ['clip', '剪辑', '<circle cx="6.5" cy="6.5" r="2.4"/><circle cx="6.5" cy="17.5" r="2.4"/><path d="M8.6 8.2 19 18M19 6 8.6 15.8"/>'],
+    ['preview', '预览', '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12S18 17.5 12 17.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/>'],
+    ['download', '下载', '<path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 19.5h15"/>'],
+    ['audio', '音频', '<path d="M4 10.5v3M8 7.5v9M12 4.5v15M16 8v8M20 10.5v3"/>', '分离音频'],
+  ];
+
+  function videoHoverActionsMarkup(job, variant = 'overlay') {
     const clientId = safe(job?.clientId || '');
-    return `<div class="canvas-video-hover-actions" role="toolbar" aria-label="视频快捷操作" data-job-client-id="${clientId}"><button type="button" data-media-action="advanced">高级编辑</button><button type="button" data-media-action="upscale">超分</button><button type="button" data-media-action="remove-subtitles">去字幕</button><button type="button" data-media-action="clip">剪辑</button><button type="button" data-media-action="preview">预览</button><button type="button" data-media-action="download">下载</button><button type="button" data-media-action="audio">分离音频</button></div>`;
+    const buttons = MEDIA_ACTION_DEFS.map(([action, label, icon, hint]) => `<button type="button" data-media-action="${action}" title="${hint || label}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${icon}</svg><span>${label}</span></button>`).join('');
+    const className = variant === 'bar' ? 'canvas-node-toolbar' : 'canvas-video-hover-actions';
+    return `<div class="${className}" role="toolbar" aria-label="视频编辑工具栏" data-job-client-id="${clientId}">${buttons}</div>`;
+  }
+
+  // 参数行拆成独立标签，统一成「模型 · 模式 · 分辨率 · 时长 · 比例」的阅读顺序。
+  function canvasVideoSpecTokens(job) {
+    const raw = String(canvasVideoJobSpec(job) || '');
+    const noise = new Set([outputDisplayName(job), episodeShotLabel(job)].filter(Boolean).map((item) => String(item).trim()));
+    return raw.split(/[\/·|]/).map((item) => item.trim()).filter((item) => item && !noise.has(item) && !/^分镜\s*\d+$/.test(item));
+  }
+
+  function canvasVideoSpecMarkup(job) {
+    const tokens = canvasVideoSpecTokens(job);
+    if (!tokens.length) return '';
+    const [model, ...rest] = tokens;
+    return `<span class="canvas-node-spec-token is-model">${safe(model)}</span>${rest.length ? `<span class="canvas-node-spec-rest">· ${safe(rest.join(' · '))}</span>` : ''}`;
   }
 
   function creatorResultMarkup(job) {
@@ -2483,8 +2510,17 @@
     const dimensions = canvasNodeDimensions(node);
     const preview = String(cleanPrompt || '').trim();
     const failure = generationFailureMessage(latestJob);
-    const failureMarkup = failure ? `<small data-generation-error title="${safe(failure)}" style="flex:0 0 auto;max-height:4.5em;overflow:hidden;color:#ffc0c8;font-size:10px;overflow-wrap:anywhere">${safe(failure)}</small>` : '';
-    return `<article class="canvas-node canvas-prompt-node${selectedClass}" data-node-id="${safe(node.id)}" data-type="prompt" data-shot-number="${shotNumber}" style="left:${node.x}px;top:${node.y}px;width:${dimensions.width}px;height:${dimensions.height}px"><span class="canvas-port input"></span><span class="canvas-port output"></span><span class="canvas-prompt-resize left" data-resize-prompt="${safe(node.id)}" data-resize-edge="left" aria-hidden="true"></span><header class="canvas-node-head"><span class="canvas-node-drag-grip" role="img" aria-label="拖动卡片" title="按住这里拖动卡片">⠿</span><div class="canvas-node-title"><input class="canvas-node-name-input" data-node-title="${safe(node.id)}" type="text" maxlength="48" value="${safe(node.title)}" aria-label="视频任务名称" title="点击修改任务名称"></div><button class="canvas-prompt-delete" type="button" data-node-delete="${safe(node.id)}" aria-label="删除${safe(node.title)}" title="删除视频节点">×</button></header><div class="canvas-node-body"><button class="canvas-prompt-preview${preview ? '' : ' is-empty'}" type="button" data-open-creator="${safe(node.id)}" aria-label="打开创作：${safe(node.title)}"><span data-prompt-preview-text>${safe(preview || '空白视频节点')}</span><small>${safe(canvasResolutionLabel(settings.resolution, settings.modelId))} · ${safe(settings.duration)}s · ${safe(settings.ratio)}</small>${failureMarkup}</button><div class="canvas-node-meta"><span>${safe(sequenceLabel)} · ${safe(statusText)}</span><span>${length} 字</span></div></div><span class="canvas-prompt-resize right" data-resize-prompt="${safe(node.id)}" data-resize-edge="right" aria-hidden="true"></span></article>`;
+    const failureMarkup = failure ? `<small data-generation-error title="${safe(failure)}" style="flex:0 0 auto;max-height:4.5em;overflow:hidden;color:#ffc0c8;font-size:12px;overflow-wrap:anywhere">${safe(failure)}</small>` : '';
+    const refs = normalizeMediaRefs(node.mediaRefs);
+    const refsMarkup = refs.length
+      ? `<div class="canvas-prompt-refs"><span class="canvas-prompt-refs-label">参考素材</span>${refs.map((item, index) => {
+        const alias = normalizeMediaAlias(item.fileAlias) || `文件${index + 1}`;
+        return `<button class="canvas-prompt-ref" type="button" data-open-creator="${safe(node.id)}" title="编辑${safe(alias)}"><b>${safe(String(index + 1))}</b><span>${safe(alias)}</span></button>`;
+      }).join('')}</div>`
+      : '';
+    const expandable = preview.length > 96 || preview.split('\n').length > 3;
+    const specTokens = [canvasResolutionLabel(settings.resolution, settings.modelId), `${settings.duration}s`, settings.ratio].filter(Boolean);
+    return `<article class="canvas-node canvas-prompt-node${selectedClass}" data-node-id="${safe(node.id)}" data-type="prompt" data-shot-number="${shotNumber}" style="left:${node.x}px;top:${node.y}px;width:${dimensions.width}px;height:${dimensions.height}px"><span class="canvas-port input"></span><span class="canvas-port output"></span><span class="canvas-prompt-resize left" data-resize-prompt="${safe(node.id)}" data-resize-edge="left" aria-hidden="true"></span><header class="canvas-node-head"><span class="canvas-node-drag-grip" role="img" aria-label="拖动卡片" title="按住这里拖动卡片">⠿</span><div class="canvas-node-title"><input class="canvas-node-name-input" data-node-title="${safe(node.id)}" type="text" maxlength="48" value="${safe(node.title)}" aria-label="视频任务名称" title="点击修改任务名称"></div><span class="canvas-prompt-badge">提示词</span><button class="canvas-prompt-delete" type="button" data-node-delete="${safe(node.id)}" aria-label="删除${safe(node.title)}" title="删除视频节点">×</button></header><div class="canvas-node-body"><div class="canvas-prompt-preview${preview ? '' : ' is-empty'}" data-open-creator="${safe(node.id)}" role="button" tabindex="0" aria-label="打开创作：${safe(node.title)}"><p class="canvas-prompt-text" data-prompt-preview-text>${safe(preview || '空白视频节点')}</p>${failureMarkup}</div>${refsMarkup}${expandable ? `<button class="canvas-prompt-expand" type="button" data-prompt-expand="${safe(node.id)}" aria-expanded="false">展开全文</button>` : ''}<div class="canvas-node-meta canvas-prompt-foot"><span class="canvas-prompt-spec">${safe(specTokens.join(' · '))}</span><span class="canvas-prompt-status">${safe(sequenceLabel)} · ${safe(statusText)}</span><span class="canvas-prompt-count">${length} 字</span></div></div><span class="canvas-prompt-resize right" data-resize-prompt="${safe(node.id)}" data-resize-edge="right" aria-hidden="true"></span></article>`;
   }
 
   function imageMarkup(node) {
@@ -2536,7 +2572,7 @@
     const selected = state.selectedIds.includes(node.id) || state.selectedId === node.id || (node.replacesPromptId && (state.selectedIds.includes(node.replacesPromptId) || state.selectedId === node.replacesPromptId)) ? ' selected' : '';
     const versionCount = node.replacesPromptId ? jobsForPrompt(node.replacesPromptId).length : 0;
     const sourcePromptButton = node.replacesPromptId
-      ? `<button class="canvas-source-prompt-button" type="button" data-edit-source-prompt="${safe(node.replacesPromptId)}" title="编辑原提示词并查看全部生成版本">提示词 · 历史 ${safe(String(versionCount))}</button>`
+      ? `<button class="canvas-source-prompt-button" type="button" data-edit-source-prompt="${safe(node.replacesPromptId)}" title="查看并编辑原提示词、切换全部生成版本">历史 ${safe(String(versionCount))}</button>`
       : '';
     const replacementAttribute = node.replacesPromptId ? ` data-replaces-prompt="${safe(node.replacesPromptId)}"` : '';
     const progress = jobProgress(job);
@@ -2544,7 +2580,7 @@
     const progressSourceLabel = job.progressSource === 'provider' ? '生成阶段' : '预计进度';
     const media = statusOnly ? `<div class="canvas-output-empty" role="status"><span><strong>${safe(statusText)}</strong></span></div>` : hasResult ? (job.mediaKind === 'audio'
       ? `<audio class="canvas-output-audio" preload="metadata" src="${safe(job.url)}"></audio><div class="canvas-output-empty"><span><strong>音频处理完成</strong>点击卡片试听或下载</span></div>`
-      : `<div class="canvas-output-media" data-job-client-id="${safe(job.clientId)}"><video class="canvas-output-video" muted playsinline preload="none" src="${safe(jobPlaybackUrl(job))}"></video><button class="canvas-output-play" type="button" data-card-play aria-label="播放或暂停"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7Z"></path></svg></button>${videoHoverActionsMarkup(job)}<div class="canvas-output-controls"><button type="button" data-card-play aria-label="播放或暂停"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7Z"></path></svg></button><span data-card-time>0:00</span><input type="range" min="0" max="1" step="0.02" value="0" data-card-volume aria-label="视频音量"><button type="button" data-card-download aria-label="下载这个分镜" title="下载视频"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 20h14"></path></svg></button><button type="button" data-card-screenshot aria-label="截取视频画面" title="截取画面"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 4 16 7h3a2 2 0 0 1 2 2v9H3V9a2 2 0 0 1 2-2h3l1.5-3Z"></path><circle cx="12" cy="12.5" r="3"></circle></svg></button></div><div class="canvas-shot-menu" hidden><button type="button" data-capture-frame="first" data-capture-role="start">截取首帧</button><button type="button" data-capture-frame="current" data-capture-role="start">当前画面设为首帧</button><button type="button" data-capture-frame="current" data-capture-role="end">当前画面设为尾帧</button><button type="button" data-capture-frame="last" data-capture-role="end">截取尾帧</button></div></div>`)
+      : `<div class="canvas-output-media" data-job-client-id="${safe(job.clientId)}"><video class="canvas-output-video" muted playsinline preload="none" src="${safe(jobPlaybackUrl(job))}"></video><button class="canvas-output-play" type="button" data-card-play aria-label="播放或暂停"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7Z"></path></svg></button><div class="canvas-output-controls"><button type="button" data-card-play aria-label="播放或暂停"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7Z"></path></svg></button><span data-card-time>0:00</span><input type="range" min="0" max="1" step="0.02" value="0" data-card-volume aria-label="视频音量"><button type="button" data-card-download aria-label="下载这个分镜" title="下载视频"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 20h14"></path></svg></button><button type="button" data-card-screenshot aria-label="截取视频画面" title="截取画面"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 4 16 7h3a2 2 0 0 1 2 2v9H3V9a2 2 0 0 1 2-2h3l1.5-3Z"></path><circle cx="12" cy="12.5" r="3"></circle></svg></button></div><div class="canvas-shot-menu" hidden><button type="button" data-capture-frame="first" data-capture-role="start">截取首帧</button><button type="button" data-capture-frame="current" data-capture-role="start">当前画面设为首帧</button><button type="button" data-capture-frame="current" data-capture-role="end">当前画面设为尾帧</button><button type="button" data-capture-frame="last" data-capture-role="end">截取尾帧</button></div></div>`)
       : uncertain
         ? `<div class="canvas-output-empty"><span><strong>${safe(statusText)}</strong>${safe(publicVideoErrorMessage(job.error || '', job))}</span></div>`
       : terminalFailure
@@ -2559,12 +2595,15 @@
     const chargedCredits = Number(job.chargedCredits || 0);
     const estimatedCredits = Number(job.estimatedCredits || 0);
     const costLabel = hasChargedCost
-      ? `${chargedCredits > 0 ? '已消耗' : job.provider === 'local-ffmpeg' ? '本地处理' : '未扣除'} ${formatCredits(chargedCredits)} 积分`
-      : hasEstimatedCost ? `预计 ${formatCredits(estimatedCredits)} 积分` : '';
-    const costMarkup = costLabel ? `<div class="canvas-node-cost${hasChargedCost ? ' charged' : ''}"><span aria-hidden="true">⚡</span>${safe(costLabel)}</div>` : '';
+      ? `${chargedCredits > 0 ? '已耗' : job.provider === 'local-ffmpeg' ? '本地' : '未扣'} ${formatCredits(chargedCredits)}`
+      : hasEstimatedCost ? `预计 ${formatCredits(estimatedCredits)}` : '';
+    const costTitle = costLabel
+      ? (/^(已耗|未扣|本地)/.test(costLabel) ? `本次积分已结算：${costLabel}` : `本次积分预估：${costLabel}（失败自动退回）`)
+      : '';
+    const costMarkup = costLabel ? `<div class="canvas-node-cost${hasChargedCost ? ' charged' : ''}" title="${safe(costTitle)}"><span aria-hidden="true">⚡</span>${safe(costLabel)}</div>` : '';
     const regenerateEstimate = videoCreditValue(jobDuration(job) || 5, '2K');
     const regenerateButton = canRegenerate2K(job) ? `<button class="canvas-node-button" type="button" data-regenerate-2k="${safe(job.clientId)}" title="使用这个 H3 768P 任务生成 2K 版本，预计 ${safe(formatCredits(regenerateEstimate))} 积分">2K 再生成</button>` : '';
-    return `<article class="canvas-node ${safe(status)}${selected}" data-node-id="${safe(node.id)}" data-type="output"${replacementAttribute} data-shot-number="${shotNumber}" role="button" tabindex="0" aria-label="打开分镜${shotNumber}的${safe(displayName)}操作窗口" style="left:${node.x}px;top:${node.y}px;width:${node.width}px;height:${node.height}px"><span class="canvas-port input"></span><header class="canvas-node-head"><span class="canvas-node-drag-grip" role="img" aria-label="拖动卡片" title="按住这里拖动卡片">⠿</span><div class="canvas-node-title"><input class="canvas-node-name-input" data-output-title="${safe(job.clientId)}" type="text" maxlength="48" value="${safe(displayName)}" aria-label="成片任务名称" title="点击修改成片名称"></div><div class="canvas-node-head-actions">${sourcePromptButton}${hasResult ? `<button type="button" data-reuse-job="${safe(job.clientId)}" title="使用相同提示词重新生成">替换</button>` : ''}<span class="canvas-node-kind">${safe(episodeShotLabel(job))} · ${safe(statusText)}</span></div></header><div class="canvas-node-body">${media}${statusOnly || dreaminaOriginalPlayable(job) ? '' : `<div class="canvas-progress" ${terminalFailure || uncertain ? 'hidden' : ''} ${uncertain ? '' : 'role="progressbar"'} aria-label="视频生成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><span style="width:${progress}%"></span></div>`}<div class="canvas-node-meta"><span hidden></span><span>${safe(canvasVideoJobSpec(job))}</span></div>${costMarkup}<div class="canvas-node-actions">${hasResult ? `<button class="canvas-node-button primary" type="button" data-open-video-dialog>更多操作</button><button class="canvas-node-button" type="button" data-output-use-reference="${safe(job.clientId)}">作为参考</button><button class="canvas-node-button" type="button" data-download-job="${safe(job.clientId)}">下载</button>` : canContinueQuery ? `<button class="canvas-node-button primary" type="button" data-retry-job="${safe(job.clientId)}">继续查询</button>` : cancelledVideoGeneration(job) ? `<button class="canvas-node-button primary" type="button" data-retry-job="${safe(job.clientId)}">重新生成</button>` : '<span></span>'}${regenerateButton}${canCancel ? `<button class="canvas-node-button" type="button" data-cancel-job="${safe(job.id)}">取消</button>` : ''}${videoGenerationCancelMarkup(job,safe,'canvas-node-button')}<button class="canvas-node-button danger" type="button" data-delete-job="${safe(job.clientId)}" aria-label="删除这个视频任务" ${canDelete ? '' : `disabled title="${deleteTitle}"`}>删除</button></div></div><span class="canvas-resize-handle" data-resize-output="${safe(job.clientId)}" aria-hidden="true"></span></article>`;
+    return `<article class="canvas-node ${safe(status)}${selected}" data-node-id="${safe(node.id)}" data-type="output"${replacementAttribute} data-shot-number="${shotNumber}" role="button" tabindex="0" aria-label="打开分镜${shotNumber}的${safe(displayName)}操作窗口" style="left:${node.x}px;top:${node.y}px;width:${node.width}px;height:${node.height}px"><span class="canvas-port input"></span><header class="canvas-node-head"><span class="canvas-node-drag-grip" role="img" aria-label="拖动卡片" title="按住这里拖动卡片">⠿</span><div class="canvas-node-title"><input class="canvas-node-name-input" data-output-title="${safe(job.clientId)}" type="text" maxlength="48" value="${safe(displayName)}" aria-label="成片任务名称" title="点击修改成片名称"></div><div class="canvas-node-head-actions">${sourcePromptButton}${hasResult ? `<button type="button" data-reuse-job="${safe(job.clientId)}" title="使用相同提示词重新生成">替换</button>` : ''}<span class="canvas-node-kind" title="${safe(`${episodeShotLabel(job)} · ${statusText}`)}">${safe(statusText)}</span></div></header><div class="canvas-node-body">${media}${hasResult ? videoHoverActionsMarkup(job, 'bar') : ''}${statusOnly || dreaminaOriginalPlayable(job) ? '' : `<div class="canvas-progress" ${terminalFailure || uncertain ? 'hidden' : ''} ${uncertain ? '' : 'role="progressbar"'} aria-label="视频生成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><span style="width:${progress}%"></span></div>`}<div class="canvas-node-spec-row"><div class="canvas-node-spec" title="${safe(canvasVideoJobSpec(job))}">${canvasVideoSpecMarkup(job)}</div>${costMarkup}</div><div class="canvas-node-actions">${hasResult ? `<button class="canvas-node-button primary" type="button" data-open-video-dialog>更多操作</button><button class="canvas-node-button" type="button" data-output-use-reference="${safe(job.clientId)}">作为参考</button><button class="canvas-node-button" type="button" data-download-job="${safe(job.clientId)}">下载</button>` : canContinueQuery ? `<button class="canvas-node-button primary" type="button" data-retry-job="${safe(job.clientId)}">继续查询</button>` : cancelledVideoGeneration(job) ? `<button class="canvas-node-button primary" type="button" data-retry-job="${safe(job.clientId)}">重新生成</button>` : '<span></span>'}${regenerateButton}${canCancel ? `<button class="canvas-node-button" type="button" data-cancel-job="${safe(job.id)}">取消</button>` : ''}${videoGenerationCancelMarkup(job,safe,'canvas-node-button')}<button class="canvas-node-button danger" type="button" data-delete-job="${safe(job.clientId)}" aria-label="删除这个视频任务" ${canDelete ? '' : `disabled title="${deleteTitle}"`}>删除</button></div></div><span class="canvas-resize-handle" data-resize-output="${safe(job.clientId)}" aria-hidden="true"></span></article>`;
   }
 
   function captureCanvasEditorState() {
@@ -2750,11 +2789,11 @@
     const cleanPrompt = cleanAutoStyleText(node.prompt || '');
     if (preview) preview.textContent = String(cleanPrompt || '').trim() || '空白视频节点';
     card.querySelector('.canvas-prompt-preview')?.classList.toggle('is-empty', !String(cleanPrompt || '').trim());
-    const kind = card.querySelector('.canvas-node-meta span');
+    const kind = card.querySelector('.canvas-prompt-status');
     const latestJob = latestJobForPrompt(node);
     if (kind) kind.textContent = `${latestJob ? episodeShotLabel(latestJob) : promptSequenceLabel(node)} · ${creatorStatusText(latestJob)}`;
-    const meta = card.querySelectorAll('.canvas-node-meta span');
-    if (meta[1]) meta[1].textContent = `${cleanPrompt.length} 字`;
+    const count = card.querySelector('.canvas-prompt-count');
+    if (count) count.textContent = `${cleanPrompt.length} 字`;
   }
 
   const canvasNodeMarkupCache = new WeakMap();
@@ -7250,6 +7289,18 @@
     const composerMentionAsset = event.target.closest('[data-insert-composer-mention]');
     if (composerMentionAsset) return insertComposerMention(composerMentionAsset.dataset.insertComposerMention);
 
+    const promptExpandButton = event.target.closest('[data-prompt-expand]');
+    if (promptExpandButton) {
+      const card = promptExpandButton.closest('.canvas-prompt-node');
+      const text = card?.querySelector('.canvas-prompt-text');
+      if (text) {
+        const expanded = text.classList.toggle('is-expanded');
+        promptExpandButton.setAttribute('aria-expanded', String(expanded));
+        promptExpandButton.textContent = expanded ? '收起' : '展开全文';
+      }
+      return;
+    }
+
     const editSourcePrompt = event.target.closest('[data-edit-source-prompt]');
     if (editSourcePrompt) {
       const promptId = String(editSourcePrompt.dataset.editSourcePrompt || '');
@@ -7729,6 +7780,7 @@
       startX: event.clientX, startY: event.clientY, rememberOnMove: Boolean(groupTitle),
     };
     (groupTitle || viewport).setPointerCapture(event.pointerId);
+    viewport.classList.add('is-dragging-node');
   }
 
   viewport.addEventListener('pointerdown', (event) => {
@@ -7939,6 +7991,7 @@
       }
     }
     viewport.classList.remove('panning');
+    viewport.classList.remove('is-dragging-node');
     if (viewport.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
     persist();
   }
