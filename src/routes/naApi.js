@@ -1549,7 +1549,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       const raw = await aiClient.generateText(db, log, 'text',
         `把下面的小说第${chapter}段改写成可直接拍摄的剧本。保留人物对白与关键动作，按场景分段，输出中文剧本。\n\n【创作设定 · 仅影响画面描写，对白逐字保留】\n${styleHint}\n\n小说原文：\n${source.slice(0, 30000)}`,
         '你是专业短剧编剧，只输出剧本文本，不要解释。',
-        { temperature: 0.7, min_max_tokens: 4000, silence_timeout_ms: 120000,
+        { temperature: 0.7, min_max_tokens: 4000, silence_timeout_ms: 300000,
           ...(typeof onProgress === 'function'
             ? { streamCallback: (acc) => { try { onProgress(String(acc || '').length); } catch (_) {} } }
             : {}) });
@@ -1757,26 +1757,83 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       db.prepare('UPDATE na_projects SET creative_state=? WHERE id=?').run(JSON.stringify(cs), projectId);
     } catch (_) {}
   }
+  // ---------- 地域 / 人种口径（2026-12-22）----------
+  // 现象：中文提示词下图片模型默认把人物画成亚洲面孔，欧美剧本（英文场景头、Ivy/Alex、
+  // 欧洲律所等）也生成亚洲脸。这里从剧本与项目背景确定性地判断地域，并且只在证据足够时
+  // 生效；判不出来保持原样，避免误伤。结论会落 creative_state.story_region_resolved。
+  const WEST_CONTEXT_RE = /欧洲|欧美|美国|英国|法国|德国|意大利|西班牙|葡萄牙|荷兰|瑞士|瑞典|挪威|丹麦|俄罗斯|加拿大|澳大利亚|新西兰|纽约|伦敦|巴黎|柏林|罗马|马德里|好莱坞|白宫|FBI|CIA|教堂|神父|牧师|修女|庄园|律所|律师|华尔街|美元|欧元|英镑|西式|欧式|美式|白人|高加索|金发|碧眼/;
+  const WEST_NAME_RE = /艾薇|亚历克斯|凯瑟琳|阿斯特|伊森|艾米丽|艾玛|安娜|露西|莉莉|索菲亚|奥利维亚|伊莎贝拉|夏洛特|爱丽丝|维多利亚|克里斯|丹尼尔|马克|史蒂夫|托尼|尼克|大卫|迈克尔|詹姆斯|罗伯特|威廉|理查德|约瑟夫|托马斯|查尔斯|亨利|彼得|保罗|乔治|爱德华|约翰|杰克|玛丽|汤姆/;
+  const WEST_EN_NAME_RE = /\b(?:Ivy|Alex|Alexander|Katherine|Catherine|Aster|Ethan|Emily|Emma|Anna|Lucy|Lily|Sophia|Olivia|Isabella|Charlotte|Alice|Victoria|Chris|Daniel|Mark|Steve|Tony|Nick|David|Michael|James|Robert|William|Richard|Joseph|Thomas|Charles|Henry|Peter|Paul|George|Edward|John|Jack|Mary|Tom|Grace|Rose|Sam)\b/gi;
+  const EAST_CONTEXT_RE = /中国|华夏|国内|本市|省城|县城|乡镇|派出所|居委会|村委会|国企|机关|大院|胡同|弄堂|小区|物业|微信|支付宝|淘宝|抖音|高考|人民币|块钱|中式|国风|汉服|旗袍|四合院|单位|工厂|厂里|街道办/;
+  const EN_SUBTITLE_RE = /^[ \t]*(?:EN|英)[ \t]*[:：]/gm;
+  function detectStoryRegion(projectId, extraText) {
+    let cs = {};
+    try {
+      const row = db.prepare('SELECT creative_state FROM na_projects WHERE id=?').get(projectId || '');
+      cs = row ? JSON.parse(String(row.creative_state || '{}')) : {};
+    } catch (_) {}
+    const saved = cs.story_region_resolved;
+    if (saved === 'west' || saved === 'east') return saved;
+    let text = String(extraText || '');
+    try {
+      const p = projectId ? S.getProject(projectId) : null;
+      if (p) text += '\n' + String(p.story_background || (p.creative && p.creative.story_background) || '');
+      const row = db.prepare('SELECT content FROM na_scripts WHERE project_id=?').get(projectId || '');
+      if (row) text += '\n' + String(row.content || '');
+    } catch (_) {}
+    if (!text.trim()) return 'unknown';
+    const westCtx = (text.match(new RegExp(WEST_CONTEXT_RE.source, 'g')) || []).length;
+    const westNames = (text.match(WEST_NAME_RE) || []).length;
+    const westEn = (text.match(WEST_EN_NAME_RE) || []).length;
+    const enLines = (text.match(EN_SUBTITLE_RE) || []).length;
+    const eastCtx = (text.match(EAST_CONTEXT_RE) || []).length;
+    const west = westCtx + westNames * 2 + westEn * 2 + (enLines >= 3 ? 3 : 0);
+    const east = eastCtx + (enLines ? 0 : 2);
+    if (west >= 4 && west >= east * 1.3) return 'west';
+    if (east >= 3 && west <= 1) return 'east';
+    return 'unknown';
+  }
+  function saveStoryRegion(projectId, region) {
+    if (!projectId || (region !== 'west' && region !== 'east')) return;
+    try {
+      const row = db.prepare('SELECT creative_state FROM na_projects WHERE id=?').get(projectId);
+      const cs = row ? JSON.parse(String(row.creative_state || '{}')) : {};
+      if (cs.story_region_resolved === region) return;
+      cs.story_region_resolved = region;
+      db.prepare('UPDATE na_projects SET creative_state=? WHERE id=?').run(JSON.stringify(cs), projectId);
+    } catch (_) {}
+  }
+  const REGION_CONSTRAINT = {
+    west: '【地域与人种硬约束·欧美】本项目为欧美（西方）背景（角色名、英文场景头、剧情地点可证）。所有人物必须是欧美白人/高加索人种面孔：深眼窝、高鼻梁、薄唇、浅色瞳孔、偏白肤色、立体骨相；description 与 image_prompt 必须写明「白人/欧美面孔/高加索人种特征」。严禁写成亚洲人、东亚人、中国人面孔，严禁黑发黑瞳的中式五官。场景必须是欧美建筑与陈设（欧式别墅、石材立面、拱窗、壁炉、深色木作、西式家具），道具符合欧美生活语境。',
+    east: '【地域与人种硬约束·亚洲】本项目为亚洲（东亚）背景。所有人物必须是东亚人种面孔：黑发黑瞳、黄种人肤色、五官柔和；description 与 image_prompt 写明「亚洲/东亚面孔」。严禁欧美白人面孔、金发碧眼。场景与道具符合中国/东亚生活语境。',
+  };
+
   // 人物资产生图：注入时代服饰口径（只加约束，不改风格档案）。
   function eraSafeCharacterPrompt(projectId, promptText) {
     const era = detectStoryEra(projectId, promptText);
+    const region = detectStoryRegion(projectId, promptText);
+    let prompt = String(promptText || '');
+    let negative = '';
     if (era === 'modern') {
-      return {
-        prompt: String(promptText || '').replace(/[。.]?$/, '')
-          + '。服装必须是剧情所述现代日常服饰，严禁古装、汉服、唐装、戏服、古风服饰与历史装束；发型为现代日常发型。',
-        negative: '古装, 汉服, 唐装, 古风服饰, 历史服饰, 戏服, 戏台服装, traditional chinese costume, ancient costume, hanfu, historical clothing',
-        era,
-      };
+      prompt = prompt.replace(/[。.]?$/, '')
+        + '。服装必须是剧情所述现代日常服饰，严禁古装、汉服、唐装、戏服、古风服饰与历史装束；发型为现代日常发型。';
+      negative = '古装, 汉服, 唐装, 古风服饰, 历史服饰, 戏服, 戏台服装, traditional chinese costume, ancient costume, hanfu, historical clothing';
+    } else if (era === 'ancient') {
+      prompt = prompt.replace(/[。.]?$/, '')
+        + '。服装必须是剧情所述时代的古装造型，严禁现代服饰、短袖T恤、牛仔裤、西装与手机等现代物件。';
+      negative = '现代服装, 短袖, T恤, 牛仔裤, 西装, 手机, 现代物件, modern clothing, t-shirt, jeans, smartphone';
     }
-    if (era === 'ancient') {
-      return {
-        prompt: String(promptText || '').replace(/[。.]?$/, '')
-          + '。服装必须是剧情所述时代的古装造型，严禁现代服饰、短袖T恤、牛仔裤、西装与手机等现代物件。',
-        negative: '现代服装, 短袖, T恤, 牛仔裤, 西装, 手机, 现代物件, modern clothing, t-shirt, jeans, smartphone',
-        era,
-      };
+    // 地域口径：欧美剧本必须出白人面孔，亚洲剧本必须出东亚面孔（2026-12-22）。
+    if (region === 'west') {
+      prompt = prompt.replace(/[。.]?$/, '')
+        + '。人物必须是欧美白人（高加索人种）面孔：深眼窝、高鼻梁、薄唇、浅色瞳孔、偏白肤色、立体骨相；严禁亚洲人、东亚人、中国人面孔，严禁黑发黑瞳的中式五官。';
+      negative = [negative, '亚洲面孔, 中国人, 东亚人, 亚洲人, asian face, chinese face, korean face, japanese face'].filter(Boolean).join(', ');
+    } else if (region === 'east') {
+      prompt = prompt.replace(/[。.]?$/, '')
+        + '。人物必须是东亚（亚洲）面孔：黑发黑瞳、黄种人肤色、五官柔和；严禁欧美白人面孔、金发碧眼。';
+      negative = [negative, '白人, 欧美面孔, 高加索人种, caucasian, blonde hair, blue eyes'].filter(Boolean).join(', ');
     }
-    return { prompt: String(promptText || ''), negative: '', era };
+    return { prompt, negative, era, region };
   }
 
   function styled(purpose, projectId, userPrompt) {
@@ -2767,7 +2824,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         // 否则整部剧本一场都识别不到 → 场景/人物资产为空、提取直接判失败。
         const seqLine = line.replace(/^\s*#{1,6}\s*/, '').replace(/^#+\s*/, '')
           .replace(/^\s*\*+\s*/, '').replace(/\s*\*+\s*$/, '').replace(/\s*#+\s*$/, '').trim();
-        const seqMatch = seqLine.match(/^(\d+)\s*[-－—]\s*(\d+)\s+(.+)$/);
+        const seqMatch = seqLine.match(/^(\d+)\s*[-－—]\s*(\d+)[\s\u3000]*([^\s].*)$/);
         if (seqMatch && /(内|外)/.test(seqMatch[3])) {
           // 「客厅 / 一楼储藏间」是一个场次里的两个空间，要拆成两个场景资产，
           // 只取第一个会让剧本明确写了的地点整段丢失。
@@ -5577,6 +5634,13 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     if (assetType === '场景' && !/无人物|空镜|无需人物/.test(rawPrompt)) {
       rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，纯空镜环境画面，画面内不出现任何人物、人影、人物剪影或手部特写，只表现空间结构与陈设';
     }
+    // 场景同样吃地域口径：欧美剧本不要画成中式厅堂/亚洲街景，反之亦然（2026-12-22）。
+    const assetRegion = assetType === '场景' ? detectStoryRegion(projectId, rawPrompt) : 'unknown';
+    if (assetType === '场景' && assetRegion === 'west') {
+      rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，欧美（西式）建筑与室内风格：石材立面、拱窗、壁炉、深色木作与西式家具，符合欧美生活场景，避免中式院落、格窗与亚洲街景';
+    } else if (assetType === '场景' && assetRegion === 'east') {
+      rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，东亚（中式/亚洲）建筑与室内风格，符合中国或东亚生活场景';
+    }
     if (assetType === '道具' && !/无人物|不出现任何人物/.test(rawPrompt)) {
       rawPrompt = rawPrompt.replace(/[。.]?$/, '') + '，画面内不出现任何人物、人影、人物剪影、手部特写或人物身体部位，只表现道具本体的结构与细节';
     }
@@ -5601,12 +5665,24 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 兜底：后台风格档案若仍带人物定妆词，再做一次整句改写（配置热更新时也能兜住）。
       if (assetType === '道具') styledOut.prompt = propSafeStylePrompt(styledOut.prompt);
       else styledOut.prompt = sceneSafeStylePrompt(styledOut.prompt);
+      if (assetType === '场景' && assetRegion === 'west') {
+        styledOut.negative_prompt = [styledOut.negative_prompt, '中式建筑, 中国风室内, 中式院落, 亚洲街景, chinese architecture, asian interior, chinese courtyard'].filter(Boolean).join(', ');
+      } else if (assetType === '场景' && assetRegion === 'east') {
+        styledOut.negative_prompt = [styledOut.negative_prompt, '欧式建筑, 西式室内, 欧美街景, european architecture, western interior'].filter(Boolean).join(', ');
+      }
     } else {
       styledOut = styled('asset', projectId, rawPrompt);
     }
     if (eraInfo.negative) {
       styledOut.negative_prompt = [styledOut.negative_prompt, eraInfo.negative].filter(Boolean).join(', ');
     }
+    try {
+      log.info('资产生图地域口径', {
+        asset_id: b.id || null,
+        asset_type: assetType,
+        region: assetType === '人物' ? (eraInfo.region || 'unknown') : assetRegion,
+      });
+    } catch (_) {}
     let finalModel = effectiveImageModel(pickModel(b, 'image'));
     // 变体固定与主版同一模型：主版出图成功时会把实际模型记进资产的 gen_model，
     // 变体一律沿用，避免多通道调度把同一人物系列分到不同模型上（脸必然不一样）。
@@ -6744,6 +6820,9 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       // 保存结论并注入逐集提示词；"遵循原文"项目据剧本推断，同样落库结论。
       const extractEra = detectStoryEra(projectId, source);
       if (extractEra !== 'unknown') saveStoryEra(projectId, extractEra);
+      const extractRegion = detectStoryRegion(projectId, source);
+      if (extractRegion !== 'unknown') saveStoryRegion(projectId, extractRegion);
+      const regionConstraint = REGION_CONSTRAINT[extractRegion] || '';
       const eraConstraint = extractEra === 'modern'
         ? '【时代硬约束·现代】本项目为现代题材。人物的服饰、发型、随身物件必须是现代日常样式；严禁古装、汉服、唐装、戏服、古风服饰与历史装束。场景也是现代环境（现代都市/室内/现代设施），不要写成古代衙门、宫殿、客栈。'
         : extractEra === 'ancient'
@@ -6815,7 +6894,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         for (const line of String(text || '').split(/\r?\n/)) {
           const s = line.replace(/^\s*#{1,6}\s*/, '').replace(/^#+\s*/, '')
             .replace(/^\s*\*+\s*/, '').replace(/\s*\*+\s*$/, '').replace(/\s*#+\s*$/, '').trim();
-          const m = s.match(/^(\d+)\s*[-－—]\s*\d+\s+(.+)$/);
+          const m = s.match(/^(\d+)\s*[-－—]\s*\d+[\s\u3000]*([^\s].*)$/);
           if (m && /(内|外)/.test(m[2])) {
             const ep = Number(m[1]) || 0;
             if (ep !== curEp) { push(); curEp = ep; buf = []; }
@@ -6860,7 +6939,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         + '\n【以正文为准：名单不算出场】\n'
         + '- 角色/场景是否要建资产只看剧本正文：▲ 动作行、画面描述、有明确说话人的台词才算「出场」。\n'
         + '- 场景头「人物：A、B、C」只是名单，正文里没有动作和台词的不要输出；对白里提到的人名、地名同样不算出场。\n'
-        + '- 只在台词里被提到、从未出场的角色，不要输出。';
+        + '- 只在台词里被提到、从未出场的角色，不要输出。'
+        + (regionConstraint ? '\n\n' + regionConstraint : '');
       // 后台「场景提取」(code=code) /「道具提取」(code=co) 模板作为品类细则注入。
       // 这两条模板本身是「只提取单品类」的完整 system 提示词，直接当 system 会与三品类提取
       // 冲突，因此只取其细则部分（跳过「本次任务：只提取XX」首句），作为 user prompt 的
@@ -6949,7 +7029,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       function splitAssetChunks(text, maxChars) {
         const t = String(text || '');
         if (t.length <= maxChars) return [t];
-        const SCENE_HEAD = /^\s*(?:\d+[.、)．]\s*)?(?:第\s*[0-9零〇一二两三四五六七八九十百]+\s*场|场景\s*[0-9]+|S\d+\b|内景|外景|INT\.|EXT\.)/i;
+        const SCENE_HEAD = /^\s*(?:\d+[.、)．]\s*)?(?:第\s*[0-9零〇一二两三四五六七八九十百]+\s*场|场景\s*[0-9]+|S\d+\b|内景|外景|INT\.|EXT\.|\d+\s*[-－—]\s*\d+)/i;
         const lines = t.split('\n');
         const starts = [];
         lines.forEach((line, i) => { if (SCENE_HEAD.test(line)) starts.push(i); });
@@ -7166,7 +7246,7 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           + '【道具描述禁令】道具的 description 与 image_prompt 只写物件本身（品类、尺寸、材质、颜色、磨损、刻字等外观）；严禁出现任何人物姓名、人物动作或人物交互（例如「XX抱着」「XX拿起」「XX佩戴」），人物动作只用于判断道具是否出镜，禁止写进道具描述。\n'
           + '【名单必须完整且稳定】同一份剧本每次提取必须得到相同数量的人物：本集所有说话人、所有在画面中出场并执行动作的人物，一个不漏全部列出；只在叙述段有可见动作或镜头指向的人物全部列出；仅台词提及、叙述段无出镜的不列；禁止凭印象增删人物、禁止合并或拆分同一人物。\n'
           + '【同一人物只一条·强制】同一人物只能输出一条人物资产。手机/视频/照片/监控画面里出现、且随后在同一场景里有名字或台词的人，必须归并到有名字的角色条目（例如手机画面里的男子随后被叫「富二代」，只输出「富二代」一条），禁止再单独输出「青年男子/年轻女子/男子/女子」这类泛称条目；泛称只能用于全剧始终没有姓名也没有台词的路人。\n'
-          + '【场景名取剧本原名】场景条目的 name 只用剧本「【场景X：名称】」里的名称，不要带「内 日/外 夜」等时间地点后缀；同一空间只输出一条。\n'
+          + '【场景名取剧本原名·强制】场景头有多种写法：【场景X：名称】、1-1 墓园 日 外、1-1墓园 日 外、4-2 日 内 客厅、INT. CEMETERY - DAY、EXT. GRAY RESIDENCE - NIGHT、## S01｜标题。name 只取其中的「地点名」，去掉集-场编号、日/夜/晨/昏与 内/外 后缀；本集出现的每一个不同地点都要各输出一条，禁止只输出一个、禁止把不同地点合并；同一地点多次出现只输出一条。\n'
           + '不要输出任何解释文字。\n\n'
           + assetFilterRule
           + (categoryRuleText ? '\n\n' + categoryRuleText : '')
@@ -7202,8 +7282,8 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         reportAssetProgress(`正在提取第 ${ep} 集（主提取 + 道具/人物补提并行）`);
         const [mainRes, propRes, charRes] = await Promise.all([
           callAssetModel('assets-main', prompt, systemPrompt, 16384, 120000),
-          callAssetModel('assets-props', propPassPrompt, systemPrompt, 8192, 90000),
-          callAssetModel('assets-chars', charPassPrompt, systemPrompt, 8192, 90000),
+          callAssetModel('assets-props', propPassPrompt, systemPrompt, 8192, 180000),
+          callAssetModel('assets-chars', charPassPrompt, systemPrompt, 8192, 180000),
         ]);
         // 主提取是基底：失败则本集记入 failures（旧口径一致，不做静默降级）。
         // 主提取是基底；失败时先用「道具/人物专项」返回兜底，三路全失败才记失败。
@@ -8677,6 +8757,19 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         if (next.type === '人物' && !isVariant && String(next.description || '').length > 40) {
           next.image_prompt = next.description;
         }
+        // 地域口径落进人物描述（2026-12-22）：欧美剧本必须写明白人面孔，亚洲剧本写明东亚面孔，
+        // 这样面板提示词、生图提示词、后续分镜/视频引用看到的是同一套口径。
+        if (next.type === '人物' && !isVariant) {
+          const region = detectStoryRegion(projectId, source);
+          const desc = String(next.description || '');
+          if (region === 'west' && !/白人|欧美面孔|高加索/.test(desc)) {
+            next.description = desc.replace(/[。.]?$/, '') + '。欧美白人（高加索人种）面孔：深眼窝、高鼻梁、薄唇、浅色瞳孔、偏白肤色、立体骨相，严禁亚洲人或中国人五官。';
+            next.image_prompt = next.description;
+          } else if (region === 'east' && desc && !/亚洲面孔|东亚面孔/.test(desc)) {
+            next.description = desc.replace(/[。.]?$/, '') + '。东亚（亚洲）面孔：黑发黑瞳、黄种人肤色、五官柔和。';
+            next.image_prompt = next.description;
+          }
+        }
         for (const key of ['image_url', 'remote_image_url', 'task_id', 'task_phase', 'task_message']) {
           if (old && old[key] !== undefined) next[key] = old[key];
         }
@@ -8764,6 +8857,27 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
       } catch (err) {
         log.warnw?.('旧变体清理失败', { error: err.message });
       }
+      // 地域口径兜底（2026-12-22）：本轮没有重建的人物（外观锁定 / 未再出现 / 旧数据）
+      // 也要补齐同一个口径，否则同一部欧美剧本里会出现「有的白人、有的亚洲脸」。
+      try {
+        const region = detectStoryRegion(projectId, source);
+        if (region === 'west' || region === 'east') {
+          const clause = region === 'west'
+            ? '欧美白人（高加索人种）面孔：深眼窝、高鼻梁、薄唇、浅色瞳孔、偏白肤色、立体骨相，严禁亚洲人或中国人五官。'
+            : '东亚（亚洲）面孔：黑发黑瞳、黄种人肤色、五官柔和。';
+          const marker = region === 'west' ? /白人|欧美面孔|高加索/ : /亚洲面孔|东亚面孔/;
+          for (const old of S.listExtractedAssets(projectId)) {
+            if (!old || old.type !== '人物' || old.obsolete || old.variant_type === 'derivative') continue;
+            const desc = String(old.description || '');
+            if (!desc || marker.test(desc)) continue;
+            const nextDesc = desc.replace(/[。.]?$/, '') + '。' + clause;
+            try { S.patchExtractedAsset(old.id, { description: nextDesc, image_prompt: nextDesc }); } catch (_) {}
+          }
+        }
+      } catch (err) {
+        log.warnw?.('地域口径兜底失败', { error: err.message });
+      }
+
       // 「生成资产」一并产出站位与场景：这两类都是剧本里写死的结构化信息，
       // 按剧本【场景N：】确定性生成，不交给 LLM（LLM 时提时不提会导致数量随机波动）。
       // 人物/道具仍走 LLM。
@@ -10569,7 +10683,7 @@ ${String(text).slice(0, 30000)}`;
       prompt = skillPack.apply(db, 'storyboard', prompt);
       // 分镜 prompt 长达 3 万字 + 资产表，gpt-6.1-sol 首 token 常 30~70s，
       // 全局 60s 静默窗口会误杀；这里放宽到 180s，并对超时/网络抖动自动重试一次。
-      const SB_SILENCE_MS = 180000;
+      const SB_SILENCE_MS = 600000;
       let out = await aiClient.generateText(db, log, 'storyboard_generate', prompt, '你是专业分镜师，只输出 JSON。', { max_tokens: 16384, min_max_tokens: 16384, temperature: 0.3, silence_timeout_ms: SB_SILENCE_MS }).catch(async (e) => {
         if (!/timeout|超时|fetch failed|ECONN|socket|hang up/i.test(e.message || '')) throw e;
         log.warnw?.('分镜模型调用超时，自动重试一次', { episode: ep, error: e.message });

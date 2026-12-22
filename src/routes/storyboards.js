@@ -671,7 +671,7 @@ function routes(db, log) {
             scene_key: 'image_polish',
             max_tokens: 2400,
             temperature: 0.28,
-            silence_timeout_ms: 180000,
+            silence_timeout_ms: 600000,
           },
           (delta) => writeNd({ type: 'delta', text: delta })
         );
@@ -793,7 +793,7 @@ function routes(db, log) {
             scene_key: 'image_polish',
             max_tokens: 4096,
             temperature: 0.52,
-            silence_timeout_ms: 180000,
+            silence_timeout_ms: 600000,
           },
           (delta) => writeNd({ type: 'delta', text: delta })
         );
@@ -1061,7 +1061,7 @@ function routes(db, log) {
             scene_key: 'image_polish',
             max_tokens: 3600,
             temperature: 0.28,
-            silence_timeout_ms: 180000,
+            silence_timeout_ms: 600000,
           },
           (delta) => writeNd({ type: 'delta', text: delta })
         );

@@ -192,7 +192,7 @@ async function summarizeEpisodeToScript(db, log, {
     scene_key: 'novel_import',
     temperature: 0.7,
     min_max_tokens: 4000,
-    silence_timeout_ms: 120000,
+    silence_timeout_ms: 300000,
     ...(typeof onProgress === 'function'
       ? { streamCallback: (accumulated) => { try { onProgress(String(accumulated || '').length); } catch (_) {} } }
       : {}),
