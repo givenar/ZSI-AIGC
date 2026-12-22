@@ -2746,6 +2746,26 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // 旧实现交给 LLM 从全文自由提取：每次条数随机、把全集角色塞进一条、随机 id 累积。
   // 场景标题里的内外景/时段词（「内/外 + 日/夜/黎明」），用于场景资产命名与时段继承。
   const SCENE_TIME_PART = /^(?:内|外|内外|内景|外景|日|夜|晨|昏|日夜|黎明|黎明前|清晨|黄昏|白天|夜晚|傍晚|午后|上午|下午)$/;
+  // 海外剧本（英文场景头）用的内外景/时段词：INT./EXT. + DAY/NIGHT…。
+  // 旧实现只认中文「内/外」与「日/夜」，纯英文剧本一场都识别不到，
+  // 场景资产只能退回 LLM 抽取（数量随机、名字不稳定），表现为「外国项目资产提取不全」。
+  const EN_IO_PART = /^(?:INT|EXT|INT\/EXT|I\/E|INTERIOR|EXTERIOR)\.?$/i;
+  const EN_TIME_PART = /^(?:DAY|NIGHT|MORNING|EVENING|AFTERNOON|DAWN|DUSK|NOON|MIDNIGHT|SUNSET|SUNRISE|CONTINUOUS|LATER|MOMENTS LATER)\.?$/i;
+  const EN_TIME_CN = [
+    [/AFTERNOON/i, '下午'], [/EVENING/i, '昏'], [/MORNING/i, '晨'], [/DAWN|SUNRISE/i, '黎明'],
+    [/DUSK|SUNSET/i, '黄昏'], [/NOON/i, '日'], [/MIDNIGHT|NIGHT/i, '夜'], [/DAY/i, '日'],
+  ];
+  function enTimeToCn(word) {
+    const w = String(word || '').replace(/\./g, '').trim();
+    if (!w) return '';
+    for (const [re, cn] of EN_TIME_CN) if (re.test(w)) return cn;
+    return '';
+  }
+  function enIoToCn(word) {
+    const w = String(word || '').replace(/\./g, '').trim().toUpperCase();
+    if (!w) return '';
+    return /^(EXT|EXTERIOR)/.test(w) ? '外' : '内';
+  }
   function parseScriptStations(scriptText) {
     const lines = String(scriptText || '').replace(/\r\n?/g, '\n').split('\n');
     const scenes = [];
@@ -2825,15 +2845,27 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         const seqLine = line.replace(/^\s*#{1,6}\s*/, '').replace(/^#+\s*/, '')
           .replace(/^\s*\*+\s*/, '').replace(/\s*\*+\s*$/, '').replace(/\s*#+\s*$/, '').trim();
         const seqMatch = seqLine.match(/^(\d+)\s*[-－—]\s*(\d+)[\s\u3000]*([^\s].*)$/);
-        if (seqMatch && /(内|外)/.test(seqMatch[3])) {
+        // 场次头准入：中文「内/外」，或带时段词（日/夜/晨/昏…），或英文 DAY/NIGHT/INT/EXT。
+        // 旧实现只认「内/外」，「1-3 别墅 夜」这类写法会被整段丢掉（海外剧本常见）。
+        const seqTail = seqMatch ? seqMatch[3] : '';
+        const seqHasIoOrTime = !!seqMatch && (/(内|外)/.test(seqTail)
+          || /(日|夜|晨|昏|黎明|清晨|黄昏|白天|夜晚|傍晚|午后|上午|下午)/.test(seqTail)
+          || seqTail.split(/[\s·•,，\-–—]+/).some((w) => EN_TIME_PART.test(w) || EN_IO_PART.test(w)));
+        if (seqMatch && seqHasIoOrTime) {
           // 「客厅 / 一楼储藏间」是一个场次里的两个空间，要拆成两个场景资产，
           // 只取第一个会让剧本明确写了的地点整段丢失。
           const segs = seqMatch[3].split(/[／/｜|、]+/).map((x) => x.trim()).filter(Boolean);
           const parseSeg = (seg) => {
-            const ws = seg.split(/[\s·•,，]+/).filter(Boolean);
-            const io = ws.filter((w) => /^(内|外|内外|内景|外景)$/.test(w));
-            const tm = ws.filter((w) => SCENE_TIME_PART.test(w) && !/^(内|外|内外|内景|外景)$/.test(w));
-            const pl = ws.filter((w) => !io.includes(w) && !tm.includes(w)).join(' ');
+            const ws = seg.split(/[\s·•,，]+/).filter((w) => w && !/^[-–—]+$/.test(w));
+            // 英文内外景/时段词统一折成中文，场景命名口径与中文剧本保持一致。
+            const io = ws.map((w) => (/^(内|外|内外|内景|外景)$/.test(w) ? w : (EN_IO_PART.test(w) ? enIoToCn(w) : ''))).filter(Boolean);
+            const tm = ws.map((w) => {
+              if (/^(内|外|内外|内景|外景)$/.test(w)) return '';
+              if (SCENE_TIME_PART.test(w)) return w;
+              return EN_TIME_PART.test(w) ? enTimeToCn(w) : '';
+            }).filter(Boolean);
+            const pl = ws.filter((w) => !/^(内|外|内外|内景|外景)$/.test(w) && !SCENE_TIME_PART.test(w)
+              && !EN_IO_PART.test(w) && !EN_TIME_PART.test(w)).join(' ');
             return { io, tm, pl };
           };
           const first = parseSeg(segs[0] || '');
@@ -2855,6 +2887,38 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
                 heading: x.pl,
                 location: [x.pl, ...(x.io.length ? x.io : inout), ...(x.tm.length ? x.tm : times)].filter(Boolean).join(' '),
               })),
+            };
+            continue;
+          }
+        }
+        // 纯英文场景头：INT. CEMETERY - DAY / EXT. GRAY RESIDENCE - NIGHT / INT./EXT. CAR - DAY。
+        // 海外剧本常只写英文场景头（没有对应的中文场次编号行），旧解析一场都识别不到，
+        // 场景资产退回 LLM 抽取后数量随机，用户看到的就是「资产提取不全」。
+        const enHead = seqLine.match(/^(INT|EXT|INT\.\s*\/\s*EXT|I\/E|INTERIOR|EXTERIOR)\.?\s*[:：]?\s*(.+)$/i);
+        if (enHead && /[A-Za-z]/.test(enHead[2])) {
+          const ioCn = enIoToCn(enHead[1]);
+          const body = String(enHead[2]).trim();
+          // 「CEMETERY - DAY」按破折号切地点与时段；没有破折号就把尾部的时段/内外景词摘掉。
+          const segParts = body.split(/\s+[-–—]\s+|\s*[-–—]\s*/).map((x) => x.trim()).filter(Boolean);
+          let placeWords = (segParts[0] || '').split(/\s+/).filter((w) => w && !EN_TIME_PART.test(w.replace(/\.$/, '')) && !EN_IO_PART.test(w.replace(/\.$/, '')));
+          let timeWords = [];
+          for (const seg of segParts.slice(1)) {
+            for (const w of seg.split(/\s+/)) {
+              if (EN_TIME_PART.test(w.replace(/\.$/, ''))) timeWords.push(w);
+              else if (EN_IO_PART.test(w.replace(/\.$/, ''))) { /* 内外景以行首为准 */ }
+              else if (w) placeWords.push(w);
+            }
+          }
+          const place = placeWords.join(' ').trim();
+          const times = [...new Set(timeWords.map((w) => enTimeToCn(w)).filter(Boolean))];
+          if (place) {
+            if (cur) flush();
+            cur = {
+              sceneNo: scenes.length + 1,
+              heading: place,
+              location: [place, ioCn, ...times].filter(Boolean).join(' '),
+              shotTitle: '',
+              lines: [],
             };
             continue;
           }
@@ -3601,12 +3665,15 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
   // 道具局部（神像右臂/胸膛/双掌）、状态（香灰侵蚀）、动作（山神像反击）、
   // 零件（倾斜横梁/壁画）。这些不是"能容纳人物与事件的空间"，建成场景会产生
   // 一张"一尊神像胳膊"的空镜，完全不可用。这里只放行空间地名。
-  const SCENE_PLACE_HINT = /(庙|寺|观|殿|堂|厅|室|房|屋|院|廊|门|楼|阁|亭|塔|桥|街|巷|路|道|场|台|园|林|山|河|湖|江|谷|洞|崖|坡|田|野|村|镇|城|府|衙|宅|宫|馆|店|铺|厂|校|学|医|站|码头|车厢|车|船舱|飞机|电梯|楼梯|走廊|过道|大厅|客厅|卧室|卧|厨房|洗手间|卫生间|浴室|阳台|天台|地下|密室|牢|仓|库|营地|棚|井|战场|刑场|祭坛|龛|墙|顶|层|角|间|处|区|厢|玄关|池|径|缝|港|埠|峰|岭|谷|内|外)/;
+  const SCENE_PLACE_HINT = /(庙|寺|观|殿|堂|厅|室|房|屋|院|廊|门|楼|阁|亭|塔|桥|街|巷|路|道|场|台|园|林|山|河|湖|江|谷|洞|崖|坡|田|野|村|镇|城|府|衙|宅|宫|馆|店|铺|厂|校|学|医|站|码头|车厢|车|船舱|飞机|电梯|楼梯|走廊|过道|大厅|客厅|卧室|卧|厨房|洗手间|卫生间|浴室|阳台|天台|地下|密室|牢|仓|库|营地|棚|井|战场|刑场|祭坛|龛|墙|顶|层|角|间|处|区|厢|玄关|池|径|缝|港|埠|峰|岭|谷|内|外|墅|寓|所|庭|墓)/;
   const SCENE_NOT_PLACE = /(胸腔|胸膛|胸口|腹腔|下盘|双掌|手掌|双手|指尖|手指|手臂|右臂|左臂|肩膀|肩头|腰间|膝盖|双腿|背影|脸部|面部|额头|眼神|嘴部|尸体|残肢|反击|攻击|拥抱|亲吻|动作|特写|近景|远景|中景|全景|俯拍|仰拍|跟拍|摇镜|推镜|拉镜|变焦|慢镜|定格|闪回|回忆|梦境|转场|空镜|字幕|画外|侵蚀|崩塌|熄灭|碎裂|断裂|折断|燃烧|点燃|烟尘|香灰|残骸|废墟|横梁|瓦片|砖块|石阶|供桌|香炉|牌位|画像|壁画|残刀|断剑|衣角|袖口)/;
   function isScenePlaceName(name) {
     const t = String(name || '').replace(/[（(][^）)]*[）)]/g, '').trim();
     if (!t) return false;
     if (SCENE_NOT_PLACE.test(t)) return false;
+    // 纯拉丁文场景名（海外剧本的 CEMETERY / GRAY RESIDENCE / ASTER CONFERENCE ROOM）：
+    // 中文场景名词白名单天然覆盖不到，直接按「是地点」放行，否则整部英文剧本 0 场景。
+    if (/^[A-Za-z][A-Za-z0-9 '’&.\-]{1,40}$/.test(t)) return true;
     return SCENE_PLACE_HINT.test(t);
   }
   // 非法标题归到所属空间：先在该标题的所有分段里找第一个合法地点
@@ -3759,7 +3826,10 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
     // 双保险：解析阶段已归并过一次，这里再挡一遍历史数据里的非空间场景名；
     // 若一个都不剩（说明这部剧场景写法不在白名单），整体不过滤，避免出现 0 场景。
     const keptPending = pending.filter((x) => isScenePlaceName(x.heading));
-    const finalPending = keptPending;
+    // 白名单只用于挡掉「神像右臂」这类非空间标题；若一个都不剩，说明这部剧的场景写法
+    // 整体不在白名单里（海外剧本 / 地方性地名），此时不过滤，避免「剧本有场景、
+    // 资产里 0 场景」这种最严重的提取不全。
+    const finalPending = keptPending.length ? keptPending : pending;
     // ── 同一地点合并为「主版 + 时段/天气/状态衍生图」（2026-12-14 对标梦漫）──
     // 梦漫一个地点只有一张主版（山神庙），时段与破坏状态都是它的衍生图
     // （山神庙（夜晚）/（破损崩塌）/（香火熄灭））。旧实现把「X 内 日」「X 内 夜」
@@ -7188,6 +7258,33 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
         }
         return null;
       }
+      // 模型拒答识别（2026-12-22）：模型偶发回「抱歉，我无法提供该提取结果。」这类短文本。
+      // 旧实现把它当普通「无法解析」，连试两次同一个模型，整批人物/道具/场景随之丢失，
+      // 用户看到的就是「资产提取不全」。识别为拒答后换一个文本模型再试一次。
+      function looksLikeModelRefusal(text) {
+        const t = String(text || '').replace(/```/g, '').trim();
+        if (!t || t.length > 400) return false;
+        if (/^(?:抱歉|很抱歉|对不起|我无法|我不能|Sorry|I'm sorry|I am sorry|I can't|I cannot)/i.test(t)) return true;
+        return /(无法|不能|不便)(提供|协助|完成|满足|给出)/.test(t) || /作为(?:一个)?\s*(?:AI|人工智能)/.test(t);
+      }
+      // 换模型兜底的候选：取后台已启用文本通道里的其它模型 ID（不同供应商，避开同一审核口径）。
+      function pickAlternateTextModel(excludeModel) {
+        try {
+          const rows = db.prepare("SELECT model FROM ai_service_configs WHERE service_type='text' AND is_active=1 AND (deleted_at IS NULL OR deleted_at='')").all();
+          const ids = [];
+          for (const r of rows) {
+            try {
+              const arr = JSON.parse(r.model);
+              if (Array.isArray(arr)) ids.push(...arr.map((x) => String(x || '').trim()));
+            } catch (_) {}
+          }
+          const exclude = String(excludeModel || '').toLowerCase();
+          const uniq = [...new Set(ids)].filter((m) => m && m.toLowerCase() !== exclude && !/^m\d$/i.test(m));
+          return uniq.find((m) => /deepseek|claude|gemini|glm|kimi/i.test(m)) || uniq[0] || '';
+        } catch (_) {
+          return '';
+        }
+      }
       async function callAssetModel(kind, promptText, systemText, maxTokens, timeoutMs) {
         const hash = crypto.createHash('sha1')
           .update(kind).update('\u0000').update(String(maxTokens))
@@ -7199,13 +7296,27 @@ function createNaApiRouter({ config, db, log, uploadDir }) {
           if (Array.isArray(norm)) { assetCacheHits += 1; return { arr: norm, cached: true }; }
         }
         let lastErr = '';
-        for (let attempt = 0; attempt < 2; attempt++) {
+        let forcedModel = '';
+        for (let attempt = 0; attempt < 3; attempt++) {
           try {
             modelCallCount += 1;
             const out = await aiClient.generateText(db, log, 'text', promptText, systemText, {
-              model: 'claude-opus-4-8', max_tokens: maxTokens, temperature: 0, silence_timeout_ms: timeoutMs,
+              model: forcedModel || 'claude-opus-4-8', max_tokens: maxTokens, temperature: 0, silence_timeout_ms: timeoutMs,
             });
             const cleaned = String(out || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+            // 拒答不是「解析失败」：换模型重试一次，仍拒答才把「模型拒答」作为失败原因上报。
+            if (!cleaned.startsWith('[') && looksLikeModelRefusal(cleaned)) {
+              const alt = forcedModel ? '' : pickAlternateTextModel('claude-opus-4-8');
+              if (alt) {
+                forcedModel = alt;
+                lastErr = '模型拒答，已换模型重试';
+                log.warnw?.('[资产提取] 模型拒答，换模型重试', { kind, alt, head: cleaned.slice(0, 80) });
+                continue;
+              }
+              lastErr = '模型拒答（内容审核），该批未提取';
+              log.warnw?.('[资产提取] 模型拒答', { kind, head: cleaned.slice(0, 120) });
+              continue;
+            }
             let parsed = normalizeParsedAssets(parseAssetArray(cleaned));
             if (!Array.isArray(parsed)) {
               const wrapped = cleaned.match(/\{[\s\S]*\}/);
