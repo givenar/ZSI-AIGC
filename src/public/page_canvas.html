@@ -1212,6 +1212,8 @@ body.nav-collapsed #canvasStudio{left:0}
 
         <nav class="canvas-rail" aria-label="画布工具">
 
+          <button class="canvas-rail-toggle" type="button" data-rail-toggle aria-label="收起工具栏" title="收起工具栏（收起后只留左上角小按钮）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6l-6 6 6 6"></path></svg></button>
+
           <button class="canvas-tool canvas-workspace-tool" type="button" data-workspace-panel="assets" data-label="素材库" aria-label="打开素材库" aria-controls="canvasWorkspaceDrawer" aria-expanded="false" title="素材库"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><circle cx="8.5" cy="9" r="1.5"></circle><path d="m4 17 5-5 3.5 3.5 2-2L20 19"></path></svg></button>
 
           <button class="canvas-tool canvas-workspace-tool" type="button" data-workspace-panel="storyboard" data-label="故事板" aria-label="打开故事板" aria-controls="canvasWorkspaceDrawer" aria-expanded="false" title="故事板"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M8 4v16M16 4v16M3 9h5M16 9h5M3 15h5M16 15h5"></path><path class="fill-icon" d="m11 9.5 4 2.5-4 2.5Z"></path></svg></button>
@@ -1233,6 +1235,43 @@ body.nav-collapsed #canvasStudio{left:0}
           <button class="canvas-tool" type="button" data-canvas-action="auto-layout" aria-label="自动排版" title="自动排版"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="m20 4-11.9 11.9M14.5 14.5 20 20M8.1 8.1 12 12"></path></svg></button>
 
         </nav>
+
+        <button id="canvasRailExpand" class="canvas-rail-expand" type="button" data-rail-expand aria-label="展开工具栏" title="展开工具栏" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6l6 6-6 6"></path></svg></button>
+
+        <style id="na-canvas-rail-fix">
+        /* 画布左侧悬浮工具栏：固定 52px 单列，禁止被内部内容撑宽；完全收起后不占位、不拦鼠标 */
+        .canvas-rail{
+          width:52px!important;min-width:52px!important;max-width:52px!important;
+          padding:6px!important;gap:2px!important;align-items:center!important;
+          border-radius:14px!important;overflow:visible!important;   /* 不能 hidden，会裁掉图标 hover 提示 */
+          background:#fff!important;border:1px solid var(--nv-line,#e8e4dc)!important;
+          box-shadow:0 10px 24px -18px rgba(32,32,32,.55)!important;
+          z-index:12!important;   /* 与小地图一致，避免层级忽高忽低 */
+          top:12px!important;transform:none!important;   /* 顶部对齐，别垂直居中压到小地图 */
+          max-height:calc(100% - 168px)!important;        /* 给小地图（左下 200×136）留出空间 */
+          overflow-y:auto!important;
+        }
+        .canvas-rail::-webkit-scrollbar{display:none}
+        .canvas-rail .canvas-tool{width:40px!important;height:40px!important;flex:0 0 40px!important;margin:0 auto!important}
+        .canvas-rail .canvas-tool svg{width:21px!important;height:21px!important}
+        .canvas-rail-divider{width:24px!important;margin:3px auto!important}
+        /* 收起 / 展开按钮 */
+        .canvas-rail-toggle{display:grid;place-items:center;width:40px;height:24px;flex:0 0 24px;margin:0 auto 2px;
+          padding:0;border:none;border-radius:8px;background:transparent;color:var(--nv-ink-3,#8a8578);cursor:pointer}
+        .canvas-rail-toggle:hover{background:var(--nv-active,#efeae3);color:var(--nv-ink,#202020)}
+        .canvas-rail-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+        .canvas-rail-expand{position:absolute;left:0;top:50%;transform:translateY(-50%);z-index:12;
+          display:grid;place-items:center;width:20px;height:52px;padding:0;
+          border:1px solid var(--nv-line,#e8e4dc);border-left:none;border-radius:0 10px 10px 0;
+          background:#fff;color:var(--nv-ink-3,#8a8578);cursor:pointer;
+          box-shadow:0 8px 20px -16px rgba(32,32,32,.6)}
+        .canvas-rail-expand[hidden]{display:none!important}
+        .canvas-rail-expand:hover{background:var(--nv-active,#efeae3);color:var(--nv-ink,#202020)}
+        .canvas-rail-expand svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+        /* 未上线功能：灰色禁用图标 + hover 提示，不占额外空间 */
+        .canvas-rail .canvas-tool[aria-disabled="true"]{opacity:.38;cursor:not-allowed}
+        .canvas-rail .canvas-tool[aria-disabled="true"]:hover{background:transparent!important}
+        </style>
 
         <section id="canvasMinimapPanel" class="canvas-minimap-panel" aria-label="小地图"><header><span>小地图</span><button class="canvas-minimap-toggle" type="button" data-canvas-action="toggle-minimap" aria-label="收起小地图">−</button></header><div id="canvasMinimap" class="canvas-minimap" aria-hidden="true"></div></section>
 
@@ -4732,27 +4771,111 @@ body.nav-collapsed #canvasStudio{left:0}
 <script src="/style-badge.js?v=20261205" defer></script>
 <script src="/credit-detail.js?v=1"></script>
 <script>
-// D-2：素材库 / 一致性预设的后端接口目前仍是空壳（固定返回空、保存不落库），
-// 先隐藏入口并标注「即将上线」，避免用户点了没结果或看到假成功。
+// 画布左侧悬浮工具栏：折叠状态 + 未上线功能处理 + 外部点击收起面板
+// 说明：素材库 / 一致性预设的后端接口仍是空壳，这里只把入口置灰并提示「即将上线」，
+// 不再往工具栏里塞文字（之前那段常驻文字把 52px 的竖条撑成 190px 白块）。
 (function () {
-  function apply() {
-    var sel = '[data-workspace-panel="assets"],[data-workspace-panel="consistency"],#assetLibraryBrowser,[data-workspace-view="assets"],[data-workspace-view="consistency"]';
-    var nodes = document.querySelectorAll(sel);
-    for (var i = 0; i < nodes.length; i++) nodes[i].style.display = 'none';
-    var first = document.querySelector('[data-workspace-panel="assets"]');
-    var bar = (first && first.parentElement) || document.querySelector('.canvas-toolbar');
-    if (bar && !document.getElementById('naPendingHint')) {
-      var s = document.createElement('span');
-      s.id = 'naPendingHint';
-      s.textContent = '素材库 / 一致性预设 即将上线';
-      s.style.cssText = 'font-size:12px;opacity:.6;margin-left:8px;white-space:nowrap';
-      bar.appendChild(s);
+  var RAIL_KEY = 'na-canvas-rail-collapsed';
+  var PENDING = ['assets', 'consistency'];
+
+  function rail() { return document.querySelector('.canvas-rail'); }
+  function expandBtn() { return document.querySelector('[data-rail-expand]'); }
+
+  function setCollapsed(collapsed) {
+    var bar = rail();
+    if (!bar) return;
+    bar.hidden = !!collapsed;
+    bar.style.display = collapsed ? 'none' : '';
+    var btn = expandBtn();
+    if (btn) {
+      btn.hidden = !collapsed;
+      btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     }
+    try { localStorage.setItem(RAIL_KEY, collapsed ? '1' : '0'); } catch (e) {}
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply); else apply();
-  setTimeout(apply, 1200);
+
+  function applyPending() {
+    PENDING.forEach(function (panel) {
+      var btn = document.querySelector('.canvas-rail [data-workspace-panel="' + panel + '"]');
+      if (btn && !btn.dataset.pendingApplied) {
+        btn.dataset.pendingApplied = '1';
+        btn.setAttribute('aria-disabled', 'true');
+        btn.classList.add('is-pending');
+        btn.title = (panel === 'assets' ? '素材库' : '一致性预设') + ' · 即将上线';
+        btn.setAttribute('aria-label', btn.title);
+      }
+    });
+    // 抽屉里对应的两个视图继续保持隐藏（后端没实现）
+    var views = document.querySelectorAll('#assetLibraryBrowser,[data-workspace-view="assets"],[data-workspace-view="consistency"]');
+    for (var i = 0; i < views.length; i++) views[i].style.display = 'none';
+  }
+
+  function closePanels() {
+    var closer = document.querySelector('[data-workspace-close]');
+    var drawer = document.getElementById('canvasWorkspaceDrawer');
+    if (closer && drawer && drawer.classList.contains('open')) closer.click();
+  }
+
+  function init() {
+    var bar = rail();
+    if (!bar) return;
+    applyPending();
+
+    // 1. 恢复上次折叠状态
+    var saved = '0';
+    try { saved = localStorage.getItem(RAIL_KEY) || '0'; } catch (e) {}
+    setCollapsed(saved === '1');
+
+    // 2. 折叠 / 展开
+    bar.addEventListener('click', function (event) {
+      if (!event.target.closest('[data-rail-toggle]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closePanels();
+      setCollapsed(true);
+    });
+    var btn = expandBtn();
+    if (btn) {
+      btn.addEventListener('click', function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        setCollapsed(false);
+      });
+    }
+
+    // 3. 未上线功能点了只提示，不打开空面板
+    bar.addEventListener('click', function (event) {
+      var pending = event.target.closest('[data-workspace-panel][aria-disabled="true"]');
+      if (!pending) return;
+      event.preventDefault();
+      event.stopPropagation();
+      pending.blur();
+    }, true);
+
+    // 4. 点画布空白 / 任何非工具栏区域 → 收起已展开的功能面板（工具栏本身保留）
+    document.addEventListener('pointerdown', function (event) {
+      var drawer = document.getElementById('canvasWorkspaceDrawer');
+      if (!drawer || !drawer.classList.contains('open')) return;
+      if (event.target.closest('.canvas-rail') || event.target.closest('#canvasWorkspaceDrawer')) return;
+      closePanels();
+    }, true);
+
+    // 5. ESC 只负责关闭已展开的功能面板（原有的面板关闭逻辑在页面主脚本里，
+    //    这里不再额外收起工具栏，避免误触）
+
+    // 6. 兜底：清理历史版本遗留在工具栏里的常驻文字节点
+    var stale = document.getElementById('naPendingHint');
+    if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+  setTimeout(function () {
+    var stale = document.getElementById('naPendingHint');
+    if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+  }, 1200);
 })();
 </script>
+
 <script>
 window.NV_PAGE_META = { pageUrl: '/video-local.html', param: 'project_id', title: '视频画布' };
 </script>
