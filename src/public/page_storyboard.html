@@ -1114,6 +1114,8 @@ body.mm-forest #assetTableHistoryPanel strong{font:600 13.5px/1.4 var(--nv-sans)
         </div>
         <div class="doc-actions">
           <button type="button" class="ghost-btn" id="nativeStationManager">生成站位图</button>
+          <button type="button" class="ghost-btn" id="importPositioningBtn" title="从当前项目的图片资产中重新读取并绑定已经生成的站位图">导入站位图</button>
+          <button type="button" class="ghost-btn" id="allAssetsBtn">全部资产</button>
           <button type="button" class="primary-btn" id="sendStoryboardToCanvasBtn" title="保存全部分镜并导入同一项目的视频画布">导入视频画布</button>
           <button class="icon-btn" id="sbMoreBtn" type="button" aria-expanded="false" aria-controls="sbMoreMenu" title="更多操作" aria-label="更多操作">
             <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>
@@ -1124,8 +1126,6 @@ body.mm-forest #assetTableHistoryPanel strong{font:600 13.5px/1.4 var(--nv-sans)
               前置提示词
               <span id="inheritedDot" style="display:none;width:6px;height:6px;border-radius:50%;background:#262522;margin-left:auto"></span>
             </button>
-            <button class="pop-row" type="button" id="allAssetsBtn">全部资产</button>
-            <button class="pop-row" type="button" id="importPositioningBtn" title="从当前项目的图片资产中重新读取并绑定已经生成的站位图">导入站位图</button>
             <div class="pop-sep"></div>
             <div class="pop-label">整理与核对</div>
             <button class="pop-row" type="button" id="scriptCompareBtn">剧本对照</button>
