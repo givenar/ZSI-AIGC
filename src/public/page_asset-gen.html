@@ -870,6 +870,11 @@ body.mm-forest #assetTableHistoryPanel strong{font:600 13.5px/1.4 var(--nv-sans)
   padding:7px 26px;border-bottom:1px solid var(--nv-line-soft);background:var(--nv-paper-2);
 }
 .ag-subbar:empty{display:none}
+/* 外部模块（站位图管理 / 生成站位图等）挂在 .asset-action-strip 上，容器缺失会直接 return */
+.ag-inject{padding:8px 26px;border-bottom:1px solid var(--nv-line);background:var(--nv-paper-2)}
+.ag-inject:empty,.ag-inject .workflow-action-strip:empty{display:none}
+.ag-inject .workflow-action-strip{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ag-inject .ghost-btn,.ag-inject .primary-btn{height:28px!important;padding:0 10px!important;font-size:12px!important;border-radius:8px!important}
 .ag-subbar>div{display:flex!important;gap:6px;align-items:center;flex-wrap:wrap;margin:0!important}
 .ag-subbar .tab{
   height:26px;padding:0 10px!important;border-radius:7px;background:transparent;border:1px solid transparent!important;
@@ -1162,6 +1167,7 @@ body.mm-forest #assetTableHistoryPanel strong{font:600 13.5px/1.4 var(--nv-sans)
     <button class="tab" data-review="已通过" style="font-size:12px;padding:4px 12px;border-color:#34d399;color:#34d399">已通过</button>
   </div>
       </div>
+      <div class="ag-inject"><div class="workflow-action-strip asset-action-strip" id="assetToolStrip"></div></div>
 
       <div class="docscroll" id="assetScroll">
         <div class="ag-grid" id="agGrid">

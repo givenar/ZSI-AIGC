@@ -838,6 +838,16 @@ body.mm-forest #assetTableHistoryPanel strong{font:600 13.5px/1.4 var(--nv-sans)
 .sb-work>.panel,.sb-work .storyboard-right>.panel{
   border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;overflow:visible!important;
 }
+/* 外部模块（逐镜编辑 / 人物核对 / 节奏 / 流程 / 站位图）挂在 .storyboard-action-strip 上，
+   该容器缺失时模块会直接 return，必须保留。 */
+.sb-inject-row{
+  flex:0 0 auto;padding:8px 20px;border-bottom:1px solid var(--nv-line);background:var(--nv-paper-2);
+}
+.sb-inject-row:empty,.sb-inject-row .workflow-action-strip:empty{display:none}
+.sb-inject-row .workflow-action-strip{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.sb-inject-row .ghost-btn,.sb-inject-row .primary-btn{
+  height:28px!important;padding:0 10px!important;font-size:12px!important;border-radius:8px!important;
+}
 /* 左：分镜列表 */
 .sb-list{
   flex:0 0 268px;width:268px;display:flex;flex-direction:column;min-height:0;
@@ -1136,6 +1146,7 @@ body.mm-forest #assetTableHistoryPanel strong{font:600 13.5px/1.4 var(--nv-sans)
           </div>
         </div>
       </div>
+      <div class="sb-inject-row"><div class="workflow-action-strip storyboard-action-strip" id="sbToolStrip"></div></div>
       <div class="editor" style="grid-template-rows:1fr">
       <div class="card scene-prompt-card">
         
