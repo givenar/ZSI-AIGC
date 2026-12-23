@@ -887,6 +887,7 @@ body.video-page{
   --studio-line:#E6E2DC;--studio-line-strong:#CFC9BF;--studio-text:#202020;
   --studio-muted:#807D78;--studio-accent:#262522;--studio-accent-strong:#3A3936;
   --studio-danger:#A4382C;--studio-success:#477052;
+  --nv-bar-h:74px;
 }
 :root{
   --bg:#FAF8F5!important;--panel:#FDFCF9!important;--panel2:#F5F2ED!important;--line:#E6E2DC!important;
@@ -899,7 +900,7 @@ body.video-page,body.canvas-ready{
 }
 /* 画布工作区让出左侧导航与顶部项目导航 */
 #canvasStudio{
-  left:var(--nv-nav-w);top:74px;right:0;bottom:0;background:#FAF8F5;
+  left:var(--nv-nav-w);top:var(--nv-bar-h,74px);right:0;bottom:0;background:#FAF8F5;
   transition:left .26s var(--nv-ease);
 }
 body.nav-collapsed #canvasStudio{left:0}
@@ -962,7 +963,7 @@ body.nav-collapsed #canvasStudio{left:0}
 .canvas-empty-hint{color:var(--nv-ink-3)}
 .canvas-empty-hint strong{color:var(--nv-ink)}
 /* 空项目提示 */
-#canvasNoProject{inset:74px 0 0 var(--nv-nav-w)!important;background:#FAF8F5!important}
+#canvasNoProject{inset:var(--nv-bar-h,74px) 0 0 var(--nv-nav-w)!important;background:#FAF8F5!important}
 #canvasNoProject .cnp-mark{
   background:var(--nv-btn)!important;color:#fff!important;box-shadow:none!important;border-radius:12px!important;
 }
@@ -988,6 +989,9 @@ body.nav-collapsed #canvasStudio{left:0}
 @media (max-width:1440px){
   .pj-name-input{width:min(220px,22vw)}
   .canvas-filmstrip{max-width:min(420px,38vw)}
+}
+@media (max-width:1366px){
+  body.video-page{--nv-bar-h:70px}
 }
 
 </style>
